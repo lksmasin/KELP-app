@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,10 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -64,15 +63,16 @@ import page.kelp.core.model.MediaType
 import page.kelp.core.model.UpNextItem
 import page.kelp.core.platform.decodeImageBitmapOrNull
 
-// Original KELP "Cinema Dark" Color Palette (from puvodni/lib/main.dart)
-val CinemaBlack = Color(0xFF0D0D0F)
-val CinemaSurface = Color(0xFF1A1A1C)
-val CinemaSettingsPane = Color(0xFF151619)
-val CinemaCard = Color(0xFF1A1A1C)
-val CinemaPrimaryWhite = Color(0xFFE5E5E5)
-val CinemaRed = Color(0xFFE50914) // Tertiary accent (progress bars, intro glow, LIVE indicator)
+// KELP "Cinema Dark" + Netflix-Inspired Color Palette
+val CinemaBlack = Color(0xFF0A0A0D)
+val CinemaSurface = Color(0xFF141418)
+val CinemaSettingsPane = Color(0xFF101115)
+val CinemaCard = Color(0xFF18181E)
+val CinemaPrimaryWhite = Color(0xFFF5F5F7)
+val CinemaRed = Color(0xFFE50914) // Netflix Crimson accent
+val NetflixMatchGreen = Color(0xFF46D369) // Netflix % Match indicator
 val CinemaTextPrimary = Color(0xFFFFFFFF)
-val CinemaTextSecondary = Color(0xFFAAAAAA)
+val CinemaTextSecondary = Color(0xFFA3A3AD)
 val CinemaBorderSubtle = Color(0x1FFFFFFF)
 
 val KelpCinemaColorScheme = darkColorScheme(
@@ -83,7 +83,7 @@ val KelpCinemaColorScheme = darkColorScheme(
     tertiary = CinemaRed,
     background = CinemaBlack,
     surface = CinemaSurface,
-    surfaceContainer = CinemaSurface,
+    surfaceContainer = CinemaCard,
     onBackground = CinemaTextPrimary,
     onSurface = CinemaTextPrimary
 )
@@ -156,14 +156,36 @@ fun KelpAsyncImage(
 }
 
 /**
- * Primary KELP White Pill Button (white fill `#FFFFFF`, dark text `#0D0D0F`, scale on focus)
+ * Outlined hardware/codec specification tag (Netflix TV style: `4K Ultra HD`, `HDR`, `Dolby Atmos`)
+ */
+@Composable
+fun KelpSpecTag(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.36f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = text,
+            color = Color.White.copy(alpha = 0.88f),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp
+        )
+    }
+}
+
+/**
+ * Primary KELP/Netflix White Action Button (crisp vector icon + bold dark label, smooth D-pad focus scale)
  */
 @Composable
 fun KelpWhitePillButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingSymbol: String? = null
+    leadingIcon: KelpIconType? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -174,45 +196,45 @@ fun KelpWhitePillButton(
     Row(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(30.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(if (isFocused) Color.White else CinemaPrimaryWhite)
             .border(
                 width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Color.White else Color.Transparent,
-                shape = RoundedCornerShape(30.dp)
+                color = if (isFocused) CinemaRed else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
             .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (leadingSymbol != null) {
-            Text(
-                text = leadingSymbol,
+        if (leadingIcon != null) {
+            KelpIcon(
+                icon = leadingIcon,
                 color = CinemaBlack,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Black
+                size = 18.dp
             )
         }
         Text(
             text = text,
             color = CinemaBlack,
             fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.ExtraBold
         )
     }
 }
 
 /**
- * Secondary KELP Surface/Ghost Button with white focus border (`Colors.white.withOpacity(0.92)`)
+ * Secondary KELP/Netflix Translucent Surface Button with vector icon support and crisp focus ring
  */
 @Composable
 fun KelpSecondaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: KelpIconType? = null,
     selected: Boolean = false,
     isDestructive: Boolean = false
 ) {
@@ -222,41 +244,52 @@ fun KelpSecondaryButton(
         animationSpec = tween(durationMillis = 150)
     )
     val bgColor = when {
-        isFocused && isDestructive -> CinemaRed.copy(alpha = 0.28f)
-        isFocused -> Color.White.copy(alpha = 0.18f)
-        selected -> Color.White.copy(alpha = 0.14f)
-        else -> CinemaSurface
+        isFocused && isDestructive -> CinemaRed.copy(alpha = 0.30f)
+        isFocused -> Color.White.copy(alpha = 0.24f)
+        selected -> Color.White.copy(alpha = 0.18f)
+        else -> Color(0xFF26262E).copy(alpha = 0.78f)
     }
     val borderColor = when {
         isFocused && isDestructive -> CinemaRed
-        isFocused -> Color.White.copy(alpha = 0.92f)
-        selected -> Color.White.copy(alpha = 0.55f)
-        else -> Color.White.copy(alpha = 0.12f)
+        isFocused -> Color.White.copy(alpha = 0.95f)
+        selected -> Color.White.copy(alpha = 0.65f)
+        else -> Color.White.copy(alpha = 0.14f)
     }
+    val contentColor = if (isDestructive && isFocused) Color(0xFFFF8A80) else CinemaTextPrimary
 
-    Box(
+    Row(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
-            .border(width = if (isFocused) 1.6.dp else 1.dp, color = borderColor, shape = RoundedCornerShape(24.dp))
+            .border(width = if (isFocused) 1.8.dp else 1.dp, color = borderColor, shape = RoundedCornerShape(8.dp))
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (leadingIcon != null) {
+            KelpIcon(
+                icon = leadingIcon,
+                color = contentColor,
+                size = 16.dp
+            )
+        }
         Text(
             text = text,
-            color = if (isDestructive && isFocused) Color(0xFFFF8A80) else CinemaTextPrimary,
-            fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.SemiBold,
             fontSize = 14.sp
         )
     }
 }
 
 /**
- * HeroHeader ported from `puvodni/lib/widgets/hero_header.dart`
+ * Netflix-inspired Hero Billboard ported from `puvodni/lib/widgets/hero_header.dart`
+ * Includes KELP series/film badge, Top 10 rank indicator, green `% Shoda` score, `4K Ultra HD` / `HDR` tags,
+ * and vector icon action buttons.
  */
 @Composable
 fun KelpHeroHeader(
@@ -281,10 +314,10 @@ fun KelpHeroHeader(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 32.dp)
-            .height(390.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .height(420.dp)
+            .clip(RoundedCornerShape(20.dp))
             .background(CinemaSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
@@ -314,74 +347,125 @@ fun KelpHeroHeader(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(Color(0xFF1F2229), Color(0xFF121318), CinemaBlack)
+                                colors = listOf(Color(0xFF24171D), Color(0xFF12131A), CinemaBlack)
                             )
                         )
                 )
             }
         )
 
-        // Left-to-right dark gradient (matching hero_header.dart)
+        // Cinematic Netflix vignette gradients (Left-to-Right + Bottom-to-Top)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to CinemaBlack.copy(alpha = 0.94f),
-                        0.55f to CinemaBlack.copy(alpha = 0.68f),
+                        0.0f to CinemaBlack.copy(alpha = 0.96f),
+                        0.50f to CinemaBlack.copy(alpha = 0.76f),
+                        0.82f to CinemaBlack.copy(alpha = 0.22f),
                         1.0f to Color.Transparent
                     )
                 )
         )
 
-        // Bottom-to-top dark gradient
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.6f to CinemaBlack.copy(alpha = 0.35f),
-                        1.0f to CinemaBlack.copy(alpha = 0.92f)
+                        0.0f to CinemaBlack.copy(alpha = 0.25f),
+                        0.55f to Color.Transparent,
+                        1.0f to CinemaBlack.copy(alpha = 0.96f)
                     )
                 )
         )
 
-        // Left content block
+        // Left billboard content block
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth(0.65f)
-                .padding(start = 36.dp, bottom = 34.dp, end = 24.dp),
+                .padding(start = 38.dp, bottom = 34.dp, end = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Metadata line: genres • year • ★ rating
-            val metaParts = buildList {
-                if (current.genres.isNotEmpty()) add(current.genres.take(3).joinToString(" / "))
-                if (current.year.isNotBlank()) add(current.year)
-                if (current.voteAverage > 0.0) add("★ ${(current.voteAverage * 10).toInt() / 10.0}")
+            // Netflix-style "K SERIÁL" / "K FILM" + Top 10 badge row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(CinemaRed)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "TOP 10",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.6.sp
+                    )
+                }
+                Text(
+                    text = "#${safeIndex + 1} v žebříčku trendy dnes",
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            Text(
-                text = metaParts.joinToString("  •  "),
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp
-            )
 
+            // Title
             Text(
                 text = current.title,
                 color = Color.White,
-                fontSize = 36.sp,
-                fontWeight = FontWeight.ExtraBold,
+                fontSize = 38.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.5).sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
+            // Netflix metadata row: Green % Match + Year + Specs (4K Ultra HD, HDR, Spatial Audio) + Genres
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val matchPercent = if (current.voteAverage > 0.0) {
+                    (current.voteAverage * 10).toInt().coerceIn(75, 99)
+                } else {
+                    94
+                }
+                Text(
+                    text = "$matchPercent% Shoda",
+                    color = NetflixMatchGreen,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                if (current.year.isNotBlank()) {
+                    Text(
+                        text = current.year,
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                KelpSpecTag("4K Ultra HD")
+                KelpSpecTag("HDR")
+                if (current.genres.isNotEmpty()) {
+                    Text(
+                        text = current.genres.take(3).joinToString(" • "),
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             if (current.overview.isNotBlank()) {
                 Text(
                     text = current.overview,
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = Color.White.copy(alpha = 0.82f),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     maxLines = 3,
@@ -392,38 +476,39 @@ fun KelpHeroHeader(
             Spacer(modifier = Modifier.height(4.dp))
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 KelpWhitePillButton(
-                    text = "Přehrát nyní",
-                    leadingSymbol = "▶",
+                    text = "Přehrát",
+                    leadingIcon = KelpIconType.PLAY,
                     onClick = { onPlayNow(current) }
                 )
                 KelpSecondaryButton(
-                    text = "ⓘ Více informací",
+                    text = "Více informací",
+                    leadingIcon = KelpIconType.INFO,
                     onClick = { onOpenDetail(current) }
                 )
             }
         }
 
-        // Carousel indicator dots & arrows at bottom-right
+        // Netflix-style horizontal bar indicators at bottom-right
         if (items.size > 1) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 28.dp, bottom = 28.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(end = 30.dp, bottom = 30.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.indices.forEach { idx ->
                     val active = idx == safeIndex
                     Box(
                         modifier = Modifier
-                            .width(if (active) 22.dp else 8.dp)
-                            .height(8.dp)
-                            .clip(CircleShape)
-                            .background(if (active) Color.White else Color.White.copy(alpha = 0.3f))
+                            .width(if (active) 24.dp else 10.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (active) CinemaRed else Color.White.copy(alpha = 0.32f))
                             .clickable { currentIndex = idx }
                     )
                 }
@@ -433,8 +518,8 @@ fun KelpHeroHeader(
 }
 
 /**
- * PosterCard ported from `puvodni/lib/widgets/poster_card.dart`
- * Poster image on top + title and year/rating below the card, white focus ring & scale.
+ * PosterCard ported from `puvodni/lib/widgets/poster_card.dart` with Netflix-inspired polish:
+ * Optional Top 10 rank badge, rating star vector icon, red progress bar, and crisp focus glow.
  */
 @Composable
 fun KelpPosterCard(
@@ -443,12 +528,13 @@ fun KelpPosterCard(
     onClick: () -> Unit,
     progress: Float? = null,
     badgeText: String? = null,
-    cardWidth: Dp = 148.dp,
-    cardHeight: Dp = 222.dp
+    rankNumber: Int? = null,
+    cardWidth: Dp = 152.dp,
+    cardHeight: Dp = 228.dp
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.05f else 1.0f,
+        targetValue = if (isFocused) 1.06f else 1.0f,
         animationSpec = tween(durationMillis = 150)
     )
 
@@ -465,12 +551,12 @@ fun KelpPosterCard(
             modifier = Modifier
                 .width(cardWidth)
                 .height(cardHeight)
-                .clip(RoundedCornerShape(14.dp))
-                .background(CinemaSurface)
+                .clip(RoundedCornerShape(10.dp))
+                .background(CinemaCard)
                 .border(
-                    width = if (isFocused) 2.dp else 1.dp,
-                    color = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(14.dp)
+                    width = if (isFocused) 2.5.dp else 1.dp,
+                    color = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp)
                 )
         ) {
             KelpAsyncImage(
@@ -485,20 +571,19 @@ fun KelpPosterCard(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0xFF23252E), Color(0xFF15161B))
+                                    listOf(Color(0xFF252630), Color(0xFF13141A))
                                 )
                             )
-                            .padding(12.dp),
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = if (media.type == MediaType.SERIES) "TV" else "FILM",
+                        KelpIcon(
+                            icon = if (media.type == MediaType.SERIES) KelpIconType.SERIES else KelpIconType.MOVIE,
                             color = Color.White.copy(alpha = 0.45f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            size = 28.dp
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = media.title,
                             color = Color.White,
@@ -511,18 +596,37 @@ fun KelpPosterCard(
                 }
             )
 
+            // Optional Top 10 ribbon in top-left corner (Netflix style)
+            if (rankNumber != null && rankNumber in 1..10) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .clip(RoundedCornerShape(bottomEnd = 8.dp))
+                        .background(CinemaRed)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "#$rankNumber",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
             if (!badgeText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White)
+                        .background(CinemaBlack.copy(alpha = 0.85f))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = badgeText,
-                        color = CinemaBlack,
+                        color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -550,27 +654,41 @@ fun KelpPosterCard(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = media.title,
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.9f),
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.92f),
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val sub = buildString {
-                if (media.year.isNotBlank()) append(media.year)
-                if (media.voteAverage > 0.0) {
-                    if (isNotEmpty()) append(" • ")
-                    append("★ ${(media.voteAverage * 10).toInt() / 10.0}")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (media.year.isNotBlank()) {
+                    Text(
+                        text = media.year,
+                        color = CinemaTextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
-            }
-            if (sub.isNotBlank()) {
-                Text(
-                    text = sub,
-                    color = CinemaTextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (media.voteAverage > 0.0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        KelpIcon(
+                            icon = KelpIconType.STAR,
+                            color = Color(0xFFFFC107),
+                            size = 11.dp
+                        )
+                        Text(
+                            text = "${(media.voteAverage * 10).toInt() / 10.0}",
+                            color = CinemaTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
     }
@@ -594,7 +712,7 @@ fun KelpWideCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.04f else 1.0f,
+        targetValue = if (isFocused) 1.05f else 1.0f,
         animationSpec = tween(durationMillis = 150)
     )
 
@@ -611,12 +729,12 @@ fun KelpWideCard(
             modifier = Modifier
                 .width(cardWidth)
                 .height(cardHeight)
-                .clip(RoundedCornerShape(14.dp))
-                .background(CinemaSurface)
+                .clip(RoundedCornerShape(10.dp))
+                .background(CinemaCard)
                 .border(
-                    width = if (isFocused) 2.dp else 1.dp,
-                    color = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(14.dp)
+                    width = if (isFocused) 2.5.dp else 1.dp,
+                    color = if (isFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(10.dp)
                 )
         ) {
             KelpAsyncImage(
@@ -631,7 +749,7 @@ fun KelpWideCard(
                             .fillMaxSize()
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF22242C), Color(0xFF14151A))
+                                    listOf(Color(0xFF232530), Color(0xFF14151C))
                                 )
                             )
                             .padding(16.dp),
@@ -656,23 +774,28 @@ fun KelpWideCard(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.55f to Color.Transparent,
-                            1.0f to CinemaBlack.copy(alpha = 0.78f)
+                            0.50f to Color.Transparent,
+                            1.0f to CinemaBlack.copy(alpha = 0.85f)
                         )
                     )
             )
 
-            // Play icon indicator in center on focus
+            // Play vector icon indicator in center on focus
             if (isFocused) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(44.dp)
+                        .size(46.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.92f)),
+                        .background(Color.White.copy(alpha = 0.94f))
+                        .border(2.dp, CinemaRed, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▶", color = CinemaBlack, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    KelpIcon(
+                        icon = KelpIconType.PLAY,
+                        color = CinemaBlack,
+                        size = 20.dp
+                    )
                 }
             }
 
@@ -681,15 +804,16 @@ fun KelpWideCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(10.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color.White)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(CinemaRed)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "Další epizoda",
-                        color = CinemaBlack,
+                        text = "DALŠÍ EPIZODA",
+                        color = Color.White,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.4.sp
                     )
                 }
             }
@@ -739,25 +863,39 @@ fun KelpPosterSectionRow(
     title: String,
     items: List<MediaSummary>,
     httpClient: HttpClient,
-    onSelectMedia: (MediaSummary) -> Unit
+    onSelectMedia: (MediaSummary) -> Unit,
+    showRankBadges: Boolean = false
 ) {
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 32.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(CinemaRed)
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            items(items, key = { it.id }) { media ->
+            itemsIndexed(items, key = { _, item -> item.id }) { idx, media ->
                 KelpPosterCard(
                     media = media,
                     httpClient = httpClient,
+                    rankNumber = if (showRankBadges && idx < 10) idx + 1 else null,
                     onClick = { onSelectMedia(media) }
                 )
             }
@@ -774,13 +912,25 @@ fun KelpWideSectionRow(
 ) {
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 32.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(CinemaRed)
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -810,13 +960,25 @@ fun KelpUpNextSectionRow(
 ) {
     if (items.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 32.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(CinemaRed)
+            )
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -846,8 +1008,8 @@ fun KelpBottomGuideBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF111215))
-            .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.07f))
+            .background(Color(0xFF0E0E12))
+            .border(width = 0.5.dp, color = Color.White.copy(alpha = 0.08f))
             .padding(horizontal = 32.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -856,7 +1018,7 @@ fun KelpBottomGuideBar(
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            GuideKeyBadge(keyLabel = "↑↓←→", actionLabel = "Navigace")
+            GuideKeyBadge(keyLabel = "D-PAD", actionLabel = "Navigace")
             GuideKeyBadge(keyLabel = "Enter / OK", actionLabel = "Potvrdit")
             GuideKeyBadge(keyLabel = "Back / Esc", actionLabel = "Zpět")
         }

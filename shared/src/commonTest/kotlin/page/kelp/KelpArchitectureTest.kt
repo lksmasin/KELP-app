@@ -137,7 +137,7 @@ class KelpArchitectureTest {
               "streams": [
                 {
                   "name": "4K HDR",
-                  "title": "Dune.2021.2160p.WEB-DL.HEVC.HDR.CZ.EN.mkv\n💾 12.5 GB",
+                  "title": "Dune.2021.2160p.WEB-DL.HEVC.HDR.CZ.EN.mkv\n12.5 GB",
                   "url": "https://cdn.example.org/streams/dune-2021-2160p.mkv",
                   "subtitles": [
                     {"id": "sub_cs", "url": "https://cdn.example.org/subs/dune.cs.srt", "lang": "cs"}
@@ -352,5 +352,143 @@ class KelpArchitectureTest {
         assertEquals(7, channels[0].catchupDays)
         assertTrue(channels[0].hasCatchup)
         assertEquals("Sport", channels[1].group)
+    }
+
+    @Test
+    fun testOriginalKelpDeclarativeJsonAddonAndAutoDetectUrl() = runTest {
+        val kelpAddonJson = """
+            {
+              "manifest": {
+                "id": "org.kelp.declarative.demo",
+                "name": "KELP Declarative Cloud Addon",
+                "version": "2.1.0",
+                "description": "Original KELP JSON declarative pipeline addon",
+                "author": "KELP Community",
+                "type": "api",
+                "capabilities": ["search"]
+              },
+              "auth": {
+                "type": "credentials",
+                "fields": [
+                  {"key": "username", "label": "Uživatelské jméno", "required": true},
+                  {"key": "password", "label": "Heslo", "isSecret": true, "required": true}
+                ],
+                "login": [
+                  {"action": "http", "method": "POST", "url": "https://api.example.org/salt", "responseType": "xml", "outputs": {"salt": "salt"}},
+                  {"action": "md5crypt", "input": "{{password}}", "salt": "{{salt}}", "output": "crypt_pw"},
+                  {"action": "sha1", "input": "{{crypt_pw}}", "output": "digest"},
+                  {"action": "http", "method": "POST", "url": "https://api.example.org/login", "body": "user={{username}}&pass={{digest}}", "responseType": "xml", "outputs": {"status": "status", "token": "token"}},
+                  {"action": "assert", "variable": "status", "equals": "OK"}
+                ],
+                "logout": [
+                  {"action": "clear", "variables": ["token", "digest", "crypt_pw"]}
+                ]
+              },
+              "search": {
+                "steps": [
+                  {
+                    "action": "http",
+                    "method": "POST",
+                    "url": "https://api.example.org/search?q={{query|urlencode}}&wst={{token}}",
+                    "responseType": "xml",
+                    "listElement": "file",
+                    "itemMapping": {
+                      "link": "ident",
+                      "title": "name",
+                      "size": "size"
+                    }
+                  }
+                ]
+              },
+              "streamUrl": {
+                "steps": [
+                  {
+                    "action": "http",
+                    "method": "POST",
+                    "url": "https://api.example.org/file_link",
+                    "body": "ident={{identifier}}&wst={{token}}",
+                    "responseType": "xml",
+                    "outputs": {"stream_url": "link"}
+                  }
+                ],
+                "result": "{{stream_url}}"
+              }
+            }
+        """.trimIndent()
+
+        val mockHttp = HttpClient(MockEngine) {
+            engine {
+                addHandler { request ->
+                    val path = request.url.encodedPath
+                    when {
+                        path.endsWith("/kelp-addon.json") -> respond(
+                            content = kelpAddonJson,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        )
+                        path.endsWith("/salt") -> respond(
+                            content = "<response><status>OK</status><salt>ab12cd34</salt></response>",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString())
+                        )
+                        path.endsWith("/login") -> respond(
+                            content = "<response><status>OK</status><token>tok_secret_999</token></response>",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString())
+                        )
+                        path.endsWith("/search") -> respond(
+                            content = """
+                                <response>
+                                  <file>
+                                    <ident>id_dune_2160p</ident>
+                                    <name>Duna.2021.2160p.UHD.WEB-DL.HEVC.HDR.CZ.mkv</name>
+                                    <size>15032385536</size>
+                                  </file>
+                                </response>
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString())
+                        )
+                        path.endsWith("/file_link") -> respond(
+                            content = "<response><status>OK</status><link>https://cdn.example.org/dl/id_dune_2160p/Duna 2021.mkv</link></response>",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString())
+                        )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+
+        val registry = AddonRegistryManager(httpClient = mockHttp)
+
+        // 1. Auto-detect URL import of original KELP Declarative JSON Addon
+        val installed = registry.installAddonAutoDetectFromUrl("https://repo.example.org/kelp-addon.json")
+        assertEquals(AddonProtocolType.DECLARATIVE_JSON, installed.manifest.protocolType)
+        assertEquals("KELP Declarative Cloud Addon", installed.manifest.name)
+        assertEquals(2, installed.manifest.authFields.size)
+        assertFalse(installed.isAuthenticated)
+
+        // 2. Authenticate with credentials (executes salt -> md5crypt -> sha1 -> login -> assert)
+        val authed = registry.authenticateAddon(
+            addonId = installed.manifest.id,
+            credentials = mapOf("username" to "tester", "password" to "hunter2")
+        )
+        assertTrue(authed)
+        assertTrue(registry.installedAddons.value.first().isAuthenticated)
+
+        // 3. Search & resolve stream URL through DeclarativeJsonAddonResolver
+        val resolver = registry.getResolverById(installed.manifest.id)
+        assertNotNull(resolver)
+        val candidates = resolver.searchByQuery("Duna 2021")
+        assertEquals(1, candidates.size)
+        assertEquals("org.kelp.declarative.demo://id_dune_2160p", candidates.first().identifierOrUrl)
+
+        val playableUrl = resolver.resolvePlayableUrl(candidates.first().identifierOrUrl)
+        assertEquals("https://cdn.example.org/dl/id_dune_2160p/Duna%202021.mkv", playableUrl)
+
+        // 4. Logout clears token and resets auth state
+        registry.logoutAddon(installed.manifest.id)
+        assertFalse(registry.installedAddons.value.first().isAuthenticated)
     }
 }

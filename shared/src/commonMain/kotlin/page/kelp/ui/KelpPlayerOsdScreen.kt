@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +28,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +47,7 @@ private enum class ActiveOsdModal {
 
 /**
  * KelpPlayerScreen & TransportOsd ported from `puvodni/lib/player/player_screen.dart`,
- * `transport_osd.dart`, `track_picker_osd.dart`, and `up_next_osd.dart`.
+ * `transport_osd.dart`, `track_picker_osd.dart`, and `up_next_osd.dart` with vector icons.
  */
 @Composable
 fun KelpPlayerScreen(
@@ -73,6 +72,30 @@ fun KelpPlayerScreen(
         (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
+    val subTextColor = remember(settings.subtitleColorHex) {
+        when (settings.subtitleColorHex.uppercase()) {
+            "#FFFF00" -> Color(0xFFFFEA00)
+            "#00FFFF" -> Color(0xFF00E5FF)
+            "#4ADE80" -> Color(0xFF4ADE80)
+            "#F472B6" -> Color(0xFFF472B6)
+            else -> Color.White
+        }
+    }
+    val subWeight = remember(settings.subtitleFontWeight) {
+        when (settings.subtitleFontWeight.lowercase()) {
+            "normal" -> FontWeight.Normal
+            "extrabold" -> FontWeight.Black
+            else -> FontWeight.Bold
+        }
+    }
+    val subAlign = remember(settings.subtitleTextAlign) {
+        when (settings.subtitleTextAlign.lowercase()) {
+            "left" -> TextAlign.Start
+            "right" -> TextAlign.End
+            else -> TextAlign.Center
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -84,7 +107,7 @@ fun KelpPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Active External/Internal Subtitle Overlay
+        // Active External/Internal Subtitle Overlay respecting all Subtitle Settings
         playerState.activeSubtitleText?.let { cueText ->
             Box(
                 modifier = Modifier
@@ -92,13 +115,19 @@ fun KelpPlayerScreen(
                     .padding(bottom = (settings.subtitleBottomOffsetDp + 110).dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = settings.subtitleBgOpacity))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(
+                        horizontal = (settings.subtitlePaddingDp + 8).dp,
+                        vertical = (settings.subtitlePaddingDp / 2 + 4).dp
+                    )
             ) {
                 Text(
                     text = cueText,
-                    color = Color.White,
+                    color = subTextColor,
                     fontSize = settings.subtitleFontSizeSp.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = subWeight,
+                    textAlign = subAlign,
+                    letterSpacing = settings.subtitleLetterSpacingSp.sp,
+                    lineHeight = (settings.subtitleFontSizeSp * settings.subtitleLineHeightMultiplier).sp
                 )
             }
         }
@@ -122,7 +151,8 @@ fun KelpPlayerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 KelpSecondaryButton(
-                    text = "← Zpět",
+                    text = "Zpět",
+                    leadingIcon = KelpIconType.ARROW_LEFT,
                     onClick = { controller.stopPlaybackAndSaveProgress(season, episode) }
                 )
                 Column {
@@ -170,7 +200,7 @@ fun KelpPlayerScreen(
             ) {
                 KelpWhitePillButton(
                     text = "Přeskočit úvod",
-                    leadingSymbol = "⏭",
+                    leadingIcon = KelpIconType.SKIP_NEXT,
                     onClick = { controller.playerBackend.skipIntro() }
                 )
             }
@@ -183,9 +213,9 @@ fun KelpPlayerScreen(
                     .align(Alignment.BottomEnd)
                     .padding(end = 40.dp, bottom = 158.dp)
                     .width(340.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(CinemaSettingsPane.copy(alpha = 0.96f))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -207,7 +237,7 @@ fun KelpPlayerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KelpWhitePillButton(
                         text = "Přehrát hned",
-                        leadingSymbol = "▶",
+                        leadingIcon = KelpIconType.PLAY,
                         onClick = {
                             controller.stopPlaybackAndSaveProgress(season, episode)
                             controller.openMediaDetail(
@@ -275,7 +305,7 @@ fun KelpPlayerScreen(
                 )
             }
 
-            // Transport Controls & OSD Panel Buttons
+            // Transport Controls & OSD Panel Buttons with vector icons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -287,25 +317,28 @@ fun KelpPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     KelpSecondaryButton(
-                        text = "⏪ -10s",
+                        text = "-10s",
+                        leadingIcon = KelpIconType.SKIP_BACK,
                         onClick = {
                             controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
                         }
                     )
                     KelpWhitePillButton(
                         text = if (playerState.isPlaying) "Pauza" else "Přehrát",
-                        leadingSymbol = if (playerState.isPlaying) "⏸" else "▶",
+                        leadingIcon = if (playerState.isPlaying) KelpIconType.PAUSE else KelpIconType.PLAY,
                         onClick = { controller.playerBackend.togglePlayPause() }
                     )
                     KelpSecondaryButton(
-                        text = "⏩ +30s",
+                        text = "+30s",
+                        leadingIcon = KelpIconType.SKIP_FORWARD,
                         onClick = {
                             controller.playerBackend.seekTo(playerState.positionMs + 30_000L)
                         }
                     )
                     if (media.type == MediaType.SERIES) {
                         KelpSecondaryButton(
-                            text = "⏭ Další epizoda",
+                            text = "Další epizoda",
+                            leadingIcon = KelpIconType.SKIP_NEXT,
                             onClick = {
                                 controller.playerBackend.seekTo(3_430_000L)
                             }
@@ -319,28 +352,32 @@ fun KelpPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     KelpSecondaryButton(
-                        text = "💬 Zvuk a titulky",
+                        text = "Zvuk a titulky",
+                        leadingIcon = KelpIconType.SUBTITLES,
                         selected = activeModal == ActiveOsdModal.TRACK_PICKER,
                         onClick = {
                             activeModal = if (activeModal == ActiveOsdModal.TRACK_PICKER) ActiveOsdModal.NONE else ActiveOsdModal.TRACK_PICKER
                         }
                     )
                     KelpSecondaryButton(
-                        text = "📑 Kapitoly (${playerState.chapters.size})",
+                        text = "Kapitoly (${playerState.chapters.size})",
+                        leadingIcon = KelpIconType.CHAPTERS,
                         selected = activeModal == ActiveOsdModal.CHAPTERS,
                         onClick = {
                             activeModal = if (activeModal == ActiveOsdModal.CHAPTERS) ActiveOsdModal.NONE else ActiveOsdModal.CHAPTERS
                         }
                     )
                     KelpSecondaryButton(
-                        text = "ℹ Informace",
+                        text = "Informace",
+                        leadingIcon = KelpIconType.INFO,
                         selected = activeModal == ActiveOsdModal.STREAM_INFO,
                         onClick = {
                             activeModal = if (activeModal == ActiveOsdModal.STREAM_INFO) ActiveOsdModal.NONE else ActiveOsdModal.STREAM_INFO
                         }
                     )
                     KelpSecondaryButton(
-                        text = "⛶ ${aspectModes[aspectModeIndex]}",
+                        text = aspectModes[aspectModeIndex],
+                        leadingIcon = KelpIconType.ASPECT_RATIO,
                         onClick = {
                             aspectModeIndex = (aspectModeIndex + 1) % aspectModes.size
                         }
@@ -354,7 +391,7 @@ fun KelpPlayerScreen(
             ActiveOsdModal.TRACK_PICKER -> {
                 TrackPickerOsdModal(
                     audioTracks = playerState.audioTracks,
-                    selectedAudioIndex = playerState.selectedAudioIndex ?: 0,
+                    selectedAudioIndex = playerState.selectedAudioIndex,
                     subtitleTracks = playerState.subtitleTracks,
                     selectedSubtitleIndex = playerState.selectedSubtitleIndex,
                     onSelectAudio = { controller.playerBackend.selectAudioTrack(it) },
@@ -374,9 +411,9 @@ fun KelpPlayerScreen(
                     Column(
                         modifier = Modifier
                             .width(460.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(CinemaSettingsPane)
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
                             .clickable(enabled = false) {}
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -387,12 +424,17 @@ fun KelpPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Kapitoly videa", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            KelpSecondaryButton(text = "✕", onClick = { activeModal = ActiveOsdModal.NONE })
+                            KelpSecondaryButton(
+                                text = "Zavřít",
+                                leadingIcon = KelpIconType.CLOSE,
+                                onClick = { activeModal = ActiveOsdModal.NONE }
+                            )
                         }
                         playerState.chapters.forEach { ch ->
                             val endSec = (ch.endSeconds ?: ch.startSeconds).toLong()
                             KelpSecondaryButton(
                                 text = "${ch.title}  (${formatDurationHms(ch.startSeconds.toLong())} – ${formatDurationHms(endSec)})",
+                                leadingIcon = KelpIconType.PLAY,
                                 onClick = {
                                     controller.playerBackend.seekTo((ch.startSeconds * 1000.0).toLong())
                                     activeModal = ActiveOsdModal.NONE
@@ -415,9 +457,9 @@ fun KelpPlayerScreen(
                     Column(
                         modifier = Modifier
                             .width(520.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(CinemaSettingsPane)
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
                             .clickable(enabled = false) {}
                             .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -428,7 +470,11 @@ fun KelpPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Technické informace o streamu", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                            KelpSecondaryButton(text = "✕", onClick = { activeModal = ActiveOsdModal.NONE })
+                            KelpSecondaryButton(
+                                text = "Zavřít",
+                                leadingIcon = KelpIconType.CLOSE,
+                                onClick = { activeModal = ActiveOsdModal.NONE }
+                            )
                         }
                         Text("Přehrávač: ${controller.playerBackend.backendName}", color = Color.White, fontSize = 14.sp)
                         Text("Název souboru: ${stream.title}", color = CinemaTextSecondary, fontSize = 13.sp)
@@ -462,16 +508,16 @@ private fun TrackPickerOsdModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(Color.Black.copy(alpha = 0.76f))
             .clickable { onClose() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .width(680.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(CinemaSettingsPane)
-                .border(1.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
+                .border(1.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
                 .clickable(enabled = false) {}
                 .padding(26.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -487,7 +533,11 @@ private fun TrackPickerOsdModal(
                     fontSize = 22.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                KelpSecondaryButton(text = "✕ Zavřít", onClick = onClose)
+                KelpSecondaryButton(
+                    text = "Zavřít",
+                    leadingIcon = KelpIconType.CLOSE,
+                    onClick = onClose
+                )
             }
 
             Row(
@@ -499,13 +549,19 @@ private fun TrackPickerOsdModal(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "ZVUKOVÁ STOPA",
-                        color = CinemaTextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.2.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        KelpIcon(KelpIconType.AUDIO_WAVE, color = CinemaRed, size = 16.dp)
+                        Text(
+                            text = "ZVUKOVÁ STOPA",
+                            color = CinemaTextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        )
+                    }
                     audioTracks.forEach { track ->
                         val active = track.index == selectedAudioIndex
                         TrackOptionItem(
@@ -522,13 +578,19 @@ private fun TrackPickerOsdModal(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "TITULKY (SRT / VTT / ASS)",
-                        color = CinemaTextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.2.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        KelpIcon(KelpIconType.SUBTITLES, color = CinemaRed, size = 16.dp)
+                        Text(
+                            text = "TITULKY (SRT / VTT / ASS)",
+                            color = CinemaTextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp
+                        )
+                    }
                     TrackOptionItem(
                         label = "Vypnuto",
                         subLabel = "Skrýt titulky",
@@ -561,7 +623,7 @@ private fun TrackOptionItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(
                 when {
                     isFocused -> Color.White
@@ -571,8 +633,8 @@ private fun TrackOptionItem(
             )
             .border(
                 width = 1.dp,
-                color = if (selected || isFocused) Color.White else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(12.dp)
+                color = if (isFocused) Color.White else if (selected) CinemaRed else Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -595,11 +657,10 @@ private fun TrackOptionItem(
             )
         }
         if (selected) {
-            Text(
-                text = "✓",
-                color = if (isFocused) CinemaBlack else Color.White,
-                fontWeight = FontWeight.Black,
-                fontSize = 15.sp
+            KelpIcon(
+                icon = KelpIconType.CHECK,
+                color = if (isFocused) CinemaBlack else CinemaRed,
+                size = 16.dp
             )
         }
     }

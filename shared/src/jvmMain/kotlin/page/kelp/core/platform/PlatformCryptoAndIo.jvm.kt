@@ -111,3 +111,11 @@ actual fun md5Hex(input: String): String =
     MessageDigest.getInstance("MD5")
         .digest(input.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+
+actual fun md5Bytes(input: ByteArray): ByteArray =
+    MessageDigest.getInstance("MD5").digest(input)
+
+actual fun directoryExists(path: String): Boolean = runCatching {
+    val file = File(path)
+    file.exists() && file.isDirectory
+}.getOrDefault(false)

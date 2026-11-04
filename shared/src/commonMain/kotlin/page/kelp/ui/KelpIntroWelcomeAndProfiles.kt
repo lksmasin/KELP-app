@@ -73,15 +73,15 @@ fun KelpIntroScreen(
             .clickable { onFinished() },
         contentAlignment = Alignment.Center
     ) {
-        // Radial ambient red glow behind logo (matching intro_screen.dart)
+        // Radial ambient red glow behind logo
         Box(
             modifier = Modifier
-                .size(340.dp)
+                .size(360.dp)
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            CinemaRed.copy(alpha = 0.22f),
-                            CinemaRed.copy(alpha = 0.05f),
+                            CinemaRed.copy(alpha = 0.26f),
+                            CinemaRed.copy(alpha = 0.06f),
                             Color.Transparent
                         )
                     )
@@ -98,15 +98,15 @@ fun KelpIntroScreen(
             Box(
                 modifier = Modifier
                     .size(112.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(CinemaSurface)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(28.dp)),
+                    .border(2.dp, CinemaRed.copy(alpha = 0.85f), RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "K",
-                    color = Color.White,
-                    fontSize = 56.sp,
+                    color = CinemaRed,
+                    fontSize = 58.sp,
                     fontWeight = FontWeight.Black
                 )
             }
@@ -114,9 +114,9 @@ fun KelpIntroScreen(
             Text(
                 text = "KELP",
                 color = Color.White,
-                fontSize = 42.sp,
+                fontSize = 44.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 8.sp
+                letterSpacing = 9.sp
             )
 
             Text(
@@ -154,7 +154,7 @@ fun KelpWelcomeScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Step Indicator Dots
+        // Top Step Indicator Bars
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -164,13 +164,13 @@ fun KelpWelcomeScreen(
                 val completed = i < step
                 Box(
                     modifier = Modifier
-                        .width(if (active) 28.dp else 10.dp)
-                        .height(10.dp)
-                        .clip(CircleShape)
+                        .width(if (active) 32.dp else 12.dp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
                         .background(
                             when {
-                                active -> Color.White
-                                completed -> Color.White.copy(alpha = 0.55f)
+                                active -> CinemaRed
+                                completed -> Color.White.copy(alpha = 0.65f)
                                 else -> Color.White.copy(alpha = 0.16f)
                             }
                         )
@@ -196,12 +196,12 @@ fun KelpWelcomeScreen(
                         Box(
                             modifier = Modifier
                                 .size(96.dp)
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(22.dp))
                                 .background(CinemaSurface)
-                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp)),
+                                .border(2.dp, CinemaRed.copy(alpha = 0.8f), RoundedCornerShape(22.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("K", color = Color.White, fontSize = 46.sp, fontWeight = FontWeight.Black)
+                            Text("K", color = CinemaRed, fontSize = 48.sp, fontWeight = FontWeight.Black)
                         }
                         Text(
                             text = "KELP",
@@ -211,7 +211,7 @@ fun KelpWelcomeScreen(
                             letterSpacing = 6.sp
                         )
                         Text(
-                            text = "Moderní multiplatformní multimediální centrum pro Android TV, mobil a počítač. Podpora deklarativních doplňků, Stremio v3 manifestů, WebDAV serverů, Živé TV a synchronizace Trakt.tv.",
+                            text = "Moderní multiplatformní multimediální centrum pro Android TV, mobil a počítač. Podpora původních KELP JSON doplňků, Stremio v3 manifestů, WebDAV serverů, Živé TV a synchronizace Trakt.tv.",
                             color = CinemaTextSecondary,
                             fontSize = 15.sp,
                             textAlign = TextAlign.Center,
@@ -220,7 +220,7 @@ fun KelpWelcomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         KelpWhitePillButton(
                             text = "Začít průvodce nastavením",
-                            leadingSymbol = "→",
+                            leadingIcon = KelpIconType.ARROW_RIGHT,
                             onClick = { step = 1 }
                         )
                     }
@@ -247,14 +247,14 @@ fun KelpWelcomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         val languages = listOf(
-                            Triple("cs-CZ", "Čeština", "🇨🇿"),
-                            Triple("sk-SK", "Slovenčina", "🇸🇰"),
-                            Triple("en-US", "English", "🇬🇧")
+                            Triple("cs-CZ", "Čeština", "CZ"),
+                            Triple("sk-SK", "Slovenčina", "SK"),
+                            Triple("en-US", "English", "EN")
                         )
-                        languages.forEach { (code, name, flag) ->
+                        languages.forEach { (code, name, badge) ->
                             val selected = settings.language == code
                             WelcomeOptionCard(
-                                title = "$flag  $name",
+                                title = "$badge  •  $name",
                                 subtitle = "Kód lokalizace TMDb: $code",
                                 selected = selected,
                                 onClick = {
@@ -280,7 +280,7 @@ fun KelpWelcomeScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "Styl domovské obrazovky můžete kdykoliv změnit v Nastavení → Vzhled.",
+                            text = "Styl domovské obrazovky můžete kdykoliv změnit v Nastavení -> Vzhled.",
                             color = CinemaTextSecondary,
                             fontSize = 14.sp
                         )
@@ -304,7 +304,7 @@ fun KelpWelcomeScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.width(660.dp)
+                        modifier = Modifier.width(680.dp)
                     ) {
                         Text(
                             text = "Profil a synchronizace",
@@ -326,13 +326,19 @@ fun KelpWelcomeScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(CinemaSurface)
-                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
                                     .padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("☁ Trakt.tv Synchronizace", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    KelpIcon(KelpIconType.CLOUD_TRAKT, color = CinemaRed, size = 20.dp)
+                                    Text("Trakt.tv Synchronizace", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                }
                                 Text(
                                     text = "Automatická synchronizace rozkoukaných filmů, seriálů a historie.",
                                     color = CinemaTextSecondary,
@@ -348,6 +354,7 @@ fun KelpWelcomeScreen(
                                 }
                                 KelpSecondaryButton(
                                     text = "Přihlásit přes Trakt.tv",
+                                    leadingIcon = KelpIconType.CLOUD_TRAKT,
                                     onClick = { controller.startTraktDeviceAuth() }
                                 )
                             }
@@ -355,13 +362,19 @@ fun KelpWelcomeScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(CinemaSurface)
-                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(16.dp))
                                     .padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("📱 QR Import z telefonu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    KelpIcon(KelpIconType.QR_CODE, color = Color.White, size = 20.dp)
+                                    Text("QR Import z telefonu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                }
                                 Text(
                                     text = "E2EE AES-256-GCM jednorázový přenos doplňků: Session ${qrSession.sessionId.take(8)}…",
                                     color = CinemaTextSecondary,
@@ -370,6 +383,7 @@ fun KelpWelcomeScreen(
                                 Text(text = qrStatus, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 2)
                                 KelpSecondaryButton(
                                     text = "Otestovat QR E2EE přenos",
+                                    leadingIcon = KelpIconType.QR_CODE,
                                     onClick = { controller.runSelfTestQrBlindRelaySync() }
                                 )
                             }
@@ -378,7 +392,7 @@ fun KelpWelcomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         KelpWhitePillButton(
                             text = "Pokračovat do aplikace KELP",
-                            leadingSymbol = "✓",
+                            leadingIcon = KelpIconType.CHECK,
                             onClick = onFinishWelcome
                         )
                     }
@@ -393,7 +407,11 @@ fun KelpWelcomeScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (step > 0) {
-                KelpSecondaryButton(text = "← Zpět", onClick = { step -= 1 })
+                KelpSecondaryButton(
+                    text = "Zpět",
+                    leadingIcon = KelpIconType.ARROW_LEFT,
+                    onClick = { step -= 1 }
+                )
             } else {
                 Spacer(modifier = Modifier.width(80.dp))
             }
@@ -413,12 +431,12 @@ private fun WelcomeOptionCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected || isFocused) Color.White.copy(alpha = 0.14f) else CinemaSurface)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused || selected) Color.White.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(16.dp)
+                color = if (isFocused) Color.White else if (selected) CinemaRed else Color.White.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -436,17 +454,17 @@ private fun WelcomeOptionCard(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(CinemaRed),
                 contentAlignment = Alignment.Center
             ) {
-                Text("✓", color = CinemaBlack, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                KelpIcon(KelpIconType.CHECK, color = Color.White, size = 15.dp)
             }
         }
     }
 }
 
 /**
- * ProfileSelectionScreen ported from `puvodni/lib/screens/profile_selection_screen.dart` ("Kdo se dívá?")
+ * ProfileSelectionScreen ported from `puvodni/lib/screens/profile_selection_screen.dart` ("Kdo se dívá?" - Netflix Who's Watching layout)
  */
 @Composable
 fun KelpProfileSelectionScreen(
@@ -469,7 +487,7 @@ fun KelpProfileSelectionScreen(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(32.dp)
+            verticalArrangement = Arrangement.spacedBy(36.dp)
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -478,7 +496,7 @@ fun KelpProfileSelectionScreen(
                 Text(
                     text = if (isManageMode) "Správa profilů" else "Kdo se dívá?",
                     color = Color.White,
-                    fontSize = 36.sp,
+                    fontSize = 40.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
@@ -489,7 +507,7 @@ fun KelpProfileSelectionScreen(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 profiles.forEach { profile ->
@@ -521,17 +539,17 @@ fun KelpProfileSelectionScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(140.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .size(144.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(CinemaSurface)
                             .border(
-                                width = if (addFocused) 2.dp else 1.dp,
+                                width = if (addFocused) 2.5.dp else 1.dp,
                                 color = if (addFocused) Color.White else Color.White.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(24.dp)
+                                shape = RoundedCornerShape(14.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("＋", color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Light)
+                        KelpIcon(KelpIconType.PLUS, color = Color.White, size = 42.dp)
                     }
                     Text(
                         text = "Přidat profil",
@@ -546,9 +564,9 @@ fun KelpProfileSelectionScreen(
                 Column(
                     modifier = Modifier
                         .width(440.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(CinemaSurface)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
@@ -565,7 +583,8 @@ fun KelpProfileSelectionScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         KelpSecondaryButton(
-                            text = if (newProfileIsKids) "✓ Dětský profil" else "Dětský profil",
+                            text = "Dětský profil",
+                            leadingIcon = if (newProfileIsKids) KelpIconType.CHECK else null,
                             selected = newProfileIsKids,
                             onClick = { newProfileIsKids = !newProfileIsKids }
                         )
@@ -582,6 +601,7 @@ fun KelpProfileSelectionScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         KelpWhitePillButton(
                             text = "Vytvořit profil",
+                            leadingIcon = KelpIconType.CHECK,
                             onClick = {
                                 if (newProfileName.isNotBlank()) {
                                     controller.createNewProfile(newProfileName, newProfileIsKids)
@@ -599,11 +619,13 @@ fun KelpProfileSelectionScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 KelpSecondaryButton(
                     text = if (isManageMode) "Hotovo" else "Spravovat profily",
+                    leadingIcon = KelpIconType.USER_PROFILE,
                     selected = isManageMode,
                     onClick = { isManageMode = !isManageMode }
                 )
                 KelpSecondaryButton(
                     text = "Průvodce nastavením",
+                    leadingIcon = KelpIconType.SETTINGS,
                     onClick = { controller.navigateToRoute(AppScreenRoute.WELCOME) }
                 )
             }
@@ -636,28 +658,28 @@ private fun ProfileAvatarCard(
     ) {
         Box(
             modifier = Modifier
-                .size(140.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .size(144.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(
                     Brush.linearGradient(
                         if (profile.isKids) {
                             listOf(Color(0xFF1E3C72), Color(0xFF2A5298))
                         } else {
-                            listOf(Color(0xFF252730), Color(0xFF181920))
+                            listOf(Color(0xFF8B0A12), Color(0xFF1F1218))
                         }
                     )
                 )
                 .border(
-                    width = if (isFocused || isActive) 2.5.dp else 1.dp,
-                    color = if (isFocused) Color.White else if (isActive) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(24.dp)
+                    width = if (isFocused || isActive) 3.dp else 1.dp,
+                    color = if (isFocused) Color.White else if (isActive) CinemaRed else Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = profile.name.take(1).uppercase(),
                 color = Color.White,
-                fontSize = 52.sp,
+                fontSize = 54.sp,
                 fontWeight = FontWeight.Black
             )
 
@@ -666,11 +688,12 @@ private fun ProfileAvatarCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(10.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("☁", color = CinemaBlack, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    KelpIcon(KelpIconType.CLOUD_TRAKT, color = CinemaBlack, size = 14.dp)
                 }
             }
         }
@@ -685,6 +708,7 @@ private fun ProfileAvatarCard(
         if (isManageMode) {
             KelpSecondaryButton(
                 text = "Smazat",
+                leadingIcon = KelpIconType.TRASH,
                 isDestructive = true,
                 onClick = onDelete
             )

@@ -1,6 +1,8 @@
 package page.kelp.core.addon
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -8,6 +10,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import page.kelp.core.platform.readTextFileOrNull
 
 @Serializable
 data class InstalledAddonEntry(
@@ -15,13 +19,18 @@ data class InstalledAddonEntry(
     val enabled: Boolean = true,
     val priority: Int = 100,
     val rawConfigJson: String? = null,
-    val credentials: Map<String, String> = emptyMap()
+    val credentials: Map<String, String> = emptyMap(),
+    val isAuthenticated: Boolean = false,
+    val sourceUrl: String? = null
 )
 
 /**
  * Dynamic, in-app addon registry and lifecycle manager.
- * Allows users to install, remove, enable/disable, and reorder Stremio v3 manifests,
- * WebDAV servers, local disk folders, and declarative JSON resolvers at runtime without touching the binary.
+ * Allows users to install, remove, enable/disable, authenticate, and reorder:
+ * - Original KELP Declarative JSON Addons (`AddonDefinition` from URL, local `.json` file, or pasted JSON)
+ * - Stremio Addon Protocol v3 manifests (`manifest.json` or `stremio://` links)
+ * - WebDAV servers and local disk folders
+ * at runtime without touching the binary.
  */
 class AddonRegistryManager(
     private val httpClient: HttpClient,
@@ -32,6 +41,82 @@ class AddonRegistryManager(
     private val _installedAddons = MutableStateFlow<List<InstalledAddonEntry>>(emptyList())
 
     val installedAddons: StateFlow<List<InstalledAddonEntry>> = _installedAddons.asStateFlow()
+
+    /**
+     * Auto-detects whether a remote URL points to an Original KELP Declarative JSON Addon
+     * (`manifest` + `search`/`streamUrl`) or a Stremio v3 `manifest.json` (`id`, `name`, `resources`/`catalogs`),
+     * and installs the appropriate resolver.
+     */
+    suspend fun installAddonAutoDetectFromUrl(
+        url: String,
+        priority: Int = 95
+    ): InstalledAddonEntry {
+        val cleanUrl = url.trim().let {
+            if (it.startsWith("stremio://", ignoreCase = true)) {
+                "https://" + it.substring("stremio://".length)
+            } else {
+                it
+            }
+        }
+        val response = httpClient.get(cleanUrl)
+        val rawText = response.bodyAsText()
+        val rootObj = json.parseToJsonElement(rawText) as? JsonObject
+
+        return if (rootObj != null && rootObj.containsKey("manifest") &&
+            (rootObj.containsKey("search") || rootObj.containsKey("streamUrl"))
+        ) {
+            installDeclarativeJsonAddon(
+                rawDefinitionJson = rawText,
+                priority = priority,
+                sourceUrl = cleanUrl
+            )
+        } else {
+            installStremioAddonFromUrl(manifestOrBaseUrl = url, priority = priority)
+        }
+    }
+
+    /**
+     * Installs an Original KELP Declarative JSON Addon from a remote URL (`http://` or `https://`).
+     */
+    suspend fun installKelpJsonAddonFromUrl(
+        url: String,
+        priority: Int = 85,
+        credentials: Map<String, String> = emptyMap()
+    ): InstalledAddonEntry {
+        val cleanUrl = url.trim()
+        require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            "Neplatná URL – musí začínat http:// nebo https://"
+        }
+        val response = httpClient.get(cleanUrl)
+        require(response.status.value == 200) {
+            "Server vrátil chybu ${response.status.value}"
+        }
+        val rawDefinitionJson = response.bodyAsText()
+        return installDeclarativeJsonAddon(
+            rawDefinitionJson = rawDefinitionJson,
+            priority = priority,
+            credentials = credentials,
+            sourceUrl = cleanUrl
+        )
+    }
+
+    /**
+     * Installs an Original KELP Declarative JSON Addon from a local `.json` file on disk.
+     */
+    suspend fun installKelpJsonAddonFromFile(
+        filePath: String,
+        priority: Int = 85,
+        credentials: Map<String, String> = emptyMap()
+    ): InstalledAddonEntry {
+        val rawDefinitionJson = readTextFileOrNull(filePath.trim())
+            ?: throw IllegalArgumentException("Soubor nelze přečíst nebo neexistuje: $filePath")
+        return installDeclarativeJsonAddon(
+            rawDefinitionJson = rawDefinitionJson,
+            priority = priority,
+            credentials = credentials,
+            sourceUrl = filePath.trim()
+        )
+    }
 
     /**
      * Installs a Stremio v3 addon from its remote `manifest.json` URL (or `stremio://` link).
@@ -49,7 +134,9 @@ class AddonRegistryManager(
         return registerResolver(
             resolver = client,
             rawConfigJson = json.encodeToString(StremioManifest.serializer(), client.rawStremioManifest),
-            priority = priority
+            priority = priority,
+            isAuthenticated = true,
+            sourceUrl = manifestOrBaseUrl
         )
     }
 
@@ -71,7 +158,9 @@ class AddonRegistryManager(
         return registerResolver(
             resolver = client,
             rawConfigJson = json.encodeToString(StremioManifest.serializer(), stremioManifest),
-            priority = priority
+            priority = priority,
+            isAuthenticated = true,
+            sourceUrl = baseUrl
         )
     }
 
@@ -99,7 +188,13 @@ class AddonRegistryManager(
             if (!username.isNullOrBlank()) put("username", username)
             if (!password.isNullOrBlank()) put("password", password)
         }
-        return registerResolver(resolver = resolver, priority = priority, credentials = creds)
+        return registerResolver(
+            resolver = resolver,
+            priority = priority,
+            credentials = creds,
+            isAuthenticated = true,
+            sourceUrl = baseUrl
+        )
     }
 
     /**
@@ -117,33 +212,78 @@ class AddonRegistryManager(
             directoryPaths = directoryPaths,
             priority = priority
         )
-        return registerResolver(resolver = resolver, priority = priority)
+        return registerResolver(
+            resolver = resolver,
+            priority = priority,
+            isAuthenticated = true
+        )
     }
 
     /**
-     * Installs a declarative JSON pipeline addon from its raw JSON definition.
+     * Installs a declarative JSON pipeline addon (Original KELP format) from its raw JSON definition.
      */
     suspend fun installDeclarativeJsonAddon(
         rawDefinitionJson: String,
-        priority: Int = 80,
-        credentials: Map<String, String> = emptyMap()
+        priority: Int = 85,
+        credentials: Map<String, String> = emptyMap(),
+        sourceUrl: String? = null
     ): InstalledAddonEntry {
         val def = json.decodeFromString<DeclarativeAddonDefinition>(rawDefinitionJson)
         val resolver = DeclarativeJsonAddonResolver(
             httpClient = httpClient,
             definition = def,
             priority = priority,
+            sourceUrl = sourceUrl,
             json = json
         )
-        if (credentials.isNotEmpty()) {
+        val authed = if (credentials.isNotEmpty()) {
             resolver.authenticate(credentials)
+        } else {
+            resolver.isAuthenticated()
         }
         return registerResolver(
             resolver = resolver,
             rawConfigJson = rawDefinitionJson,
             priority = priority,
-            credentials = credentials
+            credentials = credentials,
+            isAuthenticated = authed,
+            sourceUrl = sourceUrl
         )
+    }
+
+    /**
+     * Authenticates an installed addon with user-supplied credentials (`auth.fields`).
+     */
+    suspend fun authenticateAddon(
+        addonId: String,
+        credentials: Map<String, String>
+    ): Boolean = mutex.withLock {
+        val resolver = resolversById[addonId] ?: return@withLock false
+        val ok = resolver.authenticate(credentials)
+        _installedAddons.value = _installedAddons.value.map {
+            if (it.manifest.id == addonId) {
+                it.copy(credentials = credentials, isAuthenticated = ok)
+            } else {
+                it
+            }
+        }
+        ok
+    }
+
+    /**
+     * Logs out an installed addon and clears its stored credentials.
+     */
+    suspend fun logoutAddon(addonId: String) = mutex.withLock {
+        val resolver = resolversById[addonId]
+        resolver?.logout()
+        val requiresAuth = resolver?.manifest?.authFields?.isNotEmpty() == true
+        _installedAddons.value = _installedAddons.value.map {
+            if (it.manifest.id == addonId) {
+                it.copy(credentials = emptyMap(), isAuthenticated = !requiresAuth)
+            } else {
+                it
+            }
+        }
     }
 
     suspend fun registerResolver(
@@ -151,16 +291,21 @@ class AddonRegistryManager(
         rawConfigJson: String? = null,
         priority: Int = resolver.priority,
         credentials: Map<String, String> = emptyMap(),
-        enabled: Boolean = true
+        enabled: Boolean = true,
+        isAuthenticated: Boolean = false,
+        sourceUrl: String? = null
     ): InstalledAddonEntry = mutex.withLock {
         resolver.initialize()
         resolversById[resolver.id] = resolver
+        val authed = isAuthenticated || runCatching { resolver.isAuthenticated() }.getOrDefault(false)
         val entry = InstalledAddonEntry(
             manifest = resolver.manifest,
             enabled = enabled,
             priority = priority,
             rawConfigJson = rawConfigJson,
-            credentials = credentials
+            credentials = credentials,
+            isAuthenticated = authed,
+            sourceUrl = sourceUrl
         )
         val updated = _installedAddons.value
             .filterNot { it.manifest.id == resolver.id }

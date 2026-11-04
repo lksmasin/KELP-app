@@ -52,6 +52,7 @@ import page.kelp.core.platform.currentClockHmString
 
 /**
  * Top Navigation Bar ported from `_TopNavBar` in `puvodni/lib/screens/home_screen.dart`
+ * with Netflix-inspired translucent dark header, red KELP brand badge, and crisp vector icons.
  */
 @Composable
 fun KelpTopNavBar(
@@ -84,21 +85,31 @@ fun KelpTopNavBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left: Profile chip, Search icon, Domů / TV / Knihovna tabs
+        // Left: KELP Brand Mark, Profile chip, Search button, Domů / TV / Knihovna tabs
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // KELP Crimson Brand Mark
+            Text(
+                text = "KELP",
+                color = CinemaRed,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 2.5.sp,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+
             // Active Profile Switcher Chip
             var profileFocused by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (profileFocused) Color.White.copy(alpha = 0.16f) else CinemaSurface)
                     .border(
                         width = if (profileFocused) 1.5.dp else 1.dp,
                         color = if (profileFocused) Color.White else Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(24.dp)
+                        shape = RoundedCornerShape(8.dp)
                     )
                     .onFocusChanged { profileFocused = it.isFocused }
                     .focusable()
@@ -110,13 +121,13 @@ fun KelpTopNavBar(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(CinemaRed),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = activeProfile.name.take(1).uppercase(),
-                        color = CinemaBlack,
+                        color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -129,24 +140,31 @@ fun KelpTopNavBar(
                 )
             }
 
-            // Search Button ("Hledat")
+            // Search Button ("Hledat") with vector icon
             TopNavTabPill(
-                label = "🔍 Hledat",
+                label = "Hledat",
+                icon = KelpIconType.SEARCH,
                 isActive = isSearchOpen,
                 onClick = onSearchClick
             )
 
             // Main Tabs: Domů, TV, Knihovna
             MainNavTab.entries.forEach { tab ->
+                val tabIcon = when (tab) {
+                    MainNavTab.HOME -> KelpIconType.HOME
+                    MainNavTab.LIVE_TV -> KelpIconType.LIVE_TV
+                    MainNavTab.LIBRARY -> KelpIconType.LIBRARY
+                }
                 TopNavTabPill(
                     label = tab.label,
+                    icon = tabIcon,
                     isActive = !isSearchOpen && !isSettingsOpen && currentTab == tab,
                     onClick = { onSelectTab(tab) }
                 )
             }
         }
 
-        // Right: Live Clock (HH:mm), Možnosti (Settings)
+        // Right: Live Clock (HH:mm), Možnosti (Settings) with vector gear icon
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -154,12 +172,13 @@ fun KelpTopNavBar(
             Text(
                 text = clockText,
                 color = Color.White.copy(alpha = 0.85f),
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             )
 
             TopNavTabPill(
-                label = "⚙ Možnosti",
+                label = "Možnosti",
+                icon = KelpIconType.SETTINGS,
                 isActive = isSettingsOpen,
                 onClick = onOpenSettings
             )
@@ -170,6 +189,7 @@ fun KelpTopNavBar(
 @Composable
 private fun TopNavTabPill(
     label: String,
+    icon: KelpIconType? = null,
     isActive: Boolean,
     onClick: () -> Unit
 ) {
@@ -180,7 +200,7 @@ private fun TopNavTabPill(
     )
     val bgColor = when {
         isFocused -> Color.White
-        isActive -> Color.White.copy(alpha = 0.16f)
+        isActive -> Color.White.copy(alpha = 0.14f)
         else -> Color.Transparent
     }
     val textColor = when {
@@ -189,22 +209,30 @@ private fun TopNavTabPill(
         else -> CinemaTextSecondary
     }
 
-    Box(
+    Row(
         modifier = Modifier
             .scale(scale)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
             .border(
-                width = if (isActive && !isFocused) 1.dp else 0.dp,
-                color = if (isActive && !isFocused) Color.White.copy(alpha = 0.45f) else Color.Transparent,
-                shape = RoundedCornerShape(22.dp)
+                width = if (isActive && !isFocused) 1.5.dp else 0.dp,
+                color = if (isActive && !isFocused) CinemaRed else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (icon != null) {
+            KelpIcon(
+                icon = icon,
+                color = if (isActive && !isFocused) CinemaRed else textColor,
+                size = 16.dp
+            )
+        }
         Text(
             text = label,
             color = textColor,
@@ -272,6 +300,7 @@ fun KelpModernHomeDashboard(controller: KelpAppController) {
                         title = widget.title,
                         items = feed.trending,
                         httpClient = controller.httpClient,
+                        showRankBadges = true,
                         onSelectMedia = { controller.openMediaDetail(it) }
                     )
                 }
@@ -337,12 +366,12 @@ fun KelpClassicMcHomeScreen(controller: KelpAppController) {
     var focusedMedia by remember { mutableStateOf<MediaSummary?>(feed.trending.firstOrNull()) }
 
     val categories = listOf(
-        "🔍  Hledat",
-        "🎬  Filmy",
-        "📺  Seriály",
-        "📡  Živá TV",
-        "📚  Knihovna",
-        "⚙  Nastavení"
+         KelpIconType.SEARCH to "Hledat",
+        KelpIconType.MOVIE to "Filmy",
+        KelpIconType.SERIES to "Seriály",
+        KelpIconType.LIVE_TV to "Živá TV",
+        KelpIconType.LIBRARY to "Knihovna",
+        KelpIconType.SETTINGS to "Nastavení"
     )
 
     val subTabsForCategory = when (selectedCategoryIndex) {
@@ -409,21 +438,22 @@ fun KelpClassicMcHomeScreen(controller: KelpAppController) {
             ) {
                 Text(
                     text = "KELP MEDIA CENTER",
-                    color = Color.White.copy(alpha = 0.45f),
+                    color = CinemaRed,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 2.sp,
                     modifier = Modifier.padding(bottom = 16.dp, start = 12.dp)
                 )
 
-                categories.forEachIndexed { idx, label ->
+                categories.forEachIndexed { idx, (iconType, label) ->
                     val active = idx == selectedCategoryIndex
                     var isFocused by remember { mutableStateOf(false) }
-                    Box(
+                    val itemColor = if (isFocused) CinemaBlack else if (active) Color.White else CinemaTextSecondary
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
                                 when {
                                     isFocused -> Color.White
@@ -443,11 +473,18 @@ fun KelpClassicMcHomeScreen(controller: KelpAppController) {
                                     5 -> controller.openSettings()
                                 }
                             }
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        KelpIcon(
+                            icon = iconType,
+                            color = if (active && !isFocused) CinemaRed else itemColor,
+                            size = 20.dp
+                        )
                         Text(
                             text = label,
-                            color = if (isFocused) CinemaBlack else if (active) Color.White else CinemaTextSecondary,
+                            color = itemColor,
                             fontSize = if (active || isFocused) 20.sp else 17.sp,
                             fontWeight = if (active || isFocused) FontWeight.ExtraBold else FontWeight.Medium
                         )
@@ -492,16 +529,35 @@ fun KelpClassicMcHomeScreen(controller: KelpAppController) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = listOfNotNull(
-                                preview.year.takeIf { it.isNotBlank() },
-                                preview.genres.joinToString(", ").takeIf { it.isNotBlank() },
-                                if (preview.voteAverage > 0.0) "★ ${(preview.voteAverage * 10).toInt() / 10.0}" else null
-                            ).joinToString("  •  "),
-                            color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val matchPercent = if (preview.voteAverage > 0.0) {
+                                (preview.voteAverage * 10).toInt().coerceIn(75, 99)
+                            } else 92
+                            Text(
+                                text = "$matchPercent% Shoda",
+                                color = NetflixMatchGreen,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (preview.year.isNotBlank()) {
+                                Text(
+                                    text = preview.year,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (preview.genres.isNotEmpty()) {
+                                Text(
+                                    text = preview.genres.joinToString(" • "),
+                                    color = Color.White.copy(alpha = 0.72f),
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
                         if (preview.overview.isNotBlank()) {
                             Text(
                                 text = preview.overview,

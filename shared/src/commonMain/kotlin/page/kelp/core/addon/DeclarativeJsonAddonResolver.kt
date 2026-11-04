@@ -9,6 +9,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -19,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.platform.currentTimeMillis
+import page.kelp.core.platform.md5Bytes
 import page.kelp.core.platform.md5Hex
 import page.kelp.core.platform.sha1Hex
 import kotlin.io.encoding.Base64
@@ -32,15 +36,18 @@ data class DeclarativeStepDefinition(
     val body: String? = null,
     val contentType: String? = null,
     val headers: Map<String, String> = emptyMap(),
-    val responseType: String = "json",
+    val responseType: String = "auto",
     val outputs: Map<String, String> = emptyMap(),
     val listElement: String? = null,
     val itemMapping: Map<String, String> = emptyMap(),
     val input: String = "",
+    val salt: String = "",
     val pattern: String = "",
     val output: String = "",
     val value: String = "",
     val variable: String = "",
+    val variables: List<String> = emptyList(),
+    val steps: List<DeclarativeStepDefinition> = emptyList(),
     val equals: String = "",
     val group: Int = 1,
     val optional: Boolean = false
@@ -73,7 +80,10 @@ data class DeclarativeManifestMeta(
     val name: String,
     val version: String = "1.0.0",
     val description: String = "",
-    val author: String = "",
+    val author: String = "Unknown",
+    val type: String = "api",
+    val capabilities: List<String> = listOf("search"),
+    val homeUrl: String? = null,
     val iconUrl: String? = null
 )
 
@@ -86,39 +96,66 @@ data class DeclarativeAddonDefinition(
 )
 
 /**
- * Provider-neutral declarative HTTP pipeline addon resolver.
- * Executes user-defined JSON workflows without any hardcoded hoster logic.
+ * Provider-neutral declarative HTTP pipeline addon resolver (Original KELP JSON Addon Engine).
+ * Executes user-defined JSON workflows (`http`, `md5crypt`, `sha1`, `md5`, `regex`, `assert`, `clear`, `set`, `parallel`)
+ * without any hardcoded hoster logic.
  */
 class DeclarativeJsonAddonResolver(
     private val httpClient: HttpClient,
     val definition: DeclarativeAddonDefinition,
-    override val priority: Int = 80,
+    override val priority: Int = 85,
+    val sourceUrl: String? = null,
     private val json: Json = StremioAddonClient.DefaultStremioJson
 ) : MediaSourceResolver {
 
     private val variables = mutableMapOf<String, String>()
+    var lastError: String? = null
+        private set
 
     override val manifest: AddonManifest = AddonManifest(
         id = definition.manifest.id,
         name = definition.manifest.name,
         version = definition.manifest.version,
         description = definition.manifest.description,
+        author = definition.manifest.author.ifBlank { "Unknown" },
+        addonType = definition.manifest.type.ifBlank { "api" },
+        homeUrl = definition.manifest.homeUrl,
         protocolType = AddonProtocolType.DECLARATIVE_JSON,
-        capabilities = setOf(AddonCapability.STREAM, AddonCapability.SEARCH, AddonCapability.AUTH),
+        endpointUrl = sourceUrl ?: definition.manifest.homeUrl.orEmpty(),
+        capabilities = buildSet {
+            add(AddonCapability.STREAM)
+            add(AddonCapability.SEARCH)
+            if (!definition.auth.type.equals("none", ignoreCase = true) || definition.auth.fields.isNotEmpty()) {
+                add(AddonCapability.AUTH)
+            }
+            for (cap in definition.manifest.capabilities) {
+                when (cap.lowercase()) {
+                    "catalog" -> add(AddonCapability.CATALOG)
+                    "meta" -> add(AddonCapability.META)
+                    "subtitles" -> add(AddonCapability.SUBTITLES)
+                }
+            }
+        },
         authFields = definition.auth.fields,
         iconUrl = definition.manifest.iconUrl
     )
 
     override suspend fun authenticate(credentials: Map<String, String>): Boolean {
+        lastError = null
         variables.putAll(credentials)
         if (definition.auth.login.isEmpty()) return true
         return executePipeline(definition.auth.login)
     }
 
     override suspend fun isAuthenticated(): Boolean {
-        if (definition.auth.type.equals("none", ignoreCase = true)) return true
+        if (definition.auth.type.equals("none", ignoreCase = true) && definition.auth.fields.isEmpty()) {
+            return true
+        }
         if (definition.auth.check.isNotEmpty()) {
             return executePipeline(definition.auth.check)
+        }
+        if (definition.auth.login.isEmpty() && definition.auth.fields.isNotEmpty()) {
+            return definition.auth.fields.filter { it.required }.all { !variables[it.key].isNullOrBlank() }
         }
         return !variables["token"].isNullOrBlank()
     }
@@ -127,7 +164,21 @@ class DeclarativeJsonAddonResolver(
         if (definition.auth.logout.isNotEmpty()) {
             executePipeline(definition.auth.logout)
         }
+        for (field in definition.auth.fields) {
+            variables.remove(field.key)
+        }
         variables.remove("token")
+    }
+
+    private suspend fun ensureLoggedIn() {
+        if (isAuthenticated()) return
+        val requiredFields = definition.auth.fields.filter { it.required }
+        if (requiredFields.isNotEmpty() && requiredFields.all { !variables[it.key].isNullOrBlank() }) {
+            val creds = definition.auth.fields.mapNotNull { field ->
+                variables[field.key]?.let { field.key to it }
+            }.toMap()
+            authenticate(creds)
+        }
     }
 
     override suspend fun fetchCatalog(
@@ -157,6 +208,7 @@ class DeclarativeJsonAddonResolver(
     }
 
     override suspend fun searchByQuery(query: String, page: Int): List<RawStreamCandidate> {
+        ensureLoggedIn()
         variables["query"] = query
         variables["page"] = page.toString()
 
@@ -174,6 +226,7 @@ class DeclarativeJsonAddonResolver(
     }
 
     override suspend fun resolvePlayableUrl(identifierOrUrl: String): String? {
+        ensureLoggedIn()
         if (definition.streamUrl.steps.isEmpty()) return identifierOrUrl
         val rawId = identifierOrUrl.removePrefix("${manifest.id}://")
         variables["identifier"] = rawId
@@ -189,19 +242,33 @@ class DeclarativeJsonAddonResolver(
     private suspend fun executePipeline(steps: List<DeclarativeStepDefinition>): Boolean {
         for (step in steps) {
             val ok = executeSingleStep(step)
-            if (!ok && !step.optional) return false
+            if (!ok && !step.optional) {
+                if (lastError == null) lastError = "Step '${step.action}' failed"
+                return false
+            }
         }
         return true
     }
 
     private suspend fun executeSingleStep(step: DeclarativeStepDefinition): Boolean {
         return when (step.action.lowercase()) {
+            "parallel" -> {
+                if (step.steps.isEmpty()) return true
+                coroutineScope {
+                    step.steps.map { sub -> async { executeSingleStep(sub) || sub.optional } }
+                        .awaitAll()
+                        .all { it }
+                }
+            }
             "set" -> {
                 variables[step.output] = interpolate(step.value)
                 true
             }
             "clear" -> {
                 if (step.variable.isNotBlank()) variables.remove(step.variable)
+                for (v in step.variables) {
+                    if (v.isNotBlank()) variables.remove(v)
+                }
                 true
             }
             "assert" -> {
@@ -216,9 +283,22 @@ class DeclarativeJsonAddonResolver(
                 variables[step.output] = md5Hex(interpolate(step.input))
                 true
             }
+            "md5crypt" -> {
+                val input = interpolate(step.input)
+                val salt = interpolate(step.salt)
+                variables[step.output] = md5Crypt(input, salt)
+                true
+            }
             "regex" -> {
+                if (step.optional && !variables[step.output].isNullOrEmpty()) {
+                    return true
+                }
                 val source = interpolate(step.input)
-                val match = Regex(step.pattern).find(source) ?: return false
+                val match = Regex(step.pattern).find(source)
+                if (match == null) {
+                    lastError = "Regex no match for '${step.output}'"
+                    return false
+                }
                 val value = match.groupValues.getOrNull(step.group) ?: return false
                 variables[step.output] = value
                 true
@@ -232,15 +312,27 @@ class DeclarativeJsonAddonResolver(
                         step.contentType?.let { contentType(ContentType.parse(it)) }
                         step.body?.let { setBody(interpolate(it)) }
                     }
-                }.getOrNull() ?: return false
+                }.getOrElse { e ->
+                    lastError = "HTTP error: ${e.message}"
+                    return false
+                }
 
                 val bodyText = response.bodyAsText()
                 variables["_response"] = bodyText
                 variables["_http_status"] = response.status.value.toString()
-                if (response.status.value != 200) return false
+                if (response.status.value != 200) {
+                    lastError = "HTTP ${step.method.uppercase()} -> ${response.status.value}"
+                    return false
+                }
+
+                val isXml = when (step.responseType.lowercase()) {
+                    "xml" -> true
+                    "json" -> false
+                    else -> bodyText.trimStart().startsWith("<")
+                }
 
                 for ((varName, path) in step.outputs) {
-                    val extracted = if (step.responseType.equals("xml", ignoreCase = true)) {
+                    val extracted = if (isXml) {
                         extractXmlValue(bodyText, path)
                     } else {
                         extractJsonValue(bodyText, path)
@@ -268,14 +360,27 @@ class DeclarativeJsonAddonResolver(
         val bodyText = response.bodyAsText()
         val listPath = step.listElement ?: return emptyList()
 
-        return if (step.responseType.equals("xml", ignoreCase = true)) {
+        val isXml = when (step.responseType.lowercase()) {
+            "xml" -> true
+            "json" -> false
+            else -> bodyText.trimStart().startsWith("<")
+        }
+
+        return if (isXml) {
             val tagRegex = Regex(
                 """<$listPath\b[^>]*>(.*?)</$listPath>""",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
             )
             tagRegex.findAll(bodyText).mapNotNull { match ->
+                val fullElement = match.value
                 val block = match.groupValues[1]
-                val mapped = step.itemMapping.mapValues { (_, path) -> extractXmlValue(block, path).orEmpty() }
+                val mapped = step.itemMapping.mapValues { (_, path) ->
+                    if (path.startsWith("@")) {
+                        extractXmlValue(fullElement, path).orEmpty()
+                    } else {
+                        extractXmlValue(block, path).orEmpty()
+                    }
+                }
                 val title = mapped["title"]?.ifBlank { mapped["name"] } ?: mapped["name"].orEmpty()
                 val link = mapped["link"]?.ifBlank { mapped["url"] } ?: mapped["url"].orEmpty()
                 if (title.isBlank() || link.isBlank()) return@mapNotNull null
@@ -294,7 +399,12 @@ class DeclarativeJsonAddonResolver(
             val array = navigateJsonElement(root, listPath) as? JsonArray ?: return emptyList()
             array.mapNotNull { element ->
                 val mapped = step.itemMapping.mapValues { (_, path) ->
-                    (navigateJsonElement(element, path) as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val targetEl = navigateJsonElement(element, path)
+                    when (targetEl) {
+                        is JsonPrimitive -> targetEl.contentOrNull.orEmpty()
+                        is JsonArray -> (targetEl.firstOrNull() as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        else -> ""
+                    }
                 }
                 val title = mapped["title"]?.ifBlank { mapped["name"] } ?: mapped["name"].orEmpty()
                 val link = mapped["link"]?.ifBlank { mapped["url"] } ?: mapped["url"].orEmpty()
@@ -328,6 +438,9 @@ class DeclarativeJsonAddonResolver(
                 "lowercase" -> rawVal.lowercase()
                 "uppercase" -> rawVal.uppercase()
                 "trim" -> rawVal.trim()
+                "htmldecode" -> htmlDecode(rawVal)
+                "timestamp" -> (currentTimeMillis() / 1000L).toString()
+                "timestamp_ms" -> currentTimeMillis().toString()
                 "length" -> rawVal.length.toString()
                 "reverse" -> rawVal.reversed()
                 else -> rawVal
@@ -337,6 +450,105 @@ class DeclarativeJsonAddonResolver(
 
     companion object {
         private val TEMPLATE_REGEX = Regex("""\{\{(\w+)(?:\|(\w+))?\}\}""")
+        private const val ITOA64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        private const val MD5_CRYPT_MAGIC = "\$1\$"
+
+        internal fun htmlDecode(input: String): String =
+            input
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+
+        /**
+         * Bit-exact Unix MD5-crypt (`$1$salt$hash`) matching `AddonEngine._md5crypt` in original KELP.
+         */
+        internal fun md5Crypt(password: String, salt: String): String {
+            var cleanSalt = salt
+            if (cleanSalt.startsWith(MD5_CRYPT_MAGIC)) {
+                cleanSalt = cleanSalt.substring(MD5_CRYPT_MAGIC.length)
+            }
+            if (cleanSalt.length > 8) {
+                cleanSalt = cleanSalt.substring(0, 8)
+            }
+
+            val pwBytes = password.encodeToByteArray()
+            val magicBytes = MD5_CRYPT_MAGIC.encodeToByteArray()
+            val saltBytes = cleanSalt.encodeToByteArray()
+
+            val ctx = ArrayList<Byte>(pwBytes.size + magicBytes.size + saltBytes.size + 32)
+            for (b in pwBytes) ctx.add(b)
+            for (b in magicBytes) ctx.add(b)
+            for (b in saltBytes) ctx.add(b)
+
+            val altResult = md5Bytes("$password$cleanSalt$password".encodeToByteArray())
+            val plen = pwBytes.size
+            var i = plen
+            while (i > 0) {
+                val take = if (i > 16) 16 else i
+                for (k in 0 until take) ctx.add(altResult[k])
+                i -= 16
+            }
+
+            i = plen
+            while (i > 0) {
+                if ((i and 1) != 0) {
+                    ctx.add(0)
+                } else {
+                    ctx.add(if (pwBytes.isNotEmpty()) pwBytes[0] else 0)
+                }
+                i = i shr 1
+            }
+
+            var result = md5Bytes(ctx.toByteArray())
+
+            for (round in 0 until 1000) {
+                val ctx2 = ArrayList<Byte>(64)
+                if ((round and 1) != 0) {
+                    for (b in pwBytes) ctx2.add(b)
+                } else {
+                    for (b in result) ctx2.add(b)
+                }
+                if (round % 3 != 0) {
+                    for (b in saltBytes) ctx2.add(b)
+                }
+                if (round % 7 != 0) {
+                    for (b in pwBytes) ctx2.add(b)
+                }
+                if ((round and 1) != 0) {
+                    for (b in result) ctx2.add(b)
+                } else {
+                    for (b in pwBytes) ctx2.add(b)
+                }
+                result = md5Bytes(ctx2.toByteArray())
+            }
+
+            fun u8(idx: Int): Int = result[idx].toInt() and 0xFF
+
+            fun to64(v: Int, n: Int): String {
+                val sb = StringBuilder(n)
+                var value = v
+                repeat(n) {
+                    sb.append(ITOA64[value and 0x3F])
+                    value = value ushr 6
+                }
+                return sb.toString()
+            }
+
+            return buildString {
+                append(MD5_CRYPT_MAGIC)
+                append(cleanSalt)
+                append('$')
+                append(to64((u8(0) shl 16) or (u8(6) shl 8) or u8(12), 4))
+                append(to64((u8(1) shl 16) or (u8(7) shl 8) or u8(13), 4))
+                append(to64((u8(2) shl 16) or (u8(8) shl 8) or u8(14), 4))
+                append(to64((u8(3) shl 16) or (u8(9) shl 8) or u8(15), 4))
+                append(to64((u8(4) shl 16) or (u8(10) shl 8) or u8(5), 4))
+                append(to64(u8(11), 2))
+            }
+        }
 
         internal fun extractXmlValue(xml: String, path: String): String? {
             if (path.contains("@")) {
@@ -358,22 +570,83 @@ class DeclarativeJsonAddonResolver(
         internal fun extractJsonValue(rawJson: String, path: String): String? {
             val root = runCatching { StremioAddonClient.DefaultStremioJson.parseToJsonElement(rawJson) }.getOrNull()
                 ?: return null
-            return (navigateJsonElement(root, path) as? JsonPrimitive)?.contentOrNull
+            val target = navigateJsonElement(root, path) ?: return null
+            return when (target) {
+                is JsonPrimitive -> target.contentOrNull
+                is JsonArray -> (target.firstOrNull() as? JsonPrimitive)?.contentOrNull
+                else -> target.toString()
+            }
+        }
+
+        private fun splitJsonPathSegments(path: String): List<String> {
+            val segments = mutableListOf<String>()
+            val sb = StringBuilder()
+            var depth = 0
+            for (ch in path) {
+                when (ch) {
+                    '[' -> {
+                        depth++
+                        sb.append(ch)
+                    }
+                    ']' -> {
+                        depth--
+                        sb.append(ch)
+                    }
+                    '.' -> {
+                        if (depth == 0) {
+                            if (sb.isNotEmpty()) {
+                                segments.add(sb.toString())
+                                sb.clear()
+                            }
+                        } else {
+                            sb.append(ch)
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            if (sb.isNotEmpty()) segments.add(sb.toString())
+            return segments
         }
 
         internal fun navigateJsonElement(root: JsonElement, path: String): JsonElement? {
             if (path.isBlank() || path == ".") return root
             var current: JsonElement? = root
-            for (segment in path.split('.').filter { it.isNotBlank() }) {
+            val filterRegex = Regex("""^(\w+)\[\?\(@\.(\w+)==['"](.+?)['"]\)\]$""")
+            val indexRegex = Regex("""^(\w+)\[(\d+)\]$""")
+
+            for (segment in splitJsonPathSegments(path)) {
                 val cur = current ?: return null
-                val indexMatch = Regex("""^(\w+)\[(\d+)\]$""").find(segment)
-                current = if (indexMatch != null) {
+
+                val filterMatch = filterRegex.find(segment)
+                if (filterMatch != null) {
+                    val arrayKey = filterMatch.groupValues[1]
+                    val filterKey = filterMatch.groupValues[2]
+                    val filterVal = filterMatch.groupValues[3]
+                    val arr = (cur as? JsonObject)?.get(arrayKey) as? JsonArray ?: return null
+                    val filtered = arr.filter { item ->
+                        ((item as? JsonObject)?.get(filterKey) as? JsonPrimitive)?.contentOrNull == filterVal
+                    }
+                    current = JsonArray(filtered)
+                    continue
+                }
+
+                val indexMatch = indexRegex.find(segment)
+                if (indexMatch != null) {
                     val key = indexMatch.groupValues[1]
                     val idx = indexMatch.groupValues[2].toInt()
                     val arr = (cur as? JsonObject)?.get(key) as? JsonArray
-                    arr?.getOrNull(idx)
-                } else {
-                    (cur as? JsonObject)?.get(segment)
+                    current = arr?.getOrNull(idx)
+                    continue
+                }
+
+                current = when (cur) {
+                    is JsonObject -> cur[segment]
+                    is JsonArray -> {
+                        val idx = segment.toIntOrNull()
+                        if (idx != null) cur.getOrNull(idx) else cur.firstOrNull()?.let { (it as? JsonObject)?.get(segment) }
+                    }
+                    else -> null
                 }
             }
             return current

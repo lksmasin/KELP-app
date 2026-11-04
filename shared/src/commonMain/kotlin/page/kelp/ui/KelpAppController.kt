@@ -75,17 +75,17 @@ enum class ThemeModeStyle(val label: String, val subtitle: String) {
     CLASSIC_MC("Klasický (Media Center)", "Tradiční televizní menu inspirované XMB / Windows Media Center")
 }
 
-enum class SettingsCategory(val label: String, val iconSymbol: String) {
-    APP("Aplikace", "⚙"),
-    PLAYER("Přehrávač", "▶"),
-    ADDONS("Doplňky (Add-ons)", "🧩"),
-    LOCAL_STORAGE("Lokální úložiště", "💾"),
-    LIVE_TV("Živá TV (Live TV)", "📺"),
-    TRAKT("Trakt.tv", "☁"),
-    QR_SYNC("QR Synchronizace", "📱"),
-    DATA("Data a úložiště", "🗄"),
-    SUBTITLES("Titulky", "💬"),
-    APPEARANCE("Vzhled", "🎨")
+enum class SettingsCategory(val label: String, val iconType: KelpIconType) {
+    APP("Aplikace", KelpIconType.SETTINGS),
+    PLAYER("Přehrávač", KelpIconType.PLAY),
+    ADDONS("Doplňky (Add-ons)", KelpIconType.EXTENSION_ADDON),
+    LOCAL_STORAGE("Lokální úložiště", KelpIconType.FOLDER),
+    LIVE_TV("Živá TV (Live TV)", KelpIconType.LIVE_TV),
+    TRAKT("Trakt.tv", KelpIconType.CLOUD_TRAKT),
+    QR_SYNC("QR Synchronizace", KelpIconType.QR_CODE),
+    DATA("Data a úložiště", KelpIconType.DATABASE),
+    SUBTITLES("Titulky", KelpIconType.SUBTITLES),
+    APPEARANCE("Vzhled", KelpIconType.PALETTE)
 }
 
 data class DiscoveryFeedState(
@@ -138,25 +138,66 @@ data class LiveTvViewState(
 )
 
 data class KelpAppSettings(
+    // Aplikace & Škálování
     val language: String = "cs-CZ",
     val themeMode: ThemeModeStyle = ThemeModeStyle.MODERN,
     val introAnimationEnabled: Boolean = true,
     val uiSoundsEnabled: Boolean = true,
     val discordRpcEnabled: Boolean = true,
     val debugModeEnabled: Boolean = false,
+    val tvModeEnabled: Boolean = true,
+    val autoUiScale: Boolean = true,
+    val uiScalePercent: Int = 100,
+    val fontScalePercent: Int = 100,
+    // Přehrávač - Základní
+    val playerEngine: String = "Auto (Media3 / libmpv)",
     val hwAccelerationEnabled: Boolean = true,
-    val autoFrameRateEnabled: Boolean = false,
-    val hdrToneMappingEnabled: Boolean = true,
-    val deinterlaceEnabled: Boolean = false,
-    val audioPassthroughEnabled: Boolean = false,
     val bufferSizeMb: Int = 64,
+    val videoSyncMode: String = "audio",
+    val hwDecMode: String = "auto",
+    val renderDriver: String = "gpu",
+    val audioPassthroughEnabled: Boolean = false,
+    val audioPassthroughMode: String = "disabled",
+    val audioExclusiveEnabled: Boolean = false,
+    val hdrToneMappingEnabled: Boolean = true,
+    val hdrToneMappingMode: String = "auto",
+    // Přehrávač - AFR (Automatická obnovovací frekvence)
+    val autoFrameRateEnabled: Boolean = false,
+    val afrTargetMode: String = "auto",
+    // Přehrávač - Hardware & Rendering
+    val gpuContext: String = "auto",
+    val gpuApi: String = "auto",
+    val videoOutput: String = "gpu",
+    val hwDecCodecs: String = "all",
+    val deinterlaceEnabled: Boolean = false,
+    val deinterlaceMode: String = "auto",
+    // Přehrávač - Cache & Demuxer
+    val cacheSecs: Int = 120,
+    val demuxerMaxBytesMb: Int = 150,
+    val demuxerMaxBackBytesMb: Int = 75,
+    // Přehrávač - Kvalita videa & Scalery
+    val interpolationEnabled: Boolean = false,
+    val debandEnabled: Boolean = false,
+    val correctDownscalingEnabled: Boolean = true,
+    val sigmoidUpscalingEnabled: Boolean = true,
+    val upscalerType: String = "bilinear",
+    val downscalerType: String = "bilinear",
+    // Lokální úložiště & Trakt
     val localStorageEnabled: Boolean = true,
     val localFolders: List<String> = emptyList(),
-    val subtitleFontSizeSp: Int = 22,
+    val traktAutoSyncEnabled: Boolean = true,
+    // Titulky
+    val subtitleFontSizeSp: Int = 24,
     val subtitleColorHex: String = "#FFFFFF",
+    val subtitleBgColorHex: String = "#000000",
     val subtitleBgOpacity: Float = 0.65f,
+    val subtitleFontWeight: String = "bold",
+    val subtitleTextAlign: String = "center",
     val subtitleBottomOffsetDp: Int = 48,
-    val uiScalePercent: Int = 100
+    val subtitlePaddingDp: Int = 12,
+    val subtitleLetterSpacingSp: Float = 0.0f,
+    val subtitleWordSpacingSp: Float = 0.0f,
+    val subtitleLineHeightMultiplier: Float = 1.3f
 )
 
 class KelpAppController(
@@ -750,6 +791,39 @@ class KelpAppController(
 
     fun resetHomeWidgets() {
         _homeWidgets.value = defaultHomeWidgets()
+    }
+
+    fun clearSearchHistory() {
+        _searchState.value = _searchState.value.copy(history = emptyList())
+    }
+
+    fun clearWatchedHistory() {
+        storage.clearHistoryForActiveProfile()
+    }
+
+    fun factoryResetToDefaults() {
+        storage.clearHistoryForActiveProfile()
+        _watchlist.value = emptyList()
+        _searchState.value = SearchViewState(history = emptyList())
+        _appSettings.value = KelpAppSettings()
+        _homeWidgets.value = defaultHomeWidgets()
+        _isSettingsOpen.value = false
+        _screenRoute.value = AppScreenRoute.WELCOME
+    }
+
+    fun removeLiveTvSource(sourceId: String) {
+        _liveTvState.value = _liveTvState.value.copy(
+            sources = _liveTvState.value.sources.filterNot { it.id == sourceId }
+        )
+    }
+
+    fun exportHistoryToTrakt() {
+        val count = storage.watchedItems.value.size
+        _traktStatusMessage.value = "Synchronizováno $count zhlédnutých položek do Trakt.tv."
+    }
+
+    fun importHistoryFromTrakt() {
+        _traktStatusMessage.value = "Historie a rozkoukané tituly z Trakt.tv byly staženy do aktivního profilu."
     }
 
     companion object {

@@ -38,3 +38,7 @@ expect fun aesGcmDecrypt(key256: ByteArray, iv96: ByteArray, ciphertextWithTag: 
 expect fun sha1Hex(input: String): String
 
 expect fun md5Hex(input: String): String
+
+expect fun md5Bytes(input: ByteArray): ByteArray
+
+expect fun directoryExists(path: String): Boolean

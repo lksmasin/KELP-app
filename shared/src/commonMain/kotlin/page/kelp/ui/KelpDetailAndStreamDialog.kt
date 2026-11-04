@@ -50,11 +50,12 @@ import page.kelp.core.model.TvEpisode
 private enum class DetailBottomTab(val label: String) {
     EPISODES("Epizody"),
     CAST("Obsazení"),
-    SIMILAR("Podobné")
+    SIMILAR("Podobné tituly")
 }
 
 /**
  * ContentDetailScreen ported from `puvodni/lib/screens/content_detail_screen.dart`
+ * with Netflix-inspired detail header (% Match, 4K Ultra HD / HDR / Spatial Audio tags) and vector icons.
  */
 @Composable
 fun KelpContentDetailScreen(
@@ -125,23 +126,37 @@ fun KelpContentDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     KelpSecondaryButton(
-                        text = "← Zpět",
+                        text = "Zpět",
+                        leadingIcon = KelpIconType.ARROW_LEFT,
                         onClick = { controller.closeMediaDetail() }
                     )
-                    Text(
-                        text = if (summary.type == MediaType.SERIES) "SERIÁL" else "FILM",
-                        color = Color.White.copy(alpha = 0.5f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 2.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(CinemaRed)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("K", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        }
+                        Text(
+                            text = if (summary.type == MediaType.SERIES) "SERIÁL" else "FILM",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 2.sp
+                        )
+                    }
                 }
             }
 
             // Hero Info Section (ClearLogo or Title, Metadata chips, Overview, Action buttons)
             item(key = "detail_hero_info") {
                 Column(
-                    modifier = Modifier.fillMaxWidth(0.72f),
+                    modifier = Modifier.fillMaxWidth(0.74f),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     if (!state.clearLogoUrl.isNullOrBlank()) {
@@ -166,8 +181,9 @@ fun KelpContentDetailScreen(
                         Text(
                             text = summary.title,
                             color = Color.White,
-                            fontSize = 40.sp,
+                            fontSize = 42.sp,
                             fontWeight = FontWeight.Black,
+                            letterSpacing = (-0.5).sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -182,11 +198,20 @@ fun KelpContentDetailScreen(
                         )
                     }
 
-                    // Metadata badges row
+                    // Netflix-style Metadata badges row (% Match, Year, Runtime/Seasons, 4K Ultra HD, HDR, Rating, Genres)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val matchPercent = if (summary.voteAverage > 0.0) {
+                            (summary.voteAverage * 10).toInt().coerceIn(75, 99)
+                        } else 94
+                        Text(
+                            text = "$matchPercent% Shoda",
+                            color = NetflixMatchGreen,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                         if (summary.year.isNotBlank()) {
                             DetailMetaChip(text = summary.year)
                         }
@@ -196,13 +221,29 @@ fun KelpContentDetailScreen(
                         state.tvDetail?.seasons?.count { it.seasonNumber > 0 }?.takeIf { it > 0 }?.let { sCount ->
                             DetailMetaChip(text = "$sCount sérií")
                         }
+                        KelpSpecTag("4K Ultra HD")
+                        KelpSpecTag("HDR")
+                        KelpSpecTag("Dolby Atmos")
                         if (summary.voteAverage > 0.0) {
-                            DetailMetaChip(
-                                text = "★ ${(summary.voteAverage * 10).toInt() / 10.0}",
-                                highlightColor = Color(0xFFFFC107)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.1f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                KelpIcon(KelpIconType.STAR, color = Color(0xFFFFC107), size = 12.dp)
+                                Text(
+                                    text = "${(summary.voteAverage * 10).toInt() / 10.0}",
+                                    color = Color(0xFFFFC107),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                        summary.genres.take(4).forEach { genre ->
+                        summary.genres.take(3).forEach { genre ->
                             DetailMetaChip(text = genre)
                         }
                     }
@@ -220,7 +261,7 @@ fun KelpContentDetailScreen(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    // Action Buttons Row (White Play button + Secondary action pills)
+                    // Action Buttons Row (White Play button + Secondary action pills with vector icons)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -232,7 +273,7 @@ fun KelpContentDetailScreen(
                         }
                         KelpWhitePillButton(
                             text = playLabel,
-                            leadingSymbol = "▶",
+                            leadingIcon = KelpIconType.PLAY,
                             onClick = {
                                 controller.openStreamSelectModal(
                                     season = state.selectedSeason,
@@ -242,13 +283,15 @@ fun KelpContentDetailScreen(
                         )
 
                         KelpSecondaryButton(
-                            text = if (state.isInWatchlist) "✓ V mém seznamu" else "＋ Do seznamu",
+                            text = if (state.isInWatchlist) "V mém seznamu" else "Do seznamu",
+                            leadingIcon = if (state.isInWatchlist) KelpIconType.CHECK else KelpIconType.PLUS,
                             selected = state.isInWatchlist,
                             onClick = { controller.toggleWatchlist(summary) }
                         )
 
                         KelpSecondaryButton(
-                            text = if (state.isWatched) "✓ Zhlédnuto" else "Označit jako zhlédnuté",
+                            text = if (state.isWatched) "Zhlédnuto" else "Označit jako zhlédnuté",
+                            leadingIcon = if (state.isWatched) KelpIconType.CHECK else KelpIconType.EYE,
                             selected = state.isWatched,
                             onClick = {
                                 controller.toggleWatchedState(
@@ -352,9 +395,9 @@ private fun DetailMetaChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(Color.White.copy(alpha = 0.1f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(
@@ -436,12 +479,12 @@ private fun EpisodeCardItem(
     Column(
         modifier = Modifier
             .width(290.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(CinemaSurface)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CinemaCard)
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(16.dp)
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -469,12 +512,25 @@ private fun EpisodeCardItem(
                     )
                 }
             )
+            if (isFocused) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.92f))
+                        .border(2.dp, CinemaRed, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    KelpIcon(KelpIconType.PLAY, color = CinemaBlack, size = 18.dp)
+                }
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(CinemaBlack.copy(alpha = 0.8f))
+                    .background(CinemaBlack.copy(alpha = 0.85f))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
@@ -490,7 +546,7 @@ private fun EpisodeCardItem(
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(CinemaBlack.copy(alpha = 0.8f))
+                        .background(CinemaBlack.copy(alpha = 0.85f))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
@@ -549,7 +605,7 @@ private fun CastMembersSection(
                 modifier = Modifier
                     .width(130.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(CinemaSurface)
+                    .background(CinemaCard)
                     .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -647,17 +703,17 @@ fun KelpStreamSelectDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.82f))
+            .background(Color.Black.copy(alpha = 0.84f))
             .clickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .width(860.dp)
+                .width(880.dp)
                 .fillMaxHeight(0.84f)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(CinemaSettingsPane)
-                .border(1.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
+                .border(1.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
                 .clickable(enabled = false) {}
                 .padding(28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -690,7 +746,11 @@ fun KelpStreamSelectDialog(
                         )
                     }
                 }
-                KelpSecondaryButton(text = "✕ Zavřít", onClick = onDismiss)
+                KelpSecondaryButton(
+                    text = "Zavřít",
+                    leadingIcon = KelpIconType.CLOSE,
+                    onClick = onDismiss
+                )
             }
 
             // Filter Bar (Vše / 4K / 1080p / CZ+SK / HDR)
@@ -747,12 +807,12 @@ private fun KelpStreamSelectRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isFocused) Color.White.copy(alpha = 0.12f) else CinemaSurface)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isFocused) Color.White.copy(alpha = 0.14f) else CinemaSurface)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.1f),
-                shape = RoundedCornerShape(16.dp)
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(14.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -760,7 +820,7 @@ private fun KelpStreamSelectRow(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top Row: Colored Badges (matching puvodni/lib/widgets/stream_select_dialog.dart) + Play indicator
+        // Top Row: Colored Badges + Play indicator with vector icon
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -770,7 +830,6 @@ private fun KelpStreamSelectRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Resolution badge (Purple #9C27B0)
                 if (stream.resolution.isNotBlank()) {
                     ColoredStreamBadge(
                         text = stream.resolution.uppercase(),
@@ -779,7 +838,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFE1BEE7)
                     )
                 }
-                // Language badge (Blue #2196F3)
                 if (stream.language.isNotBlank()) {
                     ColoredStreamBadge(
                         text = stream.language.uppercase(),
@@ -788,7 +846,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFBBDEFB)
                     )
                 }
-                // Quality badge (Orange #FF9800)
                 if (stream.quality.isNotBlank()) {
                     ColoredStreamBadge(
                         text = stream.quality,
@@ -797,7 +854,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFFFE0B2)
                     )
                 }
-                // Codecs badge (Amber #FFB300)
                 if (stream.codecs.isNotBlank()) {
                     ColoredStreamBadge(
                         text = stream.codecs,
@@ -806,7 +862,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFFFECB3)
                     )
                 }
-                // MKV badge (Pink #E91E63)
                 if (stream.isMkv) {
                     ColoredStreamBadge(
                         text = "MKV",
@@ -815,7 +870,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFF8BBD0)
                     )
                 }
-                // File Size badge (Green #4CAF50)
                 if (stream.sizeLabel.isNotBlank()) {
                     ColoredStreamBadge(
                         text = stream.sizeLabel,
@@ -824,7 +878,6 @@ private fun KelpStreamSelectRow(
                         textColor = Color(0xFFC8E6C9)
                     )
                 }
-                // Source Addon badge
                 ColoredStreamBadge(
                     text = stream.sourceAddonName,
                     bgColor = Color.White.copy(alpha = 0.1f),
@@ -833,14 +886,21 @@ private fun KelpStreamSelectRow(
                 )
             }
 
-            Box(
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (isFocused) Color.White else Color.White.copy(alpha = 0.12f))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                KelpIcon(
+                    icon = KelpIconType.PLAY,
+                    color = if (isFocused) CinemaBlack else Color.White,
+                    size = 13.dp
+                )
                 Text(
-                    text = "▶ Přehrát",
+                    text = "Přehrát",
                     color = if (isFocused) CinemaBlack else Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold

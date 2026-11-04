@@ -332,6 +332,17 @@ class KelpStorageRepository(
     fun getWatchedItem(itemId: String): WatchedItem? =
         _watchedItems.value.firstOrNull { it.id == itemId }
 
+    fun clearHistoryForActiveProfile() {
+        val profileId = _activeProfile.value.id
+        driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        reloadProfileState()
+    }
+
     private fun upsertWatchedItem(profileId: String, item: WatchedItem) {
         driver.execute(
             null,
