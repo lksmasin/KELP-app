@@ -1,6 +1,8 @@
 package page.kelp.core.player
 
 import android.net.Uri
+import android.os.Build
+import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -40,8 +42,23 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     internal var exoPlayer: ExoPlayer? = null
         private set
 
+    internal var attachedSurfaceView: SurfaceView? = null
+    var autoFrameRateEnabled: Boolean = true
+
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var isTvEpisodeMode: Boolean = false
+
+    fun applySurfaceFrameRate(frameRate: Float) {
+        if (!autoFrameRateEnabled || frameRate <= 0f) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val surface = attachedSurfaceView?.holder?.surface
+                if (surface != null && surface.isValid) {
+                    surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                }
+            }
+        }
+    }
 
     fun ensurePlayerInitialized(): ExoPlayer? {
         exoPlayer?.let { return it }
@@ -254,6 +271,11 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         tracks.groups.forEach { group ->
             val fmt = group.getTrackFormat(0)
             when (group.type) {
+                C.TRACK_TYPE_VIDEO -> {
+                    if (fmt.frameRate > 0f) {
+                        applySurfaceFrameRate(fmt.frameRate)
+                    }
+                }
                 C.TRACK_TYPE_AUDIO -> {
                     val idx = audios.size
                     audios.add(
@@ -310,10 +332,12 @@ actual fun PlatformVideoSurface(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
+                    exoBackend.attachedSurfaceView = this
                     exoBackend.ensurePlayerInitialized()?.setVideoSurfaceView(this)
                 }
             },
             update = { surfaceView ->
+                exoBackend.attachedSurfaceView = surfaceView
                 exoBackend.exoPlayer?.setVideoSurfaceView(surfaceView)
             }
         )

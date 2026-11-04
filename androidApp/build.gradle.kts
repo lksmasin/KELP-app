@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":shared"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.tv.foundation)
     implementation(libs.androidx.tv.material)
@@ -25,7 +26,13 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.common)
 
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
     implementation(libs.compose.uiToolingPreview)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.ktor.client.core)
     debugImplementation(libs.compose.uiTooling)
 }
 

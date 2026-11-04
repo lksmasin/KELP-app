@@ -37,6 +37,8 @@ class TmdbApiClient(
 ) : TmdbAliasProvider {
 
     private val aliasCache = mutableMapOf<String, List<String>>()
+    private val clearLogoCache = mutableMapOf<String, String?>()
+    private val seasonCountCache = mutableMapOf<Int, Int?>()
 
     override suspend fun fetchAliases(mediaType: MediaType, tmdbId: Int): List<String> {
         val cacheKey = "${mediaType.name}:$tmdbId"
@@ -89,23 +91,51 @@ class TmdbApiClient(
     suspend fun fetchTvRecommendations(tmdbId: Int, page: Int = 1): List<TvShow> =
         fetchTvList("$BASE_URL/tv/$tmdbId/recommendations", mapOf("language" to language, "page" to page.toString()))
 
-    suspend fun fetchClearLogoUrl(mediaType: MediaType, tmdbId: Int): String? = runCatching {
-        val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
-        val response = httpClient.get("$BASE_URL/$segment/$tmdbId/images") {
-            header(HttpHeaders.Authorization, "Bearer $bearerToken")
-            parameter("include_image_language", "cs,sk,en,null")
+    suspend fun fetchClearLogoUrl(mediaType: MediaType, tmdbId: Int): String? {
+        val cacheKey = "${mediaType.name}:$tmdbId"
+        if (clearLogoCache.containsKey(cacheKey)) {
+            return clearLogoCache[cacheKey]
         }
-        if (!response.status.isSuccess()) return null
-        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
-        val logos = obj["logos"] as? JsonArray ?: return null
-        val parsed = logos.mapNotNull { it as? JsonObject }
-        val chosen = parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "cs" }
-            ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "sk" }
-            ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "en" }
-            ?: parsed.firstOrNull()
-        val path = chosen?.get("file_path")?.jsonPrimitive?.contentOrNull ?: return null
-        "https://image.tmdb.org/t/p/w500$path"
-    }.getOrNull()
+        val fetched = runCatching {
+            val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+            val response = httpClient.get("$BASE_URL/$segment/$tmdbId/images") {
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+                parameter("include_image_language", "cs,sk,en,null")
+            }
+            if (!response.status.isSuccess()) return@runCatching null
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val logos = obj["logos"] as? JsonArray ?: return@runCatching null
+            val parsed = logos.mapNotNull { it as? JsonObject }
+            val chosen = parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "cs" }
+                ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "sk" }
+                ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "en" }
+                ?: parsed.firstOrNull()
+            val path = chosen?.get("file_path")?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+            "https://image.tmdb.org/t/p/w500$path"
+        }.getOrNull()
+        clearLogoCache[cacheKey] = fetched
+        return fetched
+    }
+
+    suspend fun fetchSeasonCount(tmdbId: Int): Int? {
+        if (seasonCountCache.containsKey(tmdbId)) {
+            return seasonCountCache[tmdbId]
+        }
+        val count = runCatching {
+            val response = httpClient.get("$BASE_URL/tv/$tmdbId") {
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+                parameter("language", language)
+            }
+            if (!response.status.isSuccess()) return@runCatching null
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            obj["number_of_seasons"]?.jsonPrimitive?.intOrNull
+                ?: (obj["seasons"] as? JsonArray)?.count { el ->
+                    ((el as? JsonObject)?.get("season_number")?.jsonPrimitive?.intOrNull ?: 0) > 0
+                }
+        }.getOrNull()
+        seasonCountCache[tmdbId] = count
+        return count
+    }
 
     suspend fun searchMovies(query: String, page: Int = 1): List<Movie> =
         fetchMovieList(
@@ -219,9 +249,14 @@ class TmdbApiClient(
         val title = obj["title"]?.jsonPrimitive?.contentOrNull
             ?: obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val originalTitle = obj["original_title"]?.jsonPrimitive?.contentOrNull ?: title
-        val genres = (obj["genres"] as? JsonArray)?.mapNotNull {
+        val explicitGenres = (obj["genres"] as? JsonArray)?.mapNotNull {
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
+        val genres = explicitGenres.ifEmpty {
+            (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
+                el.jsonPrimitive.intOrNull?.let { GENRE_NAMES_CS[it] }
+            }.orEmpty()
+        }
         val videos = ((obj["videos"] as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(VideoClip.serializer(), it) }.getOrNull()
         }.orEmpty()
@@ -254,9 +289,14 @@ class TmdbApiClient(
         val name = obj["name"]?.jsonPrimitive?.contentOrNull
             ?: obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val originalName = obj["original_name"]?.jsonPrimitive?.contentOrNull ?: name
-        val genres = (obj["genres"] as? JsonArray)?.mapNotNull {
+        val explicitGenres = (obj["genres"] as? JsonArray)?.mapNotNull {
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
+        val genres = explicitGenres.ifEmpty {
+            (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
+                el.jsonPrimitive.intOrNull?.let { GENRE_NAMES_CS[it] }
+            }.orEmpty()
+        }
         val seasons = (obj["seasons"] as? JsonArray)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(TvSeason.serializer(), it) }.getOrNull()
         }.orEmpty()
@@ -291,5 +331,35 @@ class TmdbApiClient(
 
         private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB", "DE", "PL")
         private val PREFERRED_ALIAS_LANGUAGES = setOf("cs", "sk", "en")
+
+        private val GENRE_NAMES_CS = mapOf(
+            28 to "Akční",
+            12 to "Dobrodružný",
+            16 to "Animovaný",
+            35 to "Komedie",
+            80 to "Krimi",
+            99 to "Dokumentární",
+            18 to "Drama",
+            10751 to "Rodinný",
+            14 to "Fantasy",
+            36 to "Historický",
+            27 to "Horor",
+            10402 to "Hudební",
+            9648 to "Mysteriózní",
+            10749 to "Romantický",
+            878 to "Sci-Fi",
+            10770 to "TV film",
+            53 to "Thriller",
+            10752 to "Válečný",
+            37 to "Western",
+            10759 to "Akční a dobrodružný",
+            10762 to "Dětský",
+            10763 to "Zpravodajství",
+            10764 to "Reality",
+            10765 to "Sci-Fi a fantasy",
+            10766 to "Telenovela",
+            10767 to "Talk-show",
+            10768 to "Válečný a politický"
+        )
     }
 }
