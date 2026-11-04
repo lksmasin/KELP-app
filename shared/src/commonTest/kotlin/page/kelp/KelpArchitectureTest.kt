@@ -1,0 +1,356 @@
+package page.kelp
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
+import page.kelp.core.addon.AddonProtocolType
+import page.kelp.core.addon.AddonRegistryManager
+import page.kelp.core.addon.StreamResolveRequest
+import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.addon.WebDavMediaSourceResolver
+import page.kelp.core.model.AppProfile
+import page.kelp.core.model.M3uParser
+import page.kelp.core.model.MediaType
+import page.kelp.core.model.WatchedStatus
+import page.kelp.core.model.WatchedType
+import page.kelp.core.onboarding.BlindRelayClient
+import page.kelp.core.onboarding.BlindRelayCrypto
+import page.kelp.core.onboarding.InMemoryBlindRelayStore
+import page.kelp.core.onboarding.OnboardingSyncBundle
+import page.kelp.core.onboarding.QrOnboardingSession
+import page.kelp.core.player.ChapterDetector
+import page.kelp.core.player.SubtitleFormat
+import page.kelp.core.player.SubtitleParser
+import page.kelp.core.player.VideoChapter
+import page.kelp.core.search.MediaTagParser
+import page.kelp.core.search.ParallelStreamSearchOrchestrator
+import page.kelp.core.search.QueryNormalizer
+import page.kelp.core.search.StreamProcessor
+import page.kelp.core.storage.KelpStorageRepository
+import page.kelp.core.storage.createKelpSqlDriver
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class KelpArchitectureTest {
+
+    @Test
+    fun testQueryNormalizerDiacriticsYearsAndAliases() {
+        val plan = QueryNormalizer.buildMovieSearchPlan(
+            title = "Duna: Část druhá",
+            year = "2024",
+            originalTitle = "The Dune: Part Two",
+            aliases = listOf("Dune 2", "Duna 2")
+        )
+
+        // Diacritics stripped & year variants generated
+        assertTrue(plan.priorityQueries.contains("Duna: Část druhá 2024"))
+        assertTrue(plan.priorityQueries.contains("Duna: Cast druha 2024"))
+        assertTrue(plan.priorityQueries.contains("duna cast druha 2024"))
+        assertTrue(plan.priorityQueries.contains("duna.cast.druha.2024"))
+
+        // Leading article "The" stripped
+        assertTrue(plan.priorityQueries.contains("Dune: Part Two 2024"))
+        // TMDb alias included
+        assertTrue(plan.priorityQueries.contains("Dune 2 2024"))
+        // Fallback without year
+        assertTrue(plan.fallbackQueries.contains("Duna: Cast druha"))
+    }
+
+    @Test
+    fun testEpisodeQueryNormalizerPatterns() {
+        val plan = QueryNormalizer.buildEpisodeSearchPlan(
+            showTitle = "Perníkový táta",
+            seasonNumber = 1,
+            episodeNumber = 5,
+            originalShowTitle = "Breaking Bad",
+            aliases = listOf("Breaking Bad CZ")
+        )
+
+        assertTrue(plan.priorityQueries.contains("Perníkový táta S01E05"))
+        assertTrue(plan.priorityQueries.contains("Pernikovy tata S01E05"))
+        assertTrue(plan.priorityQueries.contains("pernikovy.tata.S01E05"))
+        assertTrue(plan.priorityQueries.contains("Breaking Bad S01E05"))
+        assertTrue(plan.priorityQueries.contains("Breaking.Bad.S01E05"))
+        assertTrue(plan.priorityQueries.contains("Breaking Bad 1x05"))
+    }
+
+    @Test
+    fun testMediaTagParserAndStrictStreamScoring() {
+        val tags = MediaTagParser.parse("Dune.2021.2160p.UHD.BluRay.Remux.HEVC.10bit.HDR10+.Atmos.CZ.EN.mkv")
+        assertEquals("2160p", tags.resolution)
+        assertEquals("BluRay", tags.quality)
+        assertTrue(tags.codecs.contains("HEVC"))
+        assertTrue(tags.codecs.contains("10bit"))
+        assertTrue(tags.isHdr)
+        assertEquals("CZ+EN", tags.language)
+
+        // Sequel and wrong year must be rejected for "Dune" (2021)
+        val candidates = setOf("Duna", "Dune")
+        assertEquals(5, StreamProcessor.matchMovieStrict("Dune.2021.1080p.WEB-DL.x265.CZ.mkv", candidates, "2021"))
+        assertEquals(0, StreamProcessor.matchMovieStrict("Dune.2.2024.1080p.WEB-DL.mkv", candidates, "2021"))
+        assertEquals(0, StreamProcessor.matchMovieStrict("Dune.Part.II.2021.1080p.mkv", candidates, "2021"))
+        assertEquals(0, StreamProcessor.matchMovieStrict("Dune.S01E01.1080p.mkv", candidates, "2021"))
+    }
+
+    @Test
+    fun testStremioProtocolV3ManifestAndParallelSearchFlow() = runTest {
+        val manifestJson = """
+            {
+              "id": "org.community.neutral.stremio",
+              "version": "1.2.0",
+              "name": "Neutral Stremio v3 Addon",
+              "description": "Test Stremio v3 addon with polymorphic resources",
+              "types": ["movie", "series"],
+              "idPrefixes": ["tt"],
+              "resources": [
+                "catalog",
+                {
+                  "name": "stream",
+                  "types": ["movie", "series"],
+                  "idPrefixes": ["tt", "tmdb:"]
+                }
+              ],
+              "catalogs": [
+                {
+                  "type": "movie",
+                  "id": "top",
+                  "name": "Top Movies",
+                  "extra": [{"name": "search", "isRequired": false}]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val streamResponseJson = """
+            {
+              "streams": [
+                {
+                  "name": "4K HDR",
+                  "title": "Dune.2021.2160p.WEB-DL.HEVC.HDR.CZ.EN.mkv\n💾 12.5 GB",
+                  "url": "https://cdn.example.org/streams/dune-2021-2160p.mkv",
+                  "subtitles": [
+                    {"id": "sub_cs", "url": "https://cdn.example.org/subs/dune.cs.srt", "lang": "cs"}
+                  ],
+                  "behaviorHints": {
+                    "bingeGroup": "dune-4k",
+                    "videoSize": 13421772800,
+                    "filename": "Dune.2021.2160p.WEB-DL.HEVC.HDR.CZ.EN.mkv"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val propfindXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:multistatus xmlns:D="DAV:">
+              <D:response>
+                <D:href>/media/Duna.2021.1080p.BluRay.x264.CZ.mkv</D:href>
+                <D:propstat>
+                  <D:prop>
+                    <D:displayname>Duna.2021.1080p.BluRay.x264.CZ.mkv</D:displayname>
+                    <D:getcontentlength>4294967296</D:getcontentlength>
+                  </D:prop>
+                </D:propstat>
+              </D:response>
+            </D:multistatus>
+        """.trimIndent()
+
+        val mockHttp = HttpClient(MockEngine) {
+            engine {
+                addHandler { request ->
+                    val path = request.url.encodedPath
+                    when {
+                        path.endsWith("/manifest.json") -> respond(
+                            content = manifestJson,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        )
+                        path.contains("/stream/movie/") -> respond(
+                            content = streamResponseJson,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        )
+                        request.method.value == "PROPFIND" -> respond(
+                            content = propfindXml,
+                            status = HttpStatusCode.MultiStatus,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Xml.toString())
+                        )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+
+        val registry = AddonRegistryManager(httpClient = mockHttp)
+        val installedStremio = registry.installStremioAddonFromUrl(
+            manifestOrBaseUrl = "stremio://addon.example.org/manifest.json",
+            priority = 100
+        )
+        assertEquals(AddonProtocolType.STREMIO_V3, installedStremio.manifest.protocolType)
+        assertEquals("https://addon.example.org", installedStremio.manifest.endpointUrl)
+
+        registry.installWebDavSource(
+            id = "nas_webdav",
+            name = "Home NAS WebDAV",
+            baseUrl = "https://nas.example.org/media",
+            priority = 90
+        )
+
+        val orchestrator = ParallelStreamSearchOrchestrator(
+            addonRegistry = registry,
+            aliasProvider = { _, _ -> listOf("Dune: Part One") }
+        )
+
+        val updates = orchestrator.searchStreamsFlow(
+            StreamResolveRequest(
+                mediaType = MediaType.MOVIE,
+                title = "Duna",
+                originalTitle = "Dune",
+                year = "2021",
+                tmdbId = 438631,
+                imdbId = "tt1160419"
+            )
+        ).toList()
+
+        val finalUpdate = updates.last()
+        assertTrue(finalUpdate.isFinished)
+        assertEquals(2, finalUpdate.completedAddons)
+        assertEquals(2, finalUpdate.streams.size)
+
+        // 2160p HDR stream should rank first ahead of 1080p stream
+        val topStream = finalUpdate.streams.first()
+        assertEquals("2160p", topStream.resolution)
+        assertEquals(1, topStream.externalSubtitles.size)
+    }
+
+    @Test
+    fun testQrBlindRelayEndToEndEncryptionAndOneTimeRead() = runTest {
+        val session = QrOnboardingSession.generate("https://relay.kelp.page")
+        val parsedSession = QrOnboardingSession.parseQrUri(session.qrUri)
+        assertEquals(session.sessionId, parsedSession.sessionId)
+        assertTrue(session.aesKey256.contentEquals(parsedSession.aesKey256))
+
+        val originalBundle = OnboardingSyncBundle(
+            profiles = listOf(
+                AppProfile(
+                    id = "prof_1",
+                    name = "Obývák TV",
+                    createdAtEpochMs = 1700000000000L,
+                    traktUsername = "kelp_user"
+                )
+            )
+        )
+
+        val relayStore = InMemoryBlindRelayStore()
+        val mockHttp = HttpClient(MockEngine) {
+            engine { addHandler { respond("", HttpStatusCode.OK) } }
+        }
+        val client = BlindRelayClient(httpClient = mockHttp, localFallbackRelay = relayStore)
+
+        // Push from Phone
+        assertTrue(client.pushOnboardingBundle(session.qrUri, originalBundle))
+        assertEquals(1, relayStore.activeSessionCount())
+
+        // Pull from TV (decrypts locally and destroys relay copy)
+        val received = client.pollAndDecryptBundle(session)
+        assertNotNull(received)
+        assertEquals("Obývák TV", received.profiles.first().name)
+        assertEquals("kelp_user", received.profiles.first().traktUsername)
+
+        // Second pull must return null (one-time destructive read)
+        assertNull(client.pollAndDecryptBundle(session))
+        assertEquals(0, relayStore.activeSessionCount())
+
+        // Tampering with sessionId (AAD) must fail AES-GCM authentication tag verification
+        val validEnvelope = BlindRelayCrypto.encryptBundle(originalBundle, session)
+        val wrongSession = session.copy(sessionId = "tampered_session_id")
+        assertFails {
+            BlindRelayCrypto.decryptBundle(validEnvelope.copy(sessionId = "tampered_session_id"), wrongSession)
+        }
+    }
+
+    @Test
+    fun testSubtitlesChapterDetectionAndProfilePersistence() {
+        val srt = """
+            1
+            00:00:10,000 --> 00:00:14,500
+            <i>Vítejte na Arrakisu.</i>
+        """.trimIndent()
+        val srtCues = SubtitleParser.parse(srt, SubtitleFormat.SRT)
+        assertEquals(1, srtCues.size)
+        assertEquals("Vítejte na Arrakisu.", SubtitleParser.findActiveSubtitleText(srtCues, 12_000L))
+
+        val ass = """
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:01:00.00,0:01:05.50,Default,,0,0,0,,{\pos(400,570)}Český ASS titulek\Nna dvou řádcích
+        """.trimIndent()
+        val assCues = SubtitleParser.parse(ass, SubtitleFormat.ASS)
+        assertEquals(1, assCues.size)
+        assertEquals("Český ASS titulek\nna dvou řádcích", SubtitleParser.findActiveSubtitleText(assCues, 62_000L))
+
+        val chapters = listOf(
+            VideoChapter("Opening / Úvodní znělka", 0.0, 90.0),
+            VideoChapter("Episode Part 1", 90.0, 1400.0),
+            VideoChapter("End Credits", 1400.0, 1500.0)
+        )
+        val activeIntro = ChapterDetector.findActiveIntroChapter(chapters, 35.0, isTvEpisode = true)
+        assertNotNull(activeIntro)
+        assertEquals(90.0, activeIntro.endSeconds)
+        assertNull(ChapterDetector.findActiveIntroChapter(chapters, 120.0, isTvEpisode = true))
+        assertEquals(1400.0, ChapterDetector.findOutroStartSeconds(chapters, 1500.0))
+
+        // SQLite persistence & Up Next progression
+        val repo = KelpStorageRepository(driver = createKelpSqlDriver(inMemory = true))
+        val savedEp = repo.updatePlaybackProgress(
+            type = WatchedType.EPISODE,
+            tmdbId = 1396,
+            title = "Pilot",
+            positionSeconds = 3500,
+            durationSeconds = 3600, // 97.2% >= 95% threshold -> WATCHED
+            showTmdbId = 1396,
+            seasonNumber = 1,
+            episodeNumber = 1,
+            showTitle = "Perníkový táta"
+        )
+        assertNotNull(savedEp)
+        assertEquals(WatchedStatus.WATCHED, savedEp.status)
+
+        val upNext = repo.upNextItems.value
+        assertEquals(1, upNext.size)
+        assertTrue(upNext.first().isNextEpisode)
+        assertEquals(1, upNext.first().seasonNumber)
+        assertEquals(2, upNext.first().episodeNumber)
+    }
+
+    @Test
+    fun testM3uParserAndCatchupUrls() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="ct1.cz" tvg-logo="https://img.example.org/ct1.png" group-title="Všeobecné" catchup="append" catchup-days="7",ČT1 HD
+            https://live.example.org/ct1/index.m3u8
+            #EXTINF:-1 tvg-id="ctsport.cz" group-title="Sport" catchup="shift" catchup-days="3",ČT sport HD
+            https://live.example.org/ctsport/index.m3u8?token=abc
+        """.trimIndent()
+
+        val channels = M3uParser.parse(m3u)
+        assertEquals(2, channels.size)
+        assertEquals("ČT1 HD", channels[0].name)
+        assertEquals("Všeobecné", channels[0].group)
+        assertEquals(7, channels[0].catchupDays)
+        assertTrue(channels[0].hasCatchup)
+        assertEquals("Sport", channels[1].group)
+    }
+}

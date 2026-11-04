@@ -1,0 +1,31 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+plugins {
+    alias(libs.plugins.kotlinJvm)
+    alias(libs.plugins.composeMultiplatform)
+    alias(libs.plugins.composeCompiler)
+    alias(libs.plugins.kotlinSerialization)
+}
+
+dependencies {
+    implementation(project(":shared"))
+
+    implementation(compose.desktop.currentOs)
+    implementation(libs.kotlinx.coroutinesSwing)
+    implementation(libs.jna)
+    implementation(libs.jna.platform)
+
+    implementation(libs.compose.uiToolingPreview)
+}
+
+compose.desktop {
+    application {
+        mainClass = "page.kelp.MainKt"
+
+        nativeDistributions {
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.AppImage)
+            packageName = "page.kelp"
+            packageVersion = "2.0.0"
+            description = "KELP - Neutral Open-Source Media Center"
+        }
+    }
+}

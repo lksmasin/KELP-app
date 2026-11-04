@@ -1,0 +1,912 @@
+package page.kelp.ui
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import page.kelp.core.addon.AddonCapability
+import page.kelp.core.addon.AddonRegistryManager
+import page.kelp.core.addon.ExternalSubtitleTrack
+import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.addon.StreamResolveRequest
+import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.model.AppProfile
+import page.kelp.core.model.DataSourceType
+import page.kelp.core.model.EpgProgram
+import page.kelp.core.model.HomeWidgetConfig
+import page.kelp.core.model.LiveChannel
+import page.kelp.core.model.LiveTvSource
+import page.kelp.core.model.LiveTvSourceType
+import page.kelp.core.model.M3uParser
+import page.kelp.core.model.MediaSummary
+import page.kelp.core.model.MediaType
+import page.kelp.core.model.Movie
+import page.kelp.core.model.TvEpisode
+import page.kelp.core.model.TvShow
+import page.kelp.core.model.UpNextItem
+import page.kelp.core.model.WatchedType
+import page.kelp.core.model.WidgetVisualType
+import page.kelp.core.network.TmdbApiClient
+import page.kelp.core.network.TraktApiClient
+import page.kelp.core.network.TraktDeviceCodeResponse
+import page.kelp.core.onboarding.BlindRelayClient
+import page.kelp.core.onboarding.InMemoryBlindRelayStore
+import page.kelp.core.onboarding.OnboardingSyncBundle
+import page.kelp.core.onboarding.QrOnboardingSession
+import page.kelp.core.platform.currentTimeMillis
+import page.kelp.core.platform.readTextFileOrNull
+import page.kelp.core.player.DiscordActivityPayload
+import page.kelp.core.player.DiscordRichPresenceService
+import page.kelp.core.player.MediaPlayerBackend
+import page.kelp.core.player.VideoChapter
+import page.kelp.core.player.createDiscordRichPresenceService
+import page.kelp.core.player.createPlatformPlayerBackend
+import page.kelp.core.search.ParallelStreamSearchOrchestrator
+import page.kelp.core.search.StreamSearchUpdate
+import page.kelp.core.storage.KelpStorageRepository
+import page.kelp.core.storage.createKelpSqlDriver
+
+enum class AppScreenRoute {
+    INTRO,
+    WELCOME,
+    PROFILE_SELECTION,
+    MAIN,
+    FULL_HISTORY,
+    HOME_EDIT
+}
+
+enum class MainNavTab(val label: String) {
+    HOME("Domů"),
+    LIVE_TV("TV"),
+    LIBRARY("Knihovna")
+}
+
+enum class ThemeModeStyle(val label: String, val subtitle: String) {
+    MODERN("Moderní", "Domovská obrazovka s Hero bannerem a horizontálními řádky plakátů"),
+    CLASSIC_MC("Klasický (Media Center)", "Tradiční televizní menu inspirované XMB / Windows Media Center")
+}
+
+enum class SettingsCategory(val label: String, val iconSymbol: String) {
+    APP("Aplikace", "⚙"),
+    PLAYER("Přehrávač", "▶"),
+    ADDONS("Doplňky (Add-ons)", "🧩"),
+    LOCAL_STORAGE("Lokální úložiště", "💾"),
+    LIVE_TV("Živá TV (Live TV)", "📺"),
+    TRAKT("Trakt.tv", "☁"),
+    QR_SYNC("QR Synchronizace", "📱"),
+    DATA("Data a úložiště", "🗄"),
+    SUBTITLES("Titulky", "💬"),
+    APPEARANCE("Vzhled", "🎨")
+}
+
+data class DiscoveryFeedState(
+    val isLoading: Boolean = false,
+    val heroItems: List<MediaSummary> = emptyList(),
+    val upNext: List<UpNextItem> = emptyList(),
+    val trending: List<MediaSummary> = emptyList(),
+    val newlyAddedFromCatalogs: List<MediaSummary> = emptyList(),
+    val popularMovies: List<MediaSummary> = emptyList(),
+    val popularTv: List<MediaSummary> = emptyList(),
+    val topRatedMovies: List<MediaSummary> = emptyList(),
+    val topRatedTv: List<MediaSummary> = emptyList(),
+    val onTheAirTv: List<MediaSummary> = emptyList(),
+    val nowPlayingMovies: List<MediaSummary> = emptyList(),
+    val recommended: List<MediaSummary> = emptyList()
+)
+
+data class ContentDetailViewState(
+    val summary: MediaSummary,
+    val isLoading: Boolean = false,
+    val movieDetail: Movie? = null,
+    val tvDetail: TvShow? = null,
+    val clearLogoUrl: String? = null,
+    val selectedSeason: Int = 1,
+    val selectedEpisode: Int = 1,
+    val episodes: List<TvEpisode> = emptyList(),
+    val recommendations: List<MediaSummary> = emptyList(),
+    val isInWatchlist: Boolean = false,
+    val isWatched: Boolean = false,
+    val showStreamSelectDialog: Boolean = false
+)
+
+data class SearchViewState(
+    val isOpen: Boolean = false,
+    val query: String = "",
+    val isFileMode: Boolean = false,
+    val isSearching: Boolean = false,
+    val mediaResults: List<MediaSummary> = emptyList(),
+    val fileResults: List<ResolvedStream> = emptyList(),
+    val history: List<String> = listOf("Duna", "Perníkový táta", "Severance", "Oppenheimer")
+)
+
+data class LiveTvViewState(
+    val sources: List<LiveTvSource> = emptyList(),
+    val channels: List<LiveChannel> = emptyList(),
+    val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
+    val selectedGroup: String = "Všechny kanály",
+    val isTimelineMode: Boolean = false,
+    val isLoading: Boolean = false
+)
+
+data class KelpAppSettings(
+    val language: String = "cs-CZ",
+    val themeMode: ThemeModeStyle = ThemeModeStyle.MODERN,
+    val introAnimationEnabled: Boolean = true,
+    val uiSoundsEnabled: Boolean = true,
+    val discordRpcEnabled: Boolean = true,
+    val debugModeEnabled: Boolean = false,
+    val hwAccelerationEnabled: Boolean = true,
+    val autoFrameRateEnabled: Boolean = false,
+    val hdrToneMappingEnabled: Boolean = true,
+    val deinterlaceEnabled: Boolean = false,
+    val audioPassthroughEnabled: Boolean = false,
+    val bufferSizeMb: Int = 64,
+    val localStorageEnabled: Boolean = true,
+    val localFolders: List<String> = emptyList(),
+    val subtitleFontSizeSp: Int = 22,
+    val subtitleColorHex: String = "#FFFFFF",
+    val subtitleBgOpacity: Float = 0.65f,
+    val subtitleBottomOffsetDp: Int = 48,
+    val uiScalePercent: Int = 100
+)
+
+class KelpAppController(
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    val httpClient: HttpClient = HttpClient {
+        install(ContentNegotiation) {
+            json(StremioAddonClient.DefaultStremioJson)
+        }
+    },
+    inMemoryDatabase: Boolean = false
+) {
+    val storage: KelpStorageRepository = KelpStorageRepository(
+        driver = createKelpSqlDriver(inMemory = inMemoryDatabase)
+    )
+    val tmdbClient = TmdbApiClient(httpClient = httpClient)
+    val traktClient = TraktApiClient(httpClient = httpClient)
+    val addonRegistry = AddonRegistryManager(httpClient = httpClient)
+    val searchOrchestrator = ParallelStreamSearchOrchestrator(
+        addonRegistry = addonRegistry,
+        aliasProvider = tmdbClient
+    )
+    val blindRelayStore = InMemoryBlindRelayStore()
+    val blindRelayClient = BlindRelayClient(
+        httpClient = httpClient,
+        localFallbackRelay = blindRelayStore
+    )
+    val playerBackend: MediaPlayerBackend = createPlatformPlayerBackend()
+    val discordRpc: DiscordRichPresenceService = createDiscordRichPresenceService()
+
+    private val _screenRoute = MutableStateFlow(AppScreenRoute.MAIN)
+    val screenRoute: StateFlow<AppScreenRoute> = _screenRoute.asStateFlow()
+
+    private val _currentTab = MutableStateFlow(MainNavTab.HOME)
+    val currentTab: StateFlow<MainNavTab> = _currentTab.asStateFlow()
+
+    private val _isSettingsOpen = MutableStateFlow(false)
+    val isSettingsOpen: StateFlow<Boolean> = _isSettingsOpen.asStateFlow()
+
+    private val _selectedSettingsCategory = MutableStateFlow(SettingsCategory.APP)
+    val selectedSettingsCategory: StateFlow<SettingsCategory> = _selectedSettingsCategory.asStateFlow()
+
+    private val _appSettings = MutableStateFlow(KelpAppSettings())
+    val appSettings: StateFlow<KelpAppSettings> = _appSettings.asStateFlow()
+
+    private val _homeWidgets = MutableStateFlow(defaultHomeWidgets())
+    val homeWidgets: StateFlow<List<HomeWidgetConfig>> = _homeWidgets.asStateFlow()
+
+    private val _discoveryFeed = MutableStateFlow(DiscoveryFeedState(isLoading = true))
+    val discoveryFeed: StateFlow<DiscoveryFeedState> = _discoveryFeed.asStateFlow()
+
+    private val _selectedMedia = MutableStateFlow<MediaSummary?>(null)
+    val selectedMedia: StateFlow<MediaSummary?> = _selectedMedia.asStateFlow()
+
+    private val _detailState = MutableStateFlow<ContentDetailViewState?>(null)
+    val detailState: StateFlow<ContentDetailViewState?> = _detailState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchViewState())
+    val searchState: StateFlow<SearchViewState> = _searchState.asStateFlow()
+
+    private val _liveTvState = MutableStateFlow(LiveTvViewState(channels = defaultDemoLiveChannels(), epgByChannel = defaultDemoEpg()))
+    val liveTvState: StateFlow<LiveTvViewState> = _liveTvState.asStateFlow()
+
+    private val _watchlist = MutableStateFlow<List<MediaSummary>>(emptyList())
+    val watchlist: StateFlow<List<MediaSummary>> = _watchlist.asStateFlow()
+
+    private val _streamSearchState = MutableStateFlow<StreamSearchUpdate?>(null)
+    val streamSearchState: StateFlow<StreamSearchUpdate?> = _streamSearchState.asStateFlow()
+
+    private val _activeStream = MutableStateFlow<ResolvedStream?>(null)
+    val activeStream: StateFlow<ResolvedStream?> = _activeStream.asStateFlow()
+
+    private val _qrSession = MutableStateFlow(QrOnboardingSession.generate())
+    val qrSession: StateFlow<QrOnboardingSession> = _qrSession.asStateFlow()
+
+    private val _qrSyncStatusMessage = MutableStateFlow("Naskenujte QR kód v mobilní aplikaci KELP pro okamžitý E2EE přenos nastavení a doplňků.")
+    val qrSyncStatusMessage: StateFlow<String> = _qrSyncStatusMessage.asStateFlow()
+
+    private val _traktDeviceCode = MutableStateFlow<TraktDeviceCodeResponse?>(null)
+    val traktDeviceCode: StateFlow<TraktDeviceCodeResponse?> = _traktDeviceCode.asStateFlow()
+
+    private val _traktStatusMessage = MutableStateFlow<String?>(null)
+    val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
+
+    init {
+        scope.launch {
+            refreshDiscoveryFeeds()
+        }
+        scope.launch {
+            storage.upNextItems.collect { upNextList ->
+                _discoveryFeed.value = _discoveryFeed.value.copy(upNext = upNextList)
+            }
+        }
+    }
+
+    fun updateSettings(transform: (KelpAppSettings) -> KelpAppSettings) {
+        val updated = transform(_appSettings.value)
+        _appSettings.value = updated
+        tmdbClient.language = updated.language
+    }
+
+    fun navigateToRoute(route: AppScreenRoute) {
+        _screenRoute.value = route
+    }
+
+    fun selectTab(tab: MainNavTab) {
+        _currentTab.value = tab
+        _isSettingsOpen.value = false
+        _searchState.value = _searchState.value.copy(isOpen = false)
+    }
+
+    fun openSearch() {
+        _searchState.value = _searchState.value.copy(isOpen = true)
+        _isSettingsOpen.value = false
+    }
+
+    fun closeSearch() {
+        _searchState.value = _searchState.value.copy(isOpen = false)
+    }
+
+    fun openSettings(category: SettingsCategory = SettingsCategory.APP) {
+        _selectedSettingsCategory.value = category
+        _isSettingsOpen.value = true
+        _searchState.value = _searchState.value.copy(isOpen = false)
+    }
+
+    fun closeSettings() {
+        _isSettingsOpen.value = false
+    }
+
+    fun selectSettingsCategory(category: SettingsCategory) {
+        _selectedSettingsCategory.value = category
+    }
+
+    fun refreshDiscoveryFeeds() {
+        scope.launch {
+            _discoveryFeed.value = _discoveryFeed.value.copy(isLoading = true)
+
+            val trendingMovies = runCatching { tmdbClient.fetchTrendingMovies(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+            val trendingTv = runCatching { tmdbClient.fetchTrendingTv(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+            val combinedTrending = (trendingMovies + trendingTv)
+                .sortedByDescending { it.voteAverage }
+                .ifEmpty { fallbackDiscoveryCatalog() }
+
+            val popMovies = runCatching { tmdbClient.fetchPopularMovies(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.MOVIE } }
+
+            val popTv = runCatching { tmdbClient.fetchPopularTv(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.SERIES } }
+
+            val topMovies = runCatching { tmdbClient.fetchTopRatedMovies(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { popMovies }
+
+            val topTv = runCatching { tmdbClient.fetchTopRatedTv(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { popTv }
+
+            val nowPlaying = runCatching { tmdbClient.fetchNowPlayingMovies(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { popMovies }
+
+            val onTheAir = runCatching { tmdbClient.fetchOnTheAirTv(page = 1).map { it.toSummary() } }
+                .getOrDefault(emptyList())
+                .ifEmpty { popTv }
+
+            val catalogAddons = addonRegistry.getActiveResolvers().filter {
+                AddonCapability.CATALOG in it.manifest.capabilities
+            }
+            val fromCatalogs = catalogAddons.flatMap { provider ->
+                runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
+            }.take(20).ifEmpty { nowPlaying.take(20) }
+
+            val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackDiscoveryCatalog() }
+            val heroCandidates = combinedTrending.filter { !it.backdropUrl.isNullOrBlank() }
+                .ifEmpty { combinedTrending }
+                .take(6)
+
+            _discoveryFeed.value = DiscoveryFeedState(
+                isLoading = false,
+                heroItems = heroCandidates,
+                upNext = storage.upNextItems.value,
+                trending = combinedTrending.take(20),
+                newlyAddedFromCatalogs = fromCatalogs,
+                popularMovies = popMovies.take(20),
+                popularTv = popTv.take(20),
+                topRatedMovies = topMovies.take(20),
+                topRatedTv = topTv.take(20),
+                onTheAirTv = onTheAir.take(20),
+                nowPlayingMovies = nowPlaying.take(20),
+                recommended = recommended
+            )
+        }
+    }
+
+    fun openMediaDetail(summary: MediaSummary, season: Int = 1, episode: Int = 1, autoOpenStreamDialog: Boolean = false) {
+        _selectedMedia.value = summary
+        val inList = _watchlist.value.any { it.id == summary.id }
+        val watchedKey = if (summary.type == MediaType.MOVIE) {
+            "movie_${summary.tmdbId ?: summary.id.hashCode()}"
+        } else {
+            "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
+        }
+        val isWatched = storage.watchedItems.value.any { it.id == watchedKey }
+
+        _detailState.value = ContentDetailViewState(
+            summary = summary,
+            isLoading = true,
+            selectedSeason = season,
+            selectedEpisode = episode,
+            isInWatchlist = inList,
+            isWatched = isWatched,
+            showStreamSelectDialog = autoOpenStreamDialog
+        )
+
+        if (autoOpenStreamDialog) {
+            triggerParallelStreamSearch(summary, season, episode)
+        }
+
+        val tmdbId = summary.tmdbId ?: return
+        scope.launch {
+            val clearLogo = tmdbClient.fetchClearLogoUrl(summary.type, tmdbId)
+            if (summary.type == MediaType.MOVIE) {
+                val movie = tmdbClient.fetchMovieDetails(tmdbId)
+                val recs = tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() }
+                _detailState.value = _detailState.value?.copy(
+                    isLoading = false,
+                    movieDetail = movie,
+                    clearLogoUrl = clearLogo,
+                    recommendations = recs.ifEmpty { _discoveryFeed.value.popularMovies.take(12) },
+                    summary = movie?.toSummary() ?: summary
+                )
+            } else {
+                val tv = tmdbClient.fetchTvDetails(tmdbId)
+                val firstSeasonNum = tv?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: season
+                val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, firstSeasonNum)
+                val recs = tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() }
+                _detailState.value = _detailState.value?.copy(
+                    isLoading = false,
+                    tvDetail = tv,
+                    clearLogoUrl = clearLogo,
+                    selectedSeason = firstSeasonNum,
+                    episodes = eps,
+                    recommendations = recs.ifEmpty { _discoveryFeed.value.popularTv.take(12) },
+                    summary = tv?.toSummary() ?: summary
+                )
+            }
+        }
+    }
+
+    fun selectSeasonInDetail(seasonNumber: Int) {
+        val current = _detailState.value ?: return
+        val tmdbId = current.summary.tmdbId ?: return
+        _detailState.value = current.copy(selectedSeason = seasonNumber, isLoading = true)
+        scope.launch {
+            val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber)
+            _detailState.value = _detailState.value?.copy(
+                isLoading = false,
+                selectedSeason = seasonNumber,
+                episodes = eps
+            )
+        }
+    }
+
+    fun openStreamSelectModal(season: Int = 1, episode: Int = 1) {
+        val current = _detailState.value ?: return
+        _detailState.value = current.copy(
+            selectedSeason = season,
+            selectedEpisode = episode,
+            showStreamSelectDialog = true
+        )
+        triggerParallelStreamSearch(current.summary, season, episode)
+    }
+
+    fun closeStreamSelectModal() {
+        _detailState.value = _detailState.value?.copy(showStreamSelectDialog = false)
+    }
+
+    fun closeMediaDetail() {
+        _selectedMedia.value = null
+        _detailState.value = null
+        _streamSearchState.value = null
+    }
+
+    fun toggleWatchlist(summary: MediaSummary) {
+        val current = _watchlist.value.toMutableList()
+        val exists = current.any { it.id == summary.id }
+        if (exists) {
+            current.removeAll { it.id == summary.id }
+        } else {
+            current.add(0, summary)
+        }
+        _watchlist.value = current
+        _detailState.value = _detailState.value?.copy(isInWatchlist = !exists)
+    }
+
+    fun toggleWatchedState(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
+        val tmdbId = summary.tmdbId ?: summary.id.hashCode()
+        storage.updatePlaybackProgress(
+            type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
+            tmdbId = tmdbId,
+            title = summary.title,
+            positionSeconds = 3600,
+            durationSeconds = 3600,
+            posterPath = summary.posterUrl,
+            showTmdbId = if (summary.type == MediaType.SERIES) tmdbId else null,
+            seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+            episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+            showTitle = if (summary.type == MediaType.SERIES) summary.title else null
+        )
+        _detailState.value = _detailState.value?.copy(isWatched = true)
+    }
+
+    fun triggerParallelStreamSearch(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
+        scope.launch {
+            val imdbId = summary.imdbId
+                ?: _detailState.value?.movieDetail?.imdbId
+                ?: _detailState.value?.tvDetail?.externalIds?.imdbId
+            val req = StreamResolveRequest(
+                mediaType = summary.type,
+                title = summary.title,
+                originalTitle = summary.originalTitle,
+                year = summary.year,
+                tmdbId = summary.tmdbId,
+                imdbId = imdbId,
+                seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+                episodeNumber = if (summary.type == MediaType.SERIES) episode else null
+            )
+            searchOrchestrator.searchStreamsFlow(req).collect { update ->
+                _streamSearchState.value = update
+            }
+        }
+    }
+
+    fun executeSearch(query: String, isFileMode: Boolean = _searchState.value.isFileMode) {
+        val trimmed = query.trim()
+        val updatedHistory = if (trimmed.isNotEmpty()) {
+            (listOf(trimmed) + _searchState.value.history.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
+        } else {
+            _searchState.value.history
+        }
+        _searchState.value = _searchState.value.copy(
+            query = query,
+            isFileMode = isFileMode,
+            isSearching = trimmed.isNotEmpty(),
+            history = updatedHistory
+        )
+        if (trimmed.isEmpty()) {
+            _searchState.value = _searchState.value.copy(
+                isSearching = false,
+                mediaResults = emptyList(),
+                fileResults = emptyList()
+            )
+            return
+        }
+
+        scope.launch {
+            if (!isFileMode) {
+                val movies = runCatching { tmdbClient.searchMovies(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                val shows = runCatching { tmdbClient.searchTv(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                val merged = (movies + shows).sortedByDescending { it.voteAverage }
+                _searchState.value = _searchState.value.copy(
+                    isSearching = false,
+                    mediaResults = merged
+                )
+            } else {
+                val req = StreamResolveRequest(
+                    mediaType = MediaType.MOVIE,
+                    title = trimmed,
+                    originalTitle = trimmed
+                )
+                searchOrchestrator.searchStreamsFlow(req).collect { update ->
+                    _searchState.value = _searchState.value.copy(
+                        isSearching = !update.isFinished,
+                        fileResults = update.streams
+                    )
+                }
+            }
+        }
+    }
+
+    fun addLiveTvM3uSource(name: String, urlOrPath: String, isLocal: Boolean = false) {
+        if (urlOrPath.isBlank()) return
+        val source = LiveTvSource(
+            id = "ltv_${currentTimeMillis()}",
+            name = name.ifBlank { "M3U Playlist" },
+            url = urlOrPath.trim(),
+            isLocal = isLocal,
+            type = LiveTvSourceType.M3U
+        )
+        val updatedSources = _liveTvState.value.sources + source
+        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, isLoading = true)
+
+        scope.launch {
+            val content = if (isLocal) {
+                readTextFileOrNull(source.url)
+            } else {
+                runCatching {
+                    val resp = httpClient.get(source.url)
+                    if (resp.status.isSuccess()) resp.bodyAsText() else null
+                }.getOrNull()
+            }
+            val parsedChannels = if (!content.isNullOrBlank()) M3uParser.parse(content) else emptyList()
+            val merged = (parsedChannels + _liveTvState.value.channels).distinctBy { it.id }
+            _liveTvState.value = _liveTvState.value.copy(
+                channels = merged,
+                isLoading = false
+            )
+        }
+    }
+
+    fun selectLiveTvGroup(group: String) {
+        _liveTvState.value = _liveTvState.value.copy(selectedGroup = group)
+    }
+
+    fun toggleLiveTvTimelineMode() {
+        _liveTvState.value = _liveTvState.value.copy(isTimelineMode = !_liveTvState.value.isTimelineMode)
+    }
+
+    fun playLiveChannel(channel: LiveChannel, catchupProgram: EpgProgram? = null) {
+        val nowSec = currentTimeMillis() / 1000L
+        val playUrl = if (catchupProgram != null && channel.hasCatchup) {
+            channel.buildCatchupUrl(catchupProgram, nowSec)
+        } else {
+            channel.url
+        }
+        val summary = MediaSummary(
+            id = "livetv:${channel.id}",
+            title = if (catchupProgram != null) "${channel.name} • ${catchupProgram.title}" else channel.name,
+            originalTitle = channel.group ?: "Živé vysílání",
+            type = MediaType.MOVIE,
+            posterUrl = channel.logo,
+            backdropUrl = channel.logo
+        )
+        val stream = ResolvedStream(
+            id = "live_${channel.id}",
+            url = playUrl,
+            title = summary.title,
+            sourceAddonId = "livetv",
+            sourceAddonName = "Živá TV",
+            quality = "LIVE STREAM",
+            resolution = "1080p",
+            codecs = "H.264 / AAC",
+            language = "CZ"
+        )
+        _selectedMedia.value = summary
+        startPlayback(summary, stream)
+    }
+
+    fun startPlayback(
+        summary: MediaSummary,
+        stream: ResolvedStream,
+        season: Int = _detailState.value?.selectedSeason ?: 1,
+        episode: Int = _detailState.value?.selectedEpisode ?: 1
+    ) {
+        _detailState.value = _detailState.value?.copy(showStreamSelectDialog = false)
+        _activeStream.value = stream
+        val itemId = if (summary.type == MediaType.MOVIE) {
+            "movie_${summary.tmdbId ?: summary.id.hashCode()}"
+        } else {
+            "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
+        }
+        val resumeSec = storage.getResumePositionSeconds(itemId)
+        val demoChapters = listOf(
+            VideoChapter(title = "Úvodní znělka (Intro)", startSeconds = 0.0, endSeconds = 85.0),
+            VideoChapter(title = "Hlavní část", startSeconds = 85.0, endSeconds = 3420.0),
+            VideoChapter(title = "Závěrečné titulky (Outro)", startSeconds = 3420.0, endSeconds = 3600.0)
+        )
+
+        scope.launch {
+            playerBackend.open(
+                url = stream.url,
+                headers = stream.headers,
+                startPositionMs = resumeSec * 1000L,
+                externalSubtitles = stream.externalSubtitles.ifEmpty {
+                    listOf(
+                        ExternalSubtitleTrack("ext_cs", "memory://default_cs.srt", "cs", "srt"),
+                        ExternalSubtitleTrack("ext_en", "memory://default_en.vtt", "en", "vtt")
+                    )
+                },
+                chapters = demoChapters,
+                isTvEpisode = summary.type == MediaType.SERIES
+            )
+            if (_appSettings.value.discordRpcEnabled) {
+                discordRpc.updateActivity(
+                    DiscordActivityPayload(
+                        details = summary.title,
+                        state = if (summary.type == MediaType.SERIES) {
+                            "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
+                        } else {
+                            "Film (${summary.year})"
+                        },
+                        posterUrl = summary.posterUrl,
+                        isPlaying = true,
+                        startEpochSeconds = currentTimeMillis() / 1000L
+                    )
+                )
+            }
+        }
+    }
+
+    fun stopPlaybackAndSaveProgress(
+        season: Int = _detailState.value?.selectedSeason ?: 1,
+        episode: Int = _detailState.value?.selectedEpisode ?: 1
+    ) {
+        val summary = _selectedMedia.value
+        val pState = playerBackend.state.value
+        if (summary != null && !summary.id.startsWith("livetv:") && pState.durationSeconds > 0) {
+            storage.updatePlaybackProgress(
+                type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
+                tmdbId = summary.tmdbId ?: summary.id.hashCode(),
+                title = summary.title,
+                positionSeconds = pState.positionSeconds.coerceAtLeast(180),
+                durationSeconds = pState.durationSeconds,
+                posterPath = summary.posterUrl,
+                showTmdbId = if (summary.type == MediaType.SERIES) (summary.tmdbId ?: summary.id.hashCode()) else null,
+                seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+                episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+                showTitle = if (summary.type == MediaType.SERIES) summary.title else null
+            )
+        }
+        playerBackend.pause()
+        discordRpc.clearActivity()
+        _activeStream.value = null
+    }
+
+    fun startTraktDeviceAuth() {
+        scope.launch {
+            _traktStatusMessage.value = "Generování párovacího kódu pro Trakt.tv…"
+            val code = traktClient.startDeviceCodeFlow()
+            if (code != null) {
+                _traktDeviceCode.value = code
+                _traktStatusMessage.value = "Zadejte kód ${code.userCode} na adrese ${code.verificationUrl}"
+            } else {
+                _traktStatusMessage.value = "Nelze kontaktovat Trakt.tv API (zkontrolujte připojení)."
+            }
+        }
+    }
+
+    fun regenerateQrOnboardingSession() {
+        _qrSession.value = QrOnboardingSession.generate()
+        _qrSyncStatusMessage.value = "Nový E2EE klíč (AES-256-GCM) a Session ID vygenerovány."
+    }
+
+    fun runSelfTestQrBlindRelaySync() {
+        scope.launch {
+            val session = _qrSession.value
+            val bundle = OnboardingSyncBundle(
+                profiles = storage.profiles.value,
+                installedAddons = addonRegistry.installedAddons.value
+            )
+            blindRelayClient.pushOnboardingBundle(session.qrUri, bundle)
+            val decrypted = blindRelayClient.pollAndDecryptBundle(session)
+            if (decrypted != null) {
+                _qrSyncStatusMessage.value =
+                    "E2EE synchronizace úspěšná! Přeneseno profilů: ${decrypted.profiles.size}, doplňků: ${decrypted.installedAddons.size}."
+            } else {
+                _qrSyncStatusMessage.value = "Chyba při ověření E2EE přenosu."
+            }
+        }
+    }
+
+    fun createNewProfile(name: String, isKids: Boolean = false) {
+        if (name.isBlank()) return
+        val profile = AppProfile(
+            id = "profile_${currentTimeMillis()}",
+            name = name.trim(),
+            isKids = isKids,
+            createdAtEpochMs = currentTimeMillis()
+        )
+        storage.saveProfile(profile)
+        storage.selectProfile(profile.id)
+    }
+
+    fun moveHomeWidget(index: Int, delta: Int) {
+        val list = _homeWidgets.value.toMutableList()
+        val target = index + delta
+        if (index in list.indices && target in list.indices) {
+            val item = list.removeAt(index)
+            list.add(target, item)
+            _homeWidgets.value = list
+        }
+    }
+
+    fun removeHomeWidget(id: String) {
+        _homeWidgets.value = _homeWidgets.value.filterNot { it.id == id }
+    }
+
+    fun resetHomeWidgets() {
+        _homeWidgets.value = defaultHomeWidgets()
+    }
+
+    companion object {
+        fun defaultHomeWidgets(): List<HomeWidgetConfig> = listOf(
+            HomeWidgetConfig(id = "hero", title = "Hlavní Hero banner", dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.HERO),
+            HomeWidgetConfig(id = "up_next", title = "Pokračovat ve sledování", dataSource = DataSourceType.UP_NEXT, visualType = WidgetVisualType.LANDSCAPE_LIST),
+            HomeWidgetConfig(id = "trending", title = "Trendy tituly", dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "catalog_new", title = "Právě přidané novinky z katalogů", dataSource = DataSourceType.CATALOG_NEWLY_ADDED, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "popular_movies", title = "Populární filmy", dataSource = DataSourceType.TMDB_POPULAR_MOVIES, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "popular_tv", title = "Populární seriály", dataSource = DataSourceType.TMDB_POPULAR_SHOWS, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "recommended", title = "Doporučené pro vás", dataSource = DataSourceType.TRAKT_RECOMMENDATIONS_MOVIES, visualType = WidgetVisualType.LANDSCAPE_LIST)
+        )
+
+        fun defaultDemoLiveChannels(): List<LiveChannel> = listOf(
+            LiveChannel(
+                id = "ct1",
+                name = "ČT1 HD",
+                group = "Všeobecné",
+                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+                catchupType = "append",
+                catchupDays = 7
+            ),
+            LiveChannel(
+                id = "ct2",
+                name = "ČT2 HD",
+                group = "Dokumenty",
+                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+                catchupType = "append",
+                catchupDays = 7
+            ),
+            LiveChannel(
+                id = "ct24",
+                name = "ČT24 HD",
+                group = "Zprávy",
+                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+                catchupType = "append",
+                catchupDays = 3
+            ),
+            LiveChannel(
+                id = "ctsport",
+                name = "ČT sport HD",
+                group = "Sport",
+                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+                catchupType = "append",
+                catchupDays = 7
+            ),
+            LiveChannel(
+                id = "ctdecko",
+                name = "ČT :D / art",
+                group = "Děti",
+                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4",
+                catchupType = "append",
+                catchupDays = 7
+            )
+        )
+
+        fun defaultDemoEpg(): Map<String, List<EpgProgram>> {
+            val nowSec = currentTimeMillis() / 1000L
+            val startOfHour = nowSec - (nowSec % 3600L)
+            return mapOf(
+                "ct1" to listOf(
+                    EpgProgram("ct1", "Události v regionech", "Zpravodajský souhrn", startOfHour - 1800L, startOfHour + 900L),
+                    EpgProgram("ct1", "Hlavní večerní film", "Premiéra českého dramatického filmu", startOfHour + 900L, startOfHour + 6300L),
+                    EpgProgram("ct1", "Na plovárně", "Rozhovor s osobností kultury", startOfHour + 6300L, startOfHour + 8100L)
+                ),
+                "ct2" to listOf(
+                    EpgProgram("ct2", "Planeta Země III (4K)", "Přírodopisný dokumentární cyklus BBC", startOfHour - 900L, startOfHour + 2700L),
+                    EpgProgram("ct2", "Historie.cs", "Diskusní pořad o moderních dějinách", startOfHour + 2700L, startOfHour + 6000L)
+                ),
+                "ct24" to listOf(
+                    EpgProgram("ct24", "Studio ČT24 – Živě", "Kontinuální zpravodajské vysílání", startOfHour - 1200L, startOfHour + 2400L),
+                    EpgProgram("ct24", "Interview ČT24", "Hlavní politický rozhovor dne", startOfHour + 2400L, startOfHour + 4200L)
+                ),
+                "ctsport" to listOf(
+                    EpgProgram("ctsport", "Sportovní přenos – Přímý přenos", "Živý přenos utkání", startOfHour - 600L, startOfHour + 4800L),
+                    EpgProgram("ctsport", "Branky, body, vteřiny", "Přehled sportovních výsledků", startOfHour + 4800L, startOfHour + 6600L)
+                ),
+                "ctdecko" to listOf(
+                    EpgProgram("ctdecko", "Večerníček", "Tradiční pohádka na dobrou noc", startOfHour - 300L, startOfHour + 1500L),
+                    EpgProgram("ctdecko", "Kulturní magazín ČT art", "Přehled kulturních událostí", startOfHour + 1500L, startOfHour + 5100L)
+                )
+            )
+        }
+
+        fun fallbackDiscoveryCatalog(): List<MediaSummary> = listOf(
+            MediaSummary(
+                id = "tmdb:693134",
+                tmdbId = 693134,
+                imdbId = "tt15239678",
+                title = "Duna: Část druhá",
+                originalTitle = "Dune: Part Two",
+                type = MediaType.MOVIE,
+                year = "2024",
+                overview = "Paul Atreides se spojuje s Chani a Fremeny na cestě za odplatou proti spiklencům, kteří zničili jeho rodinu.",
+                voteAverage = 8.4,
+                genres = listOf("Sci-Fi", "Dobrodružný")
+            ),
+            MediaSummary(
+                id = "tmdb:438631",
+                tmdbId = 438631,
+                imdbId = "tt1160419",
+                title = "Duna",
+                originalTitle = "Dune",
+                type = MediaType.MOVIE,
+                year = "2021",
+                overview = "Paul Atreides se vydává na nejnebezpečnější planetu ve vesmíru, aby zajistil budoucnost svého lidu.",
+                voteAverage = 8.0,
+                genres = listOf("Sci-Fi", "Dobrodružný")
+            ),
+            MediaSummary(
+                id = "tmdb:1396",
+                tmdbId = 1396,
+                imdbId = "tt0903747",
+                title = "Perníkový táta",
+                originalTitle = "Breaking Bad",
+                type = MediaType.SERIES,
+                year = "2008",
+                overview = "Středoškolský učitel chemie Walter White se po vážné diagnóze vydává na dráhu výrobce metamfetaminu.",
+                voteAverage = 8.9,
+                genres = listOf("Drama", "Krimi")
+            ),
+            MediaSummary(
+                id = "tmdb:95396",
+                tmdbId = 95396,
+                imdbId = "tt11280740",
+                title = "Odloučení",
+                originalTitle = "Severance",
+                type = MediaType.SERIES,
+                year = "2022",
+                overview = "Zaměstnanci společnosti Lumon Industries podstoupili chirurgický zákrok oddělující pracovní a soukromé vzpomínky.",
+                voteAverage = 8.7,
+                genres = listOf("Sci-Fi", "Thriller", "Drama")
+            ),
+            MediaSummary(
+                id = "tmdb:872585",
+                tmdbId = 872585,
+                imdbId = "tt15398776",
+                title = "Oppenheimer",
+                originalTitle = "Oppenheimer",
+                type = MediaType.MOVIE,
+                year = "2023",
+                overview = "Příběh amerického vědce J. Roberta Oppenheimera a jeho role při vývoji první atomové bomby.",
+                voteAverage = 8.1,
+                genres = listOf("Drama", "Historický")
+            ),
+            MediaSummary(
+                id = "tmdb:100088",
+                tmdbId = 100088,
+                imdbId = "tt3581920",
+                title = "The Last of Us",
+                originalTitle = "The Last of Us",
+                type = MediaType.SERIES,
+                year = "2023",
+                overview = "Dvacet let po zničení moderní civilizace je Joel najat, aby propašoval čtrnáctiletou Ellie z karanténní zóny.",
+                voteAverage = 8.6,
+                genres = listOf("Drama", "Akční", "Sci-Fi")
+            )
+        )
+    }
+}

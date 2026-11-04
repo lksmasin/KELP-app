@@ -1,0 +1,295 @@
+package page.kelp.core.network
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.model.CastMember
+import page.kelp.core.model.MediaExternalIds
+import page.kelp.core.model.MediaSummary
+import page.kelp.core.model.MediaType
+import page.kelp.core.model.Movie
+import page.kelp.core.model.TmdbAlternativeTitle
+import page.kelp.core.model.TvEpisode
+import page.kelp.core.model.TvSeason
+import page.kelp.core.model.TvShow
+import page.kelp.core.model.VideoClip
+import page.kelp.core.search.TmdbAliasProvider
+
+class TmdbApiClient(
+    private val httpClient: HttpClient,
+    var language: String = "cs-CZ",
+    private val bearerToken: String = DEFAULT_READ_BEARER_TOKEN,
+    private val json: Json = StremioAddonClient.DefaultStremioJson
+) : TmdbAliasProvider {
+
+    private val aliasCache = mutableMapOf<String, List<String>>()
+
+    override suspend fun fetchAliases(mediaType: MediaType, tmdbId: Int): List<String> {
+        val cacheKey = "${mediaType.name}:$tmdbId"
+        aliasCache[cacheKey]?.let { return it }
+
+        val altTitles = fetchAlternativeTitles(mediaType, tmdbId).map { it.title }
+        val translations = fetchTranslationTitles(mediaType, tmdbId)
+        val merged = (altTitles + translations)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        aliasCache[cacheKey] = merged
+        return merged
+    }
+
+    suspend fun fetchTrendingAll(page: Int = 1): List<MediaSummary> {
+        val movies = fetchTrendingMovies(page).map { it.toSummary() }
+        val shows = fetchTrendingTv(page).map { it.toSummary() }
+        return (movies + shows).sortedByDescending { it.voteAverage }
+    }
+
+    suspend fun fetchTrendingMovies(page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/trending/movie/day", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchTrendingTv(page: Int = 1): List<TvShow> =
+        fetchTvList("$BASE_URL/trending/tv/day", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchPopularMovies(page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/movie/popular", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchNowPlayingMovies(page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/movie/now_playing", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchTopRatedMovies(page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/movie/top_rated", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchPopularTv(page: Int = 1): List<TvShow> =
+        fetchTvList("$BASE_URL/tv/popular", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchTopRatedTv(page: Int = 1): List<TvShow> =
+        fetchTvList("$BASE_URL/tv/top_rated", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchOnTheAirTv(page: Int = 1): List<TvShow> =
+        fetchTvList("$BASE_URL/tv/on_the_air", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchMovieRecommendations(tmdbId: Int, page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/movie/$tmdbId/recommendations", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchTvRecommendations(tmdbId: Int, page: Int = 1): List<TvShow> =
+        fetchTvList("$BASE_URL/tv/$tmdbId/recommendations", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun fetchClearLogoUrl(mediaType: MediaType, tmdbId: Int): String? = runCatching {
+        val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+        val response = httpClient.get("$BASE_URL/$segment/$tmdbId/images") {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            parameter("include_image_language", "cs,sk,en,null")
+        }
+        if (!response.status.isSuccess()) return null
+        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val logos = obj["logos"] as? JsonArray ?: return null
+        val parsed = logos.mapNotNull { it as? JsonObject }
+        val chosen = parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "cs" }
+            ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "sk" }
+            ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "en" }
+            ?: parsed.firstOrNull()
+        val path = chosen?.get("file_path")?.jsonPrimitive?.contentOrNull ?: return null
+        "https://image.tmdb.org/t/p/w500$path"
+    }.getOrNull()
+
+    suspend fun searchMovies(query: String, page: Int = 1): List<Movie> =
+        fetchMovieList(
+            "$BASE_URL/search/movie",
+            mapOf("query" to query, "language" to language, "page" to page.toString())
+        )
+
+    suspend fun searchTv(query: String, page: Int = 1): List<TvShow> =
+        fetchTvList(
+            "$BASE_URL/search/tv",
+            mapOf("query" to query, "language" to language, "page" to page.toString())
+        )
+
+    suspend fun fetchMovieDetails(tmdbId: Int, lang: String = language): Movie? = runCatching {
+        val response = httpClient.get("$BASE_URL/movie/$tmdbId") {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            parameter("language", lang)
+            parameter("append_to_response", "videos,credits,external_ids")
+        }
+        if (!response.status.isSuccess()) return null
+        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        parseMovieObject(obj)
+    }.getOrNull()
+
+    suspend fun fetchTvDetails(tmdbId: Int, lang: String = language): TvShow? = runCatching {
+        val response = httpClient.get("$BASE_URL/tv/$tmdbId") {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            parameter("language", lang)
+            parameter("append_to_response", "videos,credits,external_ids")
+        }
+        if (!response.status.isSuccess()) return null
+        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        parseTvObject(obj)
+    }.getOrNull()
+
+    suspend fun fetchSeasonEpisodes(tvId: Int, seasonNumber: Int, lang: String = language): List<TvEpisode> =
+        runCatching {
+            val response = httpClient.get("$BASE_URL/tv/$tvId/season/$seasonNumber") {
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+                parameter("language", lang)
+            }
+            if (!response.status.isSuccess()) return emptyList()
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val episodesArray = obj["episodes"] as? JsonArray ?: return emptyList()
+            episodesArray.mapNotNull { el ->
+                runCatching { json.decodeFromJsonElement(TvEpisode.serializer(), el) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+
+    suspend fun fetchAlternativeTitles(mediaType: MediaType, tmdbId: Int): List<TmdbAlternativeTitle> =
+        runCatching {
+            val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+            val response = httpClient.get("$BASE_URL/$segment/$tmdbId/alternative_titles") {
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            }
+            if (!response.status.isSuccess()) return emptyList()
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val array = (obj["titles"] ?: obj["results"]) as? JsonArray ?: return emptyList()
+            array.mapNotNull { el ->
+                val item = el as? JsonObject ?: return@mapNotNull null
+                val country = item["iso_3166_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (title.isBlank() || country !in PREFERRED_ALIAS_COUNTRIES) return@mapNotNull null
+                TmdbAlternativeTitle(countryCode = country, title = title)
+            }
+        }.getOrDefault(emptyList())
+
+    suspend fun fetchTranslationTitles(mediaType: MediaType, tmdbId: Int): List<String> =
+        runCatching {
+            val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+            val response = httpClient.get("$BASE_URL/$segment/$tmdbId/translations") {
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            }
+            if (!response.status.isSuccess()) return emptyList()
+            val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val translations = obj["translations"] as? JsonArray ?: return emptyList()
+            translations.mapNotNull { el ->
+                val item = el as? JsonObject ?: return@mapNotNull null
+                val langCode = item["iso_639_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (langCode !in PREFERRED_ALIAS_LANGUAGES) return@mapNotNull null
+                val data = item["data"] as? JsonObject ?: return@mapNotNull null
+                (data["title"]?.jsonPrimitive?.contentOrNull ?: data["name"]?.jsonPrimitive?.contentOrNull)
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }.getOrDefault(emptyList())
+
+    private suspend fun fetchMovieList(url: String, params: Map<String, String>): List<Movie> = runCatching {
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            params.forEach { (k, v) -> parameter(k, v) }
+        }
+        if (!response.status.isSuccess()) return emptyList()
+        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val results = obj["results"] as? JsonArray ?: return emptyList()
+        results.mapNotNull { el -> (el as? JsonObject)?.let { parseMovieObject(it) } }
+    }.getOrDefault(emptyList())
+
+    private suspend fun fetchTvList(url: String, params: Map<String, String>): List<TvShow> = runCatching {
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+            params.forEach { (k, v) -> parameter(k, v) }
+        }
+        if (!response.status.isSuccess()) return emptyList()
+        val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val results = obj["results"] as? JsonArray ?: return emptyList()
+        results.mapNotNull { el -> (el as? JsonObject)?.let { parseTvObject(it) } }
+    }.getOrDefault(emptyList())
+
+    private fun parseMovieObject(obj: JsonObject): Movie {
+        val id = obj["id"]?.jsonPrimitive?.intOrNull ?: 0
+        val title = obj["title"]?.jsonPrimitive?.contentOrNull
+            ?: obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val originalTitle = obj["original_title"]?.jsonPrimitive?.contentOrNull ?: title
+        val genres = (obj["genres"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+        }.orEmpty()
+        val videos = ((obj["videos"] as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull {
+            runCatching { json.decodeFromJsonElement(VideoClip.serializer(), it) }.getOrNull()
+        }.orEmpty()
+        val cast = ((obj["credits"] as? JsonObject)?.get("cast") as? JsonArray)?.take(15)?.mapNotNull {
+            runCatching { json.decodeFromJsonElement(CastMember.serializer(), it) }.getOrNull()
+        }.orEmpty()
+        val imdbId = obj["imdb_id"]?.jsonPrimitive?.contentOrNull
+            ?: (obj["external_ids"] as? JsonObject)?.get("imdb_id")?.jsonPrimitive?.contentOrNull
+
+        return Movie(
+            id = id,
+            title = title,
+            originalTitle = originalTitle,
+            posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull,
+            backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull,
+            overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            releaseDate = obj["release_date"]?.jsonPrimitive?.contentOrNull,
+            imdbId = imdbId,
+            voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            voteCount = obj["vote_count"]?.jsonPrimitive?.intOrNull ?: 0,
+            genres = genres,
+            videos = videos,
+            runtime = obj["runtime"]?.jsonPrimitive?.intOrNull,
+            cast = cast
+        )
+    }
+
+    private fun parseTvObject(obj: JsonObject): TvShow {
+        val id = obj["id"]?.jsonPrimitive?.intOrNull ?: 0
+        val name = obj["name"]?.jsonPrimitive?.contentOrNull
+            ?: obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val originalName = obj["original_name"]?.jsonPrimitive?.contentOrNull ?: name
+        val genres = (obj["genres"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
+        }.orEmpty()
+        val seasons = (obj["seasons"] as? JsonArray)?.mapNotNull {
+            runCatching { json.decodeFromJsonElement(TvSeason.serializer(), it) }.getOrNull()
+        }.orEmpty()
+        val externalIds = (obj["external_ids"] as? JsonObject)?.let {
+            runCatching { json.decodeFromJsonElement(MediaExternalIds.serializer(), it) }.getOrNull()
+        }
+        val cast = ((obj["credits"] as? JsonObject)?.get("cast") as? JsonArray)?.take(15)?.mapNotNull {
+            runCatching { json.decodeFromJsonElement(CastMember.serializer(), it) }.getOrNull()
+        }.orEmpty()
+
+        return TvShow(
+            id = id,
+            name = name,
+            originalName = originalName,
+            posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull,
+            backdropPath = obj["backdrop_path"]?.jsonPrimitive?.contentOrNull,
+            overview = obj["overview"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            firstAirDate = obj["first_air_date"]?.jsonPrimitive?.contentOrNull,
+            voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+            voteCount = obj["vote_count"]?.jsonPrimitive?.intOrNull ?: 0,
+            genres = genres,
+            seasons = seasons,
+            externalIds = externalIds,
+            cast = cast
+        )
+    }
+
+    companion object {
+        const val BASE_URL = "https://api.themoviedb.org/3"
+        const val DEFAULT_READ_BEARER_TOKEN =
+            "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzMzUxNDI3NDJjNThkODQ5YmE0NGM4YTQyM2QxNGM4YyIsIm5iZiI6MTc0NzUwMDU0Mi43ODQ5OTk4LCJzdWIiOiI2ODI4YmRmZWVmNjg4Mzc3OWJmNTUzOGMiLCJzY29wZXMiOlsiYXBpX3JlYWQiXSwidmVyc2lvbiI6MX0._mK2ZeSJHqJ302yQdKOkNXe7mFdwJjlx3EsiNsb8mRI"
+
+        private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB", "DE", "PL")
+        private val PREFERRED_ALIAS_LANGUAGES = setOf("cs", "sk", "en")
+    }
+}
