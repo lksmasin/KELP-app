@@ -38,6 +38,8 @@ import page.kelp.core.model.TvShow
 import page.kelp.core.model.UpNextItem
 import page.kelp.core.model.WatchedType
 import page.kelp.core.model.WidgetVisualType
+import page.kelp.core.model.XmlTvParser
+import page.kelp.core.model.XtreamCodesParser
 import page.kelp.core.network.TmdbApiClient
 import page.kelp.core.network.TraktApiClient
 import page.kelp.core.network.TraktDeviceCodeResponse
@@ -137,7 +139,8 @@ data class LiveTvViewState(
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
     val selectedGroup: String = "Všechny kanály",
     val isTimelineMode: Boolean = false,
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
 )
 
 @Serializable
@@ -261,7 +264,7 @@ class KelpAppController(
     private val _searchState = MutableStateFlow(SearchViewState())
     val searchState: StateFlow<SearchViewState> = _searchState.asStateFlow()
 
-    private val _liveTvState = MutableStateFlow(LiveTvViewState(channels = defaultDemoLiveChannels(), epgByChannel = defaultDemoEpg()))
+    private val _liveTvState = MutableStateFlow(LiveTvViewState())
     val liveTvState: StateFlow<LiveTvViewState> = _liveTvState.asStateFlow()
 
     private val _watchlist = MutableStateFlow<List<MediaSummary>>(emptyList())
@@ -313,10 +316,33 @@ class KelpAppController(
             }
         }
 
+        storage.getCachedMetadata("kelp_livetv_sources")?.let { rawSources ->
+            runCatching {
+                StremioAddonClient.DefaultStremioJson.decodeFromString(
+                    ListSerializer(LiveTvSource.serializer()),
+                    rawSources
+                )
+            }.getOrNull()?.let { savedSources ->
+                _liveTvState.value = _liveTvState.value.copy(sources = savedSources)
+                if (savedSources.isNotEmpty()) {
+                    refreshAllLiveTvSources()
+                }
+            }
+        }
+
         scope.launch {
-            storage.activeProfile.collect {
+            storage.activeProfile.collect { profile ->
                 val persistedAddons = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persistedAddons)
+                val savedWatchlist = storage.getCachedMetadata("kelp_watchlist_${profile.id}")?.let { raw ->
+                    runCatching {
+                        StremioAddonClient.DefaultStremioJson.decodeFromString(
+                            ListSerializer(MediaSummary.serializer()),
+                            raw
+                        )
+                    }.getOrNull()
+                }.orEmpty()
+                _watchlist.value = savedWatchlist
                 refreshDiscoveryFeeds()
             }
         }
@@ -556,6 +582,22 @@ class KelpAppController(
         }
         _watchlist.value = current
         _detailState.value = _detailState.value?.copy(isInWatchlist = !exists)
+        val profileId = storage.activeProfile.value.id
+        runCatching {
+            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
+                ListSerializer(MediaSummary.serializer()),
+                current
+            )
+            storage.putCachedMetadata(
+                "kelp_watchlist_$profileId",
+                serialized,
+                ttlMillis = 3650L * 24 * 3600 * 1000
+            )
+        }
+    }
+
+    fun clearWatchHistory() {
+        storage.clearHistoryForActiveProfile()
     }
 
     fun toggleWatchedState(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
@@ -651,32 +693,211 @@ class KelpAppController(
         }
     }
 
+    private fun persistLiveTvSources(sources: List<LiveTvSource>) {
+        runCatching {
+            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
+                ListSerializer(LiveTvSource.serializer()),
+                sources
+            )
+            storage.putCachedMetadata(
+                "kelp_livetv_sources",
+                serialized,
+                ttlMillis = 3650L * 24 * 3600 * 1000
+            )
+        }
+    }
+
     fun addLiveTvM3uSource(name: String, urlOrPath: String, isLocal: Boolean = false) {
-        if (urlOrPath.isBlank()) return
+        val trimmedUrl = urlOrPath.trim()
+        if (trimmedUrl.isBlank()) return
         val source = LiveTvSource(
-            id = "ltv_${currentTimeMillis()}",
-            name = name.ifBlank { "M3U Playlist" },
-            url = urlOrPath.trim(),
+            id = "ltv_m3u_${currentTimeMillis()}",
+            name = name.trim().ifBlank { "M3U Playlist" },
+            url = trimmedUrl,
             isLocal = isLocal,
             type = LiveTvSourceType.M3U
         )
         val updatedSources = _liveTvState.value.sources + source
-        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, isLoading = true)
+        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
+        persistLiveTvSources(updatedSources)
+        refreshAllLiveTvSources()
+    }
 
+    fun addLiveTvXtreamSource(
+        name: String,
+        serverUrl: String,
+        username: String,
+        password: String
+    ) {
+        val trimmedUrl = serverUrl.trim()
+        val trimmedUser = username.trim()
+        val trimmedPass = password.trim()
+        if (trimmedUrl.isBlank() || trimmedUser.isBlank() || trimmedPass.isBlank()) return
+        val normalizedServer = XtreamCodesParser.normalizeServerBaseUrl(trimmedUrl)
+        val source = LiveTvSource(
+            id = "ltv_xtream_${currentTimeMillis()}",
+            name = name.trim().ifBlank { "Xtream ($trimmedUser)" },
+            url = normalizedServer,
+            isLocal = false,
+            type = LiveTvSourceType.XTREAM,
+            username = trimmedUser,
+            password = trimmedPass
+        )
+        val updatedSources = _liveTvState.value.sources + source
+        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
+        persistLiveTvSources(updatedSources)
+        refreshAllLiveTvSources()
+    }
+
+    fun addLiveTvEpgSource(name: String, epgUrl: String) {
+        val trimmedUrl = epgUrl.trim()
+        if (trimmedUrl.isBlank()) return
+        val source = LiveTvSource(
+            id = "ltv_epg_${currentTimeMillis()}",
+            name = name.trim().ifBlank { "XMLTV EPG" },
+            url = trimmedUrl,
+            isLocal = false,
+            type = LiveTvSourceType.EPG
+        )
+        val updatedSources = _liveTvState.value.sources + source
+        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
+        persistLiveTvSources(updatedSources)
+        refreshAllLiveTvSources()
+    }
+
+    fun removeLiveTvSource(sourceId: String) {
+        val updatedSources = _liveTvState.value.sources.filterNot { it.id == sourceId }
+        _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
+        persistLiveTvSources(updatedSources)
+        if (updatedSources.isEmpty()) {
+            _liveTvState.value = _liveTvState.value.copy(
+                channels = emptyList(),
+                epgByChannel = emptyMap(),
+                selectedGroup = "Všechny kanály",
+                isLoading = false
+            )
+        } else {
+            refreshAllLiveTvSources()
+        }
+    }
+
+    fun refreshAllLiveTvSources() {
+        val currentSources = _liveTvState.value.sources
+        if (currentSources.isEmpty()) {
+            _liveTvState.value = _liveTvState.value.copy(
+                channels = emptyList(),
+                epgByChannel = emptyMap(),
+                isLoading = false
+            )
+            return
+        }
+        _liveTvState.value = _liveTvState.value.copy(isLoading = true, errorMessage = null)
         scope.launch {
-            val content = if (isLocal) {
-                readTextFileOrNull(source.url)
-            } else {
-                runCatching {
-                    val resp = httpClient.get(source.url)
+            val loadedChannels = mutableListOf<LiveChannel>()
+            val discoveredEpgUrls = mutableSetOf<String>()
+            var lastError: String? = null
+
+            for (source in currentSources) {
+                when (source.type) {
+                    LiveTvSourceType.M3U -> {
+                        val content = if (source.isLocal) {
+                            readTextFileOrNull(source.url)
+                        } else {
+                            runCatching {
+                                val resp = httpClient.get(source.url)
+                                if (resp.status.isSuccess()) resp.bodyAsText() else null
+                            }.getOrNull()
+                        }
+                        if (!content.isNullOrBlank()) {
+                            loadedChannels += M3uParser.parse(content)
+                            M3uParser.extractHeaderEpgUrl(content)?.let { discoveredEpgUrls += it }
+                        } else {
+                            lastError = "Nepodařilo se načíst M3U playlist: ${source.name}"
+                        }
+                    }
+
+                    LiveTvSourceType.XTREAM -> {
+                        val base = XtreamCodesParser.normalizeServerBaseUrl(source.url)
+                        val user = source.username.orEmpty()
+                        val pass = source.password.orEmpty()
+                        if (user.isNotBlank() && pass.isNotBlank()) {
+                            val categoriesRaw = runCatching {
+                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_categories")
+                                if (resp.status.isSuccess()) resp.bodyAsText() else null
+                            }.getOrNull()
+                            val categoriesMap = if (!categoriesRaw.isNullOrBlank()) {
+                                XtreamCodesParser.parseCategoriesJson(categoriesRaw)
+                            } else emptyMap()
+
+                            val streamsRaw = runCatching {
+                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_streams")
+                                if (resp.status.isSuccess()) resp.bodyAsText() else null
+                            }.getOrNull()
+
+                            if (!streamsRaw.isNullOrBlank()) {
+                                val parsed = XtreamCodesParser.parseLiveStreamsJson(
+                                    rawJson = streamsRaw,
+                                    serverBaseUrl = base,
+                                    username = user,
+                                    password = pass,
+                                    categoriesById = categoriesMap
+                                )
+                                loadedChannels += parsed
+                                discoveredEpgUrls += "$base/xmltv.php?username=$user&password=$pass"
+                            } else {
+                                lastError = "Nepodařilo se načíst kanály ze serveru Xtream: ${source.name}"
+                            }
+                        }
+                    }
+
+                    LiveTvSourceType.EPG -> {
+                        if (source.url.isNotBlank()) {
+                            discoveredEpgUrls += source.url
+                        }
+                    }
+                }
+            }
+
+            val mergedEpg = mutableMapOf<String, MutableList<EpgProgram>>()
+            val allAliases = mutableMapOf<String, String>()
+            for (epgUrl in discoveredEpgUrls) {
+                val xmlText = runCatching {
+                    val resp = httpClient.get(epgUrl)
                     if (resp.status.isSuccess()) resp.bodyAsText() else null
                 }.getOrNull()
+                if (!xmlText.isNullOrBlank()) {
+                    val parsed = XmlTvParser.parse(xmlText)
+                    allAliases.putAll(parsed.aliasToChannelId)
+                    parsed.programsByChannelKey.forEach { (chKey, progs) ->
+                        mergedEpg.getOrPut(chKey) { mutableListOf() }.addAll(progs)
+                        mergedEpg.getOrPut(chKey.lowercase()) { mutableListOf() }.addAll(progs)
+                    }
+                }
             }
-            val parsedChannels = if (!content.isNullOrBlank()) M3uParser.parse(content) else emptyList()
-            val merged = (parsedChannels + _liveTvState.value.channels).distinctBy { it.id }
+
+            // Also index EPG by display-name aliases so channels match by name or tvg-id seamlessly
+            allAliases.forEach { (aliasLower, targetChannelId) ->
+                val progs = mergedEpg[targetChannelId] ?: mergedEpg[targetChannelId.lowercase()]
+                if (progs != null && !mergedEpg.containsKey(aliasLower)) {
+                    mergedEpg[aliasLower] = progs
+                }
+            }
+
+            val dedupedChannels = loadedChannels.distinctBy { "${it.name}_${it.url}" }
+            val finalEpg = mergedEpg.mapValues { (_, list) ->
+                list.distinctBy { "${it.startEpochSeconds}_${it.title}" }.sortedBy { it.startEpochSeconds }
+            }
+
+            val currentSelectedGroup = _liveTvState.value.selectedGroup
+            val validGroups = setOf("Všechny kanály") + dedupedChannels.mapNotNull { it.group }
+            val resolvedGroup = if (currentSelectedGroup in validGroups) currentSelectedGroup else "Všechny kanály"
+
             _liveTvState.value = _liveTvState.value.copy(
-                channels = merged,
-                isLoading = false
+                channels = dedupedChannels,
+                epgByChannel = finalEpg,
+                selectedGroup = resolvedGroup,
+                isLoading = false,
+                errorMessage = if (dedupedChannels.isEmpty()) lastError else null
             )
         }
     }
@@ -901,12 +1122,6 @@ class KelpAppController(
         _homeWidgets.value = defaultHomeWidgets()
         _isSettingsOpen.value = false
         _screenRoute.value = AppScreenRoute.WELCOME
-    }
-
-    fun removeLiveTvSource(sourceId: String) {
-        _liveTvState.value = _liveTvState.value.copy(
-            sources = _liveTvState.value.sources.filterNot { it.id == sourceId }
-        )
     }
 
     fun exportHistoryToTrakt() {

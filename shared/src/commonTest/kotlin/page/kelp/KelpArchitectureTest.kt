@@ -19,6 +19,8 @@ import page.kelp.core.model.M3uParser
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
+import page.kelp.core.model.XmlTvParser
+import page.kelp.core.model.XtreamCodesParser
 import page.kelp.core.onboarding.BlindRelayClient
 import page.kelp.core.onboarding.BlindRelayCrypto
 import page.kelp.core.onboarding.InMemoryBlindRelayStore
@@ -490,5 +492,77 @@ class KelpArchitectureTest {
         // 4. Logout clears token and resets auth state
         registry.logoutAddon(installed.manifest.id)
         assertFalse(registry.installedAddons.value.first().isAuthenticated)
+    }
+
+    @Test
+    fun testXtreamCodesAndXmlTvEpgParsers() {
+        val m3uWithHeader = """
+            #EXTM3U url-tvg="https://epg.example.org/xmltv.xml"
+            #EXTINF:-1 tvg-id="ct1.cz" group-title="České",ČT 1 HD
+            https://live.example.org/ct1.m3u8
+        """.trimIndent()
+
+        assertEquals("https://epg.example.org/xmltv.xml", M3uParser.extractHeaderEpgUrl(m3uWithHeader))
+
+        val categoriesJson = """
+            [
+              {"category_id": "10", "category_name": "Dokumentární"},
+              {"category_id": "20", "category_name": "Sportovní"}
+            ]
+        """.trimIndent()
+        val categories = XtreamCodesParser.parseCategoriesJson(categoriesJson)
+        assertEquals("Dokumentární", categories["10"])
+        assertEquals("Sportovní", categories["20"])
+
+        val streamsJson = """
+            [
+              {
+                "num": 1,
+                "name": "ČT 24 HD",
+                "stream_id": 501,
+                "stream_icon": "https://img.example.org/ct24.png",
+                "epg_channel_id": "ct24.cz",
+                "category_id": "10",
+                "tv_archive": 1,
+                "tv_archive_duration": 7
+              }
+            ]
+        """.trimIndent()
+        val xtreamChannels = XtreamCodesParser.parseLiveStreamsJson(
+            rawJson = streamsJson,
+            serverBaseUrl = "http://xtream.example.org:8080/",
+            username = "alice",
+            password = "secret",
+            categoriesById = categories
+        )
+        assertEquals(1, xtreamChannels.size)
+        val ch = xtreamChannels.first()
+        assertEquals("ČT 24 HD", ch.name)
+        assertEquals("Dokumentární", ch.group)
+        assertEquals("ct24.cz", ch.epgId)
+        assertEquals("http://xtream.example.org:8080/live/alice/secret/501.ts", ch.url)
+        assertTrue(ch.hasCatchup)
+        assertEquals(7, ch.catchupDays)
+
+        val xmlTvSample = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <channel id="ct24.cz">
+                <display-name>ČT 24 HD</display-name>
+              </channel>
+              <programme start="20261105120000 +0000" stop="20261105130000 +0000" channel="ct24.cz">
+                <title>Polední události</title>
+                <desc>Přehled hlavních zpráv a živé vstupy.</desc>
+              </programme>
+            </tv>
+        """.trimIndent()
+        val parsedXmlTv = XmlTvParser.parse(xmlTvSample)
+        val matchedPrograms = XmlTvParser.findProgramsForChannel(
+            channel = ch,
+            epgByChannel = parsedXmlTv.programsByChannelKey
+        )
+        assertEquals(1, matchedPrograms.size)
+        assertEquals("Polední události", matchedPrograms.first().title)
+        assertEquals("Přehled hlavních zpráv a živé vstupy.", matchedPrograms.first().description)
     }
 }
