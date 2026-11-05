@@ -51,8 +51,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -159,6 +165,76 @@ fun BackHandler(
         }
     }
 }
+
+// ============================================================================
+// Desktop input mode (Mouse vs. Keyboard)
+// ============================================================================
+
+/**
+ * Tracks whether the user is currently driving the UI with the keyboard or with the mouse.
+ *
+ * On Desktop the TV-style "focus" highlight is only meaningful while navigating with the keyboard.
+ * As soon as the mouse moves, focus visuals are hidden and only mouse hover highlights are shown,
+ * so items never stay "selected" or dimmed just because they once received focus.
+ */
+object DesktopInputMode {
+    var isKeyboard by mutableStateOf(false)
+}
+
+/** Keys that switch the UI into keyboard-navigation mode (focus highlight becomes visible). */
+internal fun isKeyboardNavigationKey(key: Key): Boolean = when (key) {
+    Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab -> true
+    else -> false
+}
+
+/**
+ * Root modifier that switches [DesktopInputMode] to mouse mode on any pointer movement / press / scroll
+ * and to keyboard mode on arrow / Tab key presses. Never consumes any event.
+ */
+fun Modifier.trackDesktopInputMode(): Modifier = this
+    .onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && isKeyboardNavigationKey(event.key)) {
+            DesktopInputMode.isKeyboard = true
+        }
+        false
+    }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Move ||
+                    event.type == PointerEventType.Press ||
+                    event.type == PointerEventType.Scroll
+                ) {
+                    if (DesktopInputMode.isKeyboard) DesktopInputMode.isKeyboard = false
+                }
+            }
+        }
+    }
+
+/** `true` while the enclosing TV component is hovered by the mouse or keyboard-focused. */
+val LocalTvItemActive = compositionLocalOf { false }
+
+/**
+ * Reports the Desktop "active" state of the element (mouse hover, or keyboard focus while in keyboard mode).
+ * Use instead of `onFocusChanged { isFocused = it.isFocused }` for purely visual state (text/icon colors),
+ * so visuals always match the container highlight of the TV component shims below.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.tvActiveState(onActiveChanged: (Boolean) -> Unit): Modifier = this
+    .onPointerEvent(PointerEventType.Enter) { onActiveChanged(true) }
+    .onPointerEvent(PointerEventType.Exit) { onActiveChanged(false) }
+    .onFocusChanged { state ->
+        onActiveChanged(state.isFocused && DesktopInputMode.isKeyboard)
+    }
+
+/**
+ * Hover tracking helper for custom (non-shim) Desktop widgets.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.onHoverChanged(onHover: (Boolean) -> Unit): Modifier = this
+    .onPointerEvent(PointerEventType.Enter) { onHover(true) }
+    .onPointerEvent(PointerEventType.Exit) { onHover(false) }
 
 // ============================================================================
 // Desktop TV Material3 Component Shims (Keyboard Focus + Mouse Hover + Click)
@@ -282,14 +358,8 @@ fun Surface(
     var isFocused by remember { mutableStateOf(false) }
     val selfFocusRequester = remember { FocusRequester() }
 
-    // Synchronize mouse hover with focus so parent `.onFocusChanged` listeners react to mouse hover too!
-    LaunchedEffect(isHovered) {
-        if (isHovered && !isFocused) {
-            runCatching { selfFocusRequester.requestFocus() }
-        }
-    }
-
-    val isActive = isFocused || isHovered
+    // Desktop: mouse hover never moves focus; focus highlight is only shown while navigating with the keyboard.
+    val isActive = isHovered || (isFocused && DesktopInputMode.isKeyboard)
     val animScale by animateFloatAsState(
         targetValue = if (isActive) scale.focusedScale else scale.scale,
         animationSpec = tween(durationMillis = 140),
@@ -301,6 +371,8 @@ fun Surface(
 
     Box(
         modifier = modifier
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
             .scale(animScale)
             .clip(shape)
             .background(bgColor, shape)
@@ -311,8 +383,6 @@ fun Surface(
                     Modifier
                 }
             )
-            .pointerHoverIcon(PointerIcon.Hand)
-            .hoverable(interactionSource)
             .focusRequester(selfFocusRequester)
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -335,7 +405,10 @@ fun Surface(
                 }
             )
     ) {
-        CompositionLocalProvider(LocalContentColor provides fgColor) {
+        CompositionLocalProvider(
+            LocalContentColor provides fgColor,
+            LocalTvItemActive provides isActive
+        ) {
             content()
         }
     }
@@ -419,13 +492,7 @@ fun ListItem(
     var isFocused by remember { mutableStateOf(false) }
     val selfFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(isHovered) {
-        if (isHovered && !isFocused) {
-            runCatching { selfFocusRequester.requestFocus() }
-        }
-    }
-
-    val isActive = isFocused || isHovered
+    val isActive = isHovered || (isFocused && DesktopInputMode.isKeyboard)
     val animScale by animateFloatAsState(
         targetValue = if (isActive) scale.focusedScale else scale.scale,
         animationSpec = tween(durationMillis = 120),
@@ -447,11 +514,11 @@ fun ListItem(
 
     Row(
         modifier = modifier
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
             .scale(animScale)
             .clip(RoundedCornerShape(8.dp))
             .background(bgColor, RoundedCornerShape(8.dp))
-            .pointerHoverIcon(PointerIcon.Hand)
-            .hoverable(interactionSource)
             .focusRequester(selfFocusRequester)
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
@@ -477,7 +544,10 @@ fun ListItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        CompositionLocalProvider(LocalContentColor provides fgColor) {
+        CompositionLocalProvider(
+            LocalContentColor provides fgColor,
+            LocalTvItemActive provides isActive
+        ) {
             if (leadingContent != null) {
                 Box(contentAlignment = Alignment.Center) {
                     leadingContent()
@@ -622,11 +692,11 @@ fun Tab(
     var isFocused by remember { mutableStateOf(false) }
     val selfFocusRequester = remember { FocusRequester() }
 
-    val isActive = isFocused || isHovered
+    val isActive = isHovered || (isFocused && DesktopInputMode.isKeyboard)
     val bgColor = when {
         selected && isActive -> Color(0xFF383838)
         selected -> Color(0xFF282828)
-        isHovered -> Color(0xFF1F1F1F)
+        isActive -> Color(0xFF1F1F1F)
         else -> Color.Transparent
     }
     val fgColor = when {
@@ -646,7 +716,8 @@ fun Tab(
             .onFocusChanged { state ->
                 val wasFocused = isFocused
                 isFocused = state.isFocused
-                if (state.isFocused && !wasFocused) {
+                // Desktop: only switch tabs on focus while navigating with the keyboard (mouse uses click).
+                if (state.isFocused && !wasFocused && DesktopInputMode.isKeyboard) {
                     onFocus()
                 }
             }

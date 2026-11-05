@@ -1,5 +1,6 @@
 package page.kelp.core.player
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,14 +12,61 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.sp
+import com.sun.jna.Callback
 import com.sun.jna.Library
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.StringArray
+import com.sun.jna.ptr.PointerByReference
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
 import page.kelp.core.addon.ExternalSubtitleTrack
+
+/**
+ * Callback invoked by `libmpv` from its internal VO thread when a new video frame is ready to be rendered.
+ */
+fun interface MpvRenderUpdateCallback : Callback {
+    fun invoke(callbackCtx: Pointer?)
+}
+
+/**
+ * POSIX/CRT `setlocale` binding required by `libmpv` (`mpv_create()` refuses to initialize if `LC_NUMERIC != "C"`).
+ */
+interface NativeLocaleLib : Library {
+    fun setlocale(category: Int, locale: String): String?
+
+    companion object {
+        private const val LINUX_LC_NUMERIC = 1
+        private const val BSD_WIN_LC_NUMERIC = 4
+
+        fun ensureCNumLocale() {
+            val candidates = listOf("c", "msvcrt", "ucrtbase")
+            for (libName in candidates) {
+                val loaded = runCatching {
+                    Native.load(libName, NativeLocaleLib::class.java)
+                }.getOrNull() ?: continue
+                runCatching { loaded.setlocale(LINUX_LC_NUMERIC, "C") }
+                runCatching { loaded.setlocale(BSD_WIN_LC_NUMERIC, "C") }
+                break
+            }
+        }
+    }
+}
 
 /**
  * JNA FFI binding to native `libmpv` (`libmpv.so.2` / `libmpv.so` on Linux, `mpv-2.dll` / `libmpv-2.dll` on Windows).
@@ -26,12 +74,36 @@ import page.kelp.core.addon.ExternalSubtitleTrack
 interface LibMpvNative : Library {
     fun mpv_create(): Pointer?
     fun mpv_initialize(handle: Pointer): Int
+    fun mpv_command(handle: Pointer, args: StringArray): Int
     fun mpv_command_string(handle: Pointer, args: String): Int
+    fun mpv_set_option_string(handle: Pointer, name: String, data: String): Int
     fun mpv_set_property_string(handle: Pointer, name: String, data: String): Int
-    fun mpv_get_property_string(handle: Pointer, name: String): String?
+    fun mpv_get_property_string(handle: Pointer, name: String): Pointer?
+    fun mpv_free(data: Pointer?)
     fun mpv_terminate_destroy(handle: Pointer)
 
+    // libmpv Render Context API (mpv/render.h)
+    fun mpv_render_context_create(res: PointerByReference, mpv: Pointer, params: Pointer): Int
+    fun mpv_render_context_set_update_callback(
+        ctx: Pointer,
+        callback: MpvRenderUpdateCallback?,
+        callbackCtx: Pointer?
+    )
+    fun mpv_render_context_update(ctx: Pointer): Long
+    fun mpv_render_context_render(ctx: Pointer, params: Pointer): Int
+    fun mpv_render_context_free(ctx: Pointer)
+
     companion object {
+        const val MPV_RENDER_PARAM_INVALID = 0
+        const val MPV_RENDER_PARAM_API_TYPE = 1
+        const val MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12
+        const val MPV_RENDER_PARAM_SW_SIZE = 17
+        const val MPV_RENDER_PARAM_SW_FORMAT = 18
+        const val MPV_RENDER_PARAM_SW_STRIDE = 19
+        const val MPV_RENDER_PARAM_SW_POINTER = 20
+
+        const val MPV_RENDER_UPDATE_FRAME = 1L
+
         fun loadOrNull(): LibMpvNative? {
             val candidates = listOf("mpv", "mpv.so.2", "mpv-2", "libmpv-2")
             for (name in candidates) {
@@ -46,7 +118,8 @@ interface LibMpvNative : Library {
 }
 
 /**
- * Desktop media player backend powered by `libmpv` via JNA.
+ * Desktop media player backend powered by `libmpv` via JNA and `mpv_render_context` (`MPV_RENDER_API_TYPE_SW`),
+ * rendering decoded video frames directly into a Compose Desktop [ImageBitmap] surface.
  * Falls back cleanly to an in-memory state driver when running headless or in CI without a native display.
  */
 class LibMpvJnaBackend(
@@ -56,15 +129,181 @@ class LibMpvJnaBackend(
     override val backendName: String =
         if (nativeLib != null) "libmpv (JNA FFI)" else "libmpv (Headless State Engine)"
 
+    private val renderLock = Any()
     private var mpvHandle: Pointer? = null
+    private var renderContext: Pointer? = null
+    var lastDiagnostic: String = "uninitialized"
+        private set
+
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    private val _videoFrame = MutableStateFlow<ImageBitmap?>(null)
+    val videoFrame: StateFlow<ImageBitmap?> = _videoFrame.asStateFlow()
+
+    private val frameUpdatePending = AtomicBoolean(false)
+
+    // Keep strong JNA reference so GC never collects the native callback
+    private val renderUpdateCallback = MpvRenderUpdateCallback {
+        frameUpdatePending.set(true)
+    }
+
+    // Pre-allocated native render buffers (1280x720 BGRA_8888, 64-byte aligned for SIMD swscale/zimg)
+    private val renderWidth = 1280
+    private val renderHeight = 720
+    private val renderStrideBytes = renderWidth * 4L
+    private val pixelByteArray = ByteArray(renderWidth * renderHeight * 4)
+    private val skiaImageInfo = ImageInfo(
+        renderWidth,
+        renderHeight,
+        ColorType.BGRA_8888,
+        ColorAlphaType.OPAQUE
+    )
+
+    private var rawPixelMemory: Memory? = null
+    private var alignedPixelPointer: Pointer? = null
+    private var swSizeMemory: Memory? = null
+    private var swFormatMemory: Memory? = null
+    private var swStrideMemory: Memory? = null
+    private var blockTargetTimeMemory: Memory? = null
+    private var renderParamsMemory: Memory? = null
+
     private var loadedCues: List<SubtitleCue> = emptyList()
+    private var externalSubTracks: List<SubtitleTrackInfo> = emptyList()
+    private var mpvAudioTrackIds: List<Int> = emptyList()
+    private var mpvSubtitleTrackIds: List<Int> = emptyList()
     private var isTvEpisodeMode: Boolean = false
     var autoFrameRateEnabled: Boolean = true
     var videoResizeMode: Int = 0
         private set
+
+    private fun writeRenderParam(mem: Memory, index: Int, type: Int, data: Pointer?) {
+        val ptrSize = Native.POINTER_SIZE.toLong()
+        val structStride = ptrSize * 2L
+        val baseOffset = index.toLong() * structStride
+        mem.setInt(baseOffset, type)
+        if (ptrSize == 8L) {
+            mem.setInt(baseOffset + 4L, 0)
+        }
+        mem.setPointer(baseOffset + ptrSize, data)
+    }
+
+    private fun readPropertyString(handle: Pointer, name: String): String? {
+        val lib = nativeLib ?: return null
+        val ptr = lib.mpv_get_property_string(handle, name) ?: return null
+        return try {
+            ptr.getString(0L, "UTF-8")
+        } finally {
+            lib.mpv_free(ptr)
+        }
+    }
+
+    private fun execMpvCommand(handle: Pointer, vararg args: String): Int {
+        val lib = nativeLib ?: return -1
+        return lib.mpv_command(handle, StringArray(args))
+    }
+
+    private fun initRenderBuffers() {
+        val totalBytes = (renderWidth * renderHeight * 4 + 64).toLong()
+        val rawMem = Memory(totalBytes)
+        rawMem.clear()
+        val peer = Pointer.nativeValue(rawMem)
+        val alignOffset = (64L - (peer and 63L)) and 63L
+        val alignedPtr = rawMem.share(alignOffset)
+
+        val sizeMem = Memory(8L).apply {
+            setInt(0L, renderWidth)
+            setInt(4L, renderHeight)
+        }
+        val formatMem = Memory(8L).apply {
+            setString(0L, "bgr0", "ASCII")
+        }
+        val strideMem = Memory(8L).apply {
+            if (Native.SIZE_T_SIZE == 8) {
+                setLong(0L, renderStrideBytes)
+            } else {
+                setInt(0L, renderStrideBytes.toInt())
+            }
+        }
+        val blockMem = Memory(4L).apply {
+            setInt(0L, 0)
+        }
+
+        val ptrSize = Native.POINTER_SIZE.toLong()
+        val structStride = ptrSize * 2L
+        val paramsMem = Memory(structStride * 6L).apply { clear() }
+        writeRenderParam(paramsMem, 0, LibMpvNative.MPV_RENDER_PARAM_SW_SIZE, sizeMem)
+        writeRenderParam(paramsMem, 1, LibMpvNative.MPV_RENDER_PARAM_SW_FORMAT, formatMem)
+        writeRenderParam(paramsMem, 2, LibMpvNative.MPV_RENDER_PARAM_SW_STRIDE, strideMem)
+        writeRenderParam(paramsMem, 3, LibMpvNative.MPV_RENDER_PARAM_SW_POINTER, alignedPtr)
+        writeRenderParam(paramsMem, 4, LibMpvNative.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, blockMem)
+        writeRenderParam(paramsMem, 5, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
+
+        rawPixelMemory = rawMem
+        alignedPixelPointer = alignedPtr
+        swSizeMemory = sizeMem
+        swFormatMemory = formatMem
+        swStrideMemory = strideMem
+        blockTargetTimeMemory = blockMem
+        renderParamsMemory = paramsMem
+    }
+
+    init {
+        val lib = nativeLib
+        if (lib != null) {
+            runCatching {
+                NativeLocaleLib.ensureCNumLocale()
+                val handle = lib.mpv_create()
+                if (handle != null) {
+                    // Configure embedded software render context options before mpv_initialize
+                    lib.mpv_set_option_string(handle, "vo", "libmpv")
+                    lib.mpv_set_option_string(handle, "hwdec", "auto-copy")
+                    lib.mpv_set_option_string(handle, "vd-lavc-dr", "no")
+                    lib.mpv_set_option_string(handle, "sws-fast", "yes")
+                    lib.mpv_set_option_string(handle, "keep-open", "yes")
+                    lib.mpv_set_option_string(handle, "osd-level", "0")
+                    lib.mpv_set_option_string(handle, "sub-auto", "no")
+                    lib.mpv_set_option_string(handle, "tls-verify", "no")
+                    lib.mpv_set_option_string(handle, "network-timeout", "20")
+                    lib.mpv_set_option_string(handle, "user-agent", "Mozilla/5.0 (X11; Linux x86_64) KelpPlayer/1.0")
+
+                    val initRc = lib.mpv_initialize(handle)
+                    if (initRc >= 0) {
+                        mpvHandle = handle
+                        initRenderBuffers()
+
+                        val apiTypeMem = Memory(8L).apply {
+                            setString(0L, "sw", "ASCII")
+                        }
+                        val ptrSize = Native.POINTER_SIZE.toLong()
+                        val structStride = ptrSize * 2L
+                        val createParams = Memory(structStride * 2L).apply { clear() }
+                        writeRenderParam(createParams, 0, LibMpvNative.MPV_RENDER_PARAM_API_TYPE, apiTypeMem)
+                        writeRenderParam(createParams, 1, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
+
+                        val ctxRef = PointerByReference()
+                        val rc = lib.mpv_render_context_create(ctxRef, handle, createParams)
+                        lastDiagnostic = "initRc=$initRc, renderCtxCreateRc=$rc, ctx=${ctxRef.value != null}"
+                        if (rc >= 0 && ctxRef.value != null) {
+                            renderContext = ctxRef.value
+                            lib.mpv_render_context_set_update_callback(
+                                ctxRef.value,
+                                renderUpdateCallback,
+                                null
+                            )
+                        }
+                    } else {
+                        lastDiagnostic = "mpv_initialize failed: $initRc"
+                        lib.mpv_terminate_destroy(handle)
+                    }
+                } else {
+                    lastDiagnostic = "mpv_create returned null"
+                }
+            }.onFailure { e ->
+                lastDiagnostic = "init exception: ${e::class.simpleName}: ${e.message}"
+            }
+        }
+    }
 
     fun setResizeMode(mode: Int) {
         videoResizeMode = mode
@@ -84,16 +323,152 @@ class LibMpvJnaBackend(
                 lib.mpv_set_property_string(handle, "keepaspect", "yes")
             }
         }
+        frameUpdatePending.set(true)
     }
 
-    fun pollPlaybackTick(deltaMs: Long = 500L) {
+    /**
+     * Renders the next video frame from `libmpv` into [videoFrame] if a frame update is pending.
+     */
+    fun renderFrameIfNeeded(): Boolean {
+        val lib = nativeLib ?: return false
+        val ctx = renderContext ?: return false
+        val params = renderParamsMemory ?: return false
+        val pixelPtr = alignedPixelPointer ?: return false
+
+        if (!frameUpdatePending.getAndSet(false)) {
+            return false
+        }
+
+        synchronized(renderLock) {
+            val activeCtx = renderContext ?: return false
+            lib.mpv_render_context_update(activeCtx)
+            val rc = lib.mpv_render_context_render(activeCtx, params)
+            if (rc < 0) {
+                lastDiagnostic = "mpv_render_context_render failed: $rc"
+                return false
+            }
+            pixelPtr.read(0L, pixelByteArray, 0, pixelByteArray.size)
+        }
+
+        val bitmap: ImageBitmap? = runCatching {
+            val skiaBitmap = Bitmap()
+            skiaBitmap.allocPixels(skiaImageInfo)
+            skiaBitmap.installPixels(skiaImageInfo, pixelByteArray, renderStrideBytes.toInt())
+            skiaBitmap.asComposeImageBitmap()
+        }.onFailure { e ->
+            lastDiagnostic = "skia bitmap failed: ${e::class.simpleName}: ${e.message}"
+        }.getOrNull()
+
+        if (bitmap != null) {
+            _videoFrame.value = bitmap
+            return true
+        }
+        return false
+    }
+
+    private fun refreshMpvTracksIfNeeded(handle: Pointer) {
+        val trackCount = readPropertyString(handle, "track-list/count")?.toIntOrNull() ?: return
+        if (trackCount <= 0) return
+
+        val discoveredAudio = mutableListOf<AudioTrackInfo>()
+        val discoveredAudioIds = mutableListOf<Int>()
+        val discoveredSubs = mutableListOf<SubtitleTrackInfo>()
+        val discoveredSubIds = mutableListOf<Int>()
+
+        for (i in 0 until trackCount) {
+            val type = readPropertyString(handle, "track-list/$i/type") ?: continue
+            val id = readPropertyString(handle, "track-list/$i/id")?.toIntOrNull() ?: (i + 1)
+            val title = readPropertyString(handle, "track-list/$i/title")
+            val lang = readPropertyString(handle, "track-list/$i/lang") ?: "und"
+            val codec = readPropertyString(handle, "track-list/$i/codec") ?: ""
+
+            when (type) {
+                "audio" -> {
+                    val channels = readPropertyString(handle, "track-list/$i/demux-channel-count")?.toIntOrNull() ?: 2
+                    val idx = discoveredAudio.size
+                    val label = buildString {
+                        if (!title.isNullOrBlank()) {
+                            append(title)
+                        } else {
+                            append("Zvuková stopa ${idx + 1}")
+                        }
+                        if (lang.isNotBlank() && lang != "und") {
+                            append(" (${lang.uppercase()})")
+                        }
+                    }
+                    discoveredAudio.add(
+                        AudioTrackInfo(
+                            index = idx,
+                            id = "aid_$id",
+                            title = label,
+                            language = lang,
+                            codec = codec.ifBlank { "audio" },
+                            channels = channels
+                        )
+                    )
+                    discoveredAudioIds.add(id)
+                }
+
+                "sub" -> {
+                    val idx = discoveredSubs.size
+                    val label = buildString {
+                        if (!title.isNullOrBlank()) {
+                            append(title)
+                        } else {
+                            append("Titulky ${idx + 1}")
+                        }
+                        if (lang.isNotBlank() && lang != "und") {
+                            append(" (${lang.uppercase()})")
+                        }
+                    }
+                    discoveredSubs.add(
+                        SubtitleTrackInfo(
+                            index = idx,
+                            id = "sid_$id",
+                            title = label,
+                            language = lang,
+                            format = SubtitleFormat.fromFilenameOrFormat(codec.ifBlank { "srt" }),
+                            isExternal = false
+                        )
+                    )
+                    discoveredSubIds.add(id)
+                }
+            }
+        }
+
+        if (discoveredAudio.isNotEmpty()) {
+            mpvAudioTrackIds = discoveredAudioIds
+        }
+        val combinedSubs = if (discoveredSubs.isNotEmpty()) {
+            mpvSubtitleTrackIds = discoveredSubIds
+            discoveredSubs
+        } else {
+            externalSubTracks
+        }
+
         val current = _state.value
-        if (!current.isPlaying) return
+        val updatedAudio = if (discoveredAudio.isNotEmpty()) discoveredAudio else current.audioTracks
+        if (updatedAudio != current.audioTracks || combinedSubs != current.subtitleTracks) {
+            _state.value = current.copy(
+                audioTracks = updatedAudio,
+                subtitleTracks = combinedSubs
+            )
+        }
+    }
+
+    fun pollPlaybackTick(deltaMs: Long = 250L) {
+        val current = _state.value
         val handle = mpvHandle
         val lib = nativeLib
         if (handle != null && lib != null) {
-            val timePosSec = lib.mpv_get_property_string(handle, "time-pos")?.toDoubleOrNull()
-            val durationSec = lib.mpv_get_property_string(handle, "duration")?.toDoubleOrNull()
+            val timePosSec = readPropertyString(handle, "time-pos")?.toDoubleOrNull()
+            val durationSec = readPropertyString(handle, "duration")?.toDoubleOrNull()
+            val pausedForCache = readPropertyString(handle, "paused-for-cache") == "yes"
+            val eofReached = readPropertyString(handle, "eof-reached") == "yes"
+            val subText = readPropertyString(handle, "sub-text")?.takeIf { it.isNotBlank() }
+
+            refreshMpvTracksIfNeeded(handle)
+
             if (timePosSec != null) {
                 val posMs = (timePosSec * 1000.0).toLong().coerceAtLeast(0L)
                 val durMs = if (durationSec != null && durationSec > 0.0) {
@@ -101,29 +476,39 @@ class LibMpvJnaBackend(
                 } else {
                     current.durationMs
                 }
-                _state.value = current.copy(positionMs = posMs, durationMs = durMs)
+
+                val activeIntro = ChapterDetector.findActiveIntroChapter(
+                    chapters = current.chapters,
+                    currentPositionSeconds = timePosSec,
+                    isTvEpisode = isTvEpisodeMode
+                )
+                val outroStart = ChapterDetector.findOutroStartSeconds(
+                    chapters = current.chapters,
+                    totalDurationSeconds = durMs / 1000.0
+                )
+                val showUpNext = isTvEpisodeMode && outroStart != null && timePosSec >= outroStart
+                val parsedCue = if (loadedCues.isNotEmpty() && current.selectedSubtitleIndex >= 0) {
+                    SubtitleParser.findActiveSubtitleText(loadedCues, posMs)
+                } else {
+                    null
+                }
+
+                _state.value = _state.value.copy(
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    isBuffering = pausedForCache,
+                    isCompleted = eofReached,
+                    activeIntroChapter = activeIntro,
+                    showUpNextPrompt = showUpNext,
+                    activeSubtitleText = parsedCue ?: if (_state.value.selectedSubtitleIndex >= 0) subText else null
+                )
                 return
             }
         }
+
+        if (!current.isPlaying) return
         val nextPos = (current.positionMs + deltaMs).coerceAtMost(current.durationMs)
         _state.value = current.copy(positionMs = nextPos)
-    }
-
-    init {
-        val lib = nativeLib
-        if (lib != null) {
-            runCatching {
-                val handle = lib.mpv_create()
-                if (handle != null) {
-                    lib.mpv_set_property_string(handle, "hwdec", "auto-safe")
-                    lib.mpv_set_property_string(handle, "vo", "gpu")
-                    lib.mpv_set_property_string(handle, "keep-open", "yes")
-                    if (lib.mpv_initialize(handle) >= 0) {
-                        mpvHandle = handle
-                    }
-                }
-            }
-        }
     }
 
     override suspend fun open(
@@ -135,6 +520,20 @@ class LibMpvJnaBackend(
         isTvEpisode: Boolean
     ) {
         isTvEpisodeMode = isTvEpisode
+        loadedCues = emptyList()
+        mpvAudioTrackIds = emptyList()
+        mpvSubtitleTrackIds = emptyList()
+        _videoFrame.value = null
+
+        if (url.isBlank()) {
+            _state.value = PlayerState(
+                isPlaying = false,
+                isBuffering = false,
+                errorMessage = "Nepodařilo se získat platnou adresu streamu."
+            )
+            return
+        }
+
         val defaultAudio = listOf(
             AudioTrackInfo(0, "aid_1", "Originální zvuk / Hlavní stopa", "cs", "eac3", 6),
             AudioTrackInfo(1, "aid_2", "English Audio Track", "en", "ac3", 6)
@@ -150,6 +549,7 @@ class LibMpvJnaBackend(
                 externalUrl = sub.url
             )
         }
+        externalSubTracks = mappedSubs
 
         val handle = mpvHandle
         val lib = nativeLib
@@ -159,12 +559,19 @@ class LibMpvJnaBackend(
                 lib.mpv_set_property_string(handle, "http-header-fields", joined)
             }
             if (startPositionMs > 0L) {
-                lib.mpv_set_property_string(handle, "start", "${startPositionMs / 1000}")
+                lib.mpv_set_property_string(handle, "start", "${startPositionMs / 1000.0}")
+            } else {
+                lib.mpv_set_property_string(handle, "start", "none")
             }
-            lib.mpv_command_string(handle, "loadfile \"$url\" replace")
+            lib.mpv_set_property_string(handle, "pause", "no")
+
+            // Use mpv_command with StringArray so URLs with query parameters (&, ?, =, spaces) never fail parsing
+            execMpvCommand(handle, "loadfile", url, "replace")
+
             for (sub in externalSubtitles) {
-                lib.mpv_command_string(handle, "sub-add \"${sub.url}\" auto")
+                execMpvCommand(handle, "sub-add", sub.url, "auto")
             }
+            frameUpdatePending.set(true)
         }
 
         val initialIntro = ChapterDetector.findActiveIntroChapter(
@@ -175,7 +582,7 @@ class LibMpvJnaBackend(
 
         _state.value = PlayerState(
             isPlaying = true,
-            isBuffering = false,
+            isBuffering = handle != null,
             isCompleted = false,
             positionMs = startPositionMs,
             durationMs = 3_600_000L, // Updated dynamically by libmpv time-pos/duration or stream metadata
@@ -191,11 +598,13 @@ class LibMpvJnaBackend(
     override fun play() {
         mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "pause", "no") }
         _state.value = _state.value.copy(isPlaying = true)
+        frameUpdatePending.set(true)
     }
 
     override fun pause() {
         mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "pause", "yes") }
         _state.value = _state.value.copy(isPlaying = false)
+        frameUpdatePending.set(true)
     }
 
     override fun togglePlayPause() {
@@ -205,7 +614,8 @@ class LibMpvJnaBackend(
     override fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(positionMs))
         val seconds = clamped / 1000.0
-        mpvHandle?.let { nativeLib?.mpv_command_string(it, "seek $seconds absolute") }
+        mpvHandle?.let { execMpvCommand(it, "seek", seconds.toString(), "absolute") }
+        frameUpdatePending.set(true)
 
         val activeIntro = ChapterDetector.findActiveIntroChapter(
             chapters = _state.value.chapters,
@@ -238,13 +648,19 @@ class LibMpvJnaBackend(
     }
 
     override fun selectAudioTrack(index: Int) {
-        mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "aid", (index + 1).toString()) }
+        val mpvId = mpvAudioTrackIds.getOrNull(index) ?: (index + 1)
+        mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "aid", mpvId.toString()) }
         _state.value = _state.value.copy(selectedAudioIndex = index)
     }
 
     override fun selectSubtitleTrack(index: Int) {
         mpvHandle?.let {
-            val sidVal = if (index < 0) "no" else (index + 1).toString()
+            val sidVal = if (index < 0) {
+                "no"
+            } else {
+                val mpvId = mpvSubtitleTrackIds.getOrNull(index) ?: (index + 1)
+                mpvId.toString()
+            }
             nativeLib?.mpv_set_property_string(it, "sid", sidVal)
         }
         val activeCue = if (index >= 0 && loadedCues.isNotEmpty()) {
@@ -263,7 +679,7 @@ class LibMpvJnaBackend(
         if (!rawSubtitleContent.isNullOrBlank()) {
             loadedCues = SubtitleParser.parse(rawSubtitleContent, fmt)
         }
-        mpvHandle?.let { nativeLib?.mpv_command_string(it, "sub-add \"${track.url}\" select") }
+        mpvHandle?.let { execMpvCommand(it, "sub-add", track.url, "select") }
 
         val newIdx = _state.value.subtitleTracks.size
         val newTrack = SubtitleTrackInfo(
@@ -275,6 +691,7 @@ class LibMpvJnaBackend(
             isExternal = true,
             externalUrl = track.url
         )
+        externalSubTracks = externalSubTracks + newTrack
         val activeCue = if (loadedCues.isNotEmpty()) {
             SubtitleParser.findActiveSubtitleText(loadedCues, _state.value.positionMs)
         } else {
@@ -288,8 +705,17 @@ class LibMpvJnaBackend(
     }
 
     override fun release() {
-        mpvHandle?.let { nativeLib?.mpv_terminate_destroy(it) }
+        val lib = nativeLib
+        synchronized(renderLock) {
+            renderContext?.let { ctx ->
+                lib?.mpv_render_context_set_update_callback(ctx, null, null)
+                lib?.mpv_render_context_free(ctx)
+            }
+            renderContext = null
+        }
+        mpvHandle?.let { lib?.mpv_terminate_destroy(it) }
         mpvHandle = null
+        _videoFrame.value = null
     }
 }
 
@@ -302,21 +728,56 @@ actual fun PlatformVideoSurface(
 ) {
     val state by backend.state.collectAsState()
     val mpvBackend = backend as? LibMpvJnaBackend
+    val videoFrame = if (mpvBackend != null) {
+        val frame by mpvBackend.videoFrame.collectAsState()
+        frame
+    } else {
+        null
+    }
 
-    LaunchedEffect(state.isPlaying, mpvBackend) {
-        while (state.isPlaying && mpvBackend != null) {
-            delay(500L)
-            mpvBackend.pollPlaybackTick(500L)
+    // Background loop for rendering libmpv video frames (~60 FPS) and polling playback state
+    LaunchedEffect(mpvBackend) {
+        if (mpvBackend == null) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            var lastPollMs = System.currentTimeMillis()
+            while (isActive) {
+                mpvBackend.renderFrameIfNeeded()
+                val now = System.currentTimeMillis()
+                if (now - lastPollMs >= 250L) {
+                    val delta = (now - lastPollMs).coerceAtLeast(1L)
+                    lastPollMs = now
+                    mpvBackend.pollPlaybackTick(delta)
+                }
+                delay(14L)
+            }
         }
     }
 
+    val contentScale = when (mpvBackend?.videoResizeMode ?: 0) {
+        1 -> ContentScale.Crop
+        2 -> ContentScale.FillBounds
+        else -> ContentScale.Fit
+    }
+
     Box(
-        modifier = modifier.fillMaxSize().background(Color.Black),
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "${backend.backendName} • ${if (state.isPlaying) "Přehrávání" else "Pozastaveno"}",
-            color = Color(0xFF282828)
-        )
+        if (videoFrame != null) {
+            Image(
+                bitmap = videoFrame,
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (state.isBuffering || state.isPlaying) {
+            Text(
+                text = "Načítání obrazu…",
+                color = Color(0xFF6E6E6E),
+                fontSize = 14.sp
+            )
+        }
     }
 }

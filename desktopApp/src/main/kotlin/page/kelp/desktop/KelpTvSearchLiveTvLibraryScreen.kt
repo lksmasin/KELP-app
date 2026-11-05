@@ -42,7 +42,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import kotlinx.coroutines.delay
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -88,12 +95,15 @@ enum class TvLibrarySection(val label: String) {
     HISTORY("Historie sledování")
 }
 
-private const val SEARCH_GRID_COLUMNS = 5
-private const val SEARCH_DIMMED_POSTER_ALPHA = 0.38f
+private const val SEARCH_GRID_COLUMNS = 3
 
 /**
- * Desktop TV Search Screen inspired by `/home/masin/Stažené/vyhledavani-ui-predloha.png`
- * with full Mouse, D-pad, AND physical Keyboard typing + Ctrl+V paste support.
+ * Desktop Search Screen:
+ * - Real editable underlined `BasicTextField` with instant physical keyboard typing (including Spacebar,
+ *   Czech diacritics, Backspace, Ctrl+A/C/V) and a one-click clear button.
+ * - Left sidebar with content-type filters (`Vše`, `Filmy`, `Seriály`), recent searches (`Nedávná vyhledávání`),
+ *   and an optional compact virtual keyboard for mouse-only input.
+ * - Full-brightness (`100%` alpha) vertical `2:3` poster grid on the right with smooth hover scale & border.
  */
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -102,65 +112,57 @@ fun TvSearchScreen(
 ) {
     val searchState by controller.searchState.collectAsState()
     val feed by controller.discoveryFeed.collectAsState()
-    val query = searchState.query
     val history = searchState.history
     val isLoading = searchState.isSearching
-    val clipboardManager = LocalClipboardManager.current
+
+    var localQuery by remember { mutableStateOf(searchState.query) }
+    var selectedTypeFilter by remember { mutableStateOf<MediaType?>(null) }
+    var showVirtualKeyboard by remember { mutableStateOf(false) }
 
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
-    val keyboardEntryFocusRequester = remember { FocusRequester() }
+    val searchInputFocusRequester = remember { FocusRequester() }
     val firstResultPosterFocusRequester = remember { FocusRequester() }
 
-    val results = remember(query, searchState.mediaResults, feed) {
-        if (query.isBlank()) {
+    // Sync external search query changes (e.g., clicking a recent search item)
+    LaunchedEffect(searchState.query) {
+        if (searchState.query != localQuery) {
+            localQuery = searchState.query
+        }
+    }
+
+    // Debounced search execution so typing a word doesn't spam requests or pollute recent history with prefixes
+    LaunchedEffect(localQuery) {
+        if (localQuery == searchState.query) return@LaunchedEffect
+        if (localQuery.isBlank()) {
+            controller.executeSearch("")
+        } else {
+            delay(280L)
+            controller.executeSearch(localQuery)
+        }
+    }
+
+    val rawResults = remember(localQuery, searchState.mediaResults, feed) {
+        if (localQuery.isBlank()) {
             (feed.trending + feed.popularMovies + feed.popularTv).distinctBy { it.id }
         } else {
             searchState.mediaResults
         }
     }
 
-    var focusedResultIndex by remember(results) { mutableIntStateOf(-1) }
-    val isResultsGridFocused = focusedResultIndex >= 0
+    val results = remember(rawResults, selectedTypeFilter) {
+        if (selectedTypeFilter == null) rawResults
+        else rawResults.filter { it.type == selectedTypeFilter }
+    }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(TvPalette.Background)
-            .padding(start = 48.dp, top = 8.dp)
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    if ((event.isCtrlPressed || event.isMetaPressed) && event.key == Key.V) {
-                        val pasted = clipboardManager.getText()?.text.orEmpty()
-                        if (pasted.isNotEmpty()) {
-                            controller.executeSearch(query + pasted)
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (event.key == Key.Backspace) {
-                        if (query.isNotEmpty()) {
-                            controller.executeSearch(query.dropLast(1))
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    val codePoint = event.utf16CodePoint
-                    // Allow direct physical keyboard typing when not pressing Space/Enter to activate a focused button
-                    if (codePoint >= 32 &&
-                        event.key != Key.Enter &&
-                        event.key != Key.NumPadEnter &&
-                        event.key != Key.Spacebar &&
-                        !event.isCtrlPressed &&
-                        !event.isMetaPressed
-                    ) {
-                        controller.executeSearch(query + codePoint.toChar())
-                        return@onPreviewKeyEvent true
-                    }
-                }
-                false
-            },
-        horizontalArrangement = Arrangement.spacedBy(28.dp)
+            .padding(start = 48.dp, top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(32.dp)
     ) {
-        // LEFT COLUMN: Minimalist Borderless D-Pad Keyboard + Recent Searches
+        // LEFT COLUMN: Content Type Filters + Recent Searches + Optional Virtual Keyboard
         Column(
             modifier = Modifier
                 .width(248.dp)
@@ -168,83 +170,80 @@ fun TvSearchScreen(
                 .padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Spacebar & Backspace minimal row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TvMinimalKeyButton(
-                    label = "␣",
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .then(
-                            if (contentEntryFocusRequester != null) {
-                                Modifier.focusRequester(contentEntryFocusRequester)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .focusProperties {
-                            if (topBarActiveTabFocusRequester != null) {
-                                up = topBarActiveTabFocusRequester
-                            }
-                        },
-                    onClick = { controller.executeSearch("$query ") }
-                )
-                TvMinimalKeyButton(
-                    label = "⌫",
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .focusProperties {
-                            if (topBarActiveTabFocusRequester != null) {
-                                up = topBarActiveTabFocusRequester
-                            }
-                            if (results.isNotEmpty()) {
-                                right = firstResultPosterFocusRequester
-                            }
-                        },
-                    onClick = {
-                        if (query.isNotEmpty()) {
-                            controller.executeSearch(query.dropLast(1))
-                        }
-                    }
-                )
-            }
-
-            // 6x6 Minimal Character Grid (a-z, 0-9)
+            // Content Type Filter Section
             Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TvDpadKeyboardRows.forEachIndexed { rowIdx, rowKeys ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        rowKeys.forEachIndexed { colIdx, keyChar ->
-                            val isRightmostKey = colIdx == rowKeys.lastIndex
-                            val keyModifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .let { mod ->
-                                    if (rowIdx == 0 && colIdx == rowKeys.lastIndex) {
-                                        mod.focusRequester(keyboardEntryFocusRequester)
-                                    } else {
-                                        mod
-                                    }
-                                }
-                                .focusProperties {
-                                    if (isRightmostKey && results.isNotEmpty()) {
-                                        right = firstResultPosterFocusRequester
-                                    }
-                                }
+                Text(
+                    text = "Kategorie",
+                    color = TvPalette.TextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 2.dp)
+                )
 
-                            TvMinimalKeyButton(
-                                label = keyChar,
-                                modifier = keyModifier,
-                                onClick = { controller.executeSearch(query + keyChar) }
+                val filterOptions = listOf(
+                    null to "Všechny tituly",
+                    MediaType.MOVIE to "Filmy",
+                    MediaType.SERIES to "Seriály"
+                )
+                filterOptions.forEachIndexed { idx, (type, label) ->
+                    val isSelected = selectedTypeFilter == type
+                    Surface(
+                        onClick = { selectedTypeFilter = type },
+                        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = if (isSelected) Color(0xFF242424) else Color.Transparent,
+                            focusedContainerColor = Color.White,
+                            contentColor = if (isSelected) Color.White else TvPalette.TextSecondary,
+                            focusedContentColor = Color.Black
+                        ),
+                        border = ClickableSurfaceDefaults.border(
+                            border = if (isSelected) {
+                                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), RoundedCornerShape(6.dp))
+                            } else {
+                                Border.None
+                            }
+                        ),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (idx == 0 && contentEntryFocusRequester != null) {
+                                    Modifier.focusRequester(contentEntryFocusRequester)
+                                } else {
+                                    Modifier
+                                }
                             )
+                            .focusProperties {
+                                if (idx == 0 && topBarActiveTabFocusRequester != null) {
+                                    up = topBarActiveTabFocusRequester
+                                }
+                                if (results.isNotEmpty()) {
+                                    right = firstResultPosterFocusRequester
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            if (isSelected) {
+                                KelpIcon(
+                                    icon = KelpIconType.CHECK,
+                                    color = androidx.compose.material3.LocalContentColor.current,
+                                    size = 14.dp
+                                )
+                            }
                         }
                     }
                 }
@@ -255,30 +254,33 @@ fun TvSearchScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 2.dp)
                     ) {
                         KelpIcon(
                             icon = KelpIconType.SKIP_BACK,
                             color = TvPalette.TextMuted,
-                            size = 16.dp
+                            size = 15.dp
                         )
                         Text(
                             text = "Nedávná vyhledávání",
                             color = TvPalette.TextMuted,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    history.take(5).forEach { term ->
+                    history.take(6).forEach { term ->
                         Surface(
-                            onClick = { controller.executeSearch(term) },
+                            onClick = {
+                                localQuery = term
+                                controller.executeSearch(term)
+                            },
                             shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
                             colors = ClickableSurfaceDefaults.colors(
                                 containerColor = Color.Transparent,
@@ -307,41 +309,131 @@ fun TvSearchScreen(
                     }
                 }
             }
+
+            // Optional toggle for On-Screen Keyboard (for mouse-only or HTPC users)
+            Surface(
+                onClick = { showVirtualKeyboard = !showVirtualKeyboard },
+                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = Color(0xFF161616),
+                    focusedContainerColor = Color.White,
+                    contentColor = TvPalette.TextSecondary,
+                    focusedContentColor = Color.Black
+                ),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (showVirtualKeyboard) "Skrýt klávesnici na obrazovce" else "Klávesnice na obrazovce",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+
+            if (showVirtualKeyboard) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvMinimalKeyButton(
+                            label = "Mezera",
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp),
+                            onClick = { localQuery += " " }
+                        )
+                        TvMinimalKeyButton(
+                            label = "⌫",
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp),
+                            onClick = {
+                                if (localQuery.isNotEmpty()) {
+                                    localQuery = localQuery.dropLast(1)
+                                }
+                            }
+                        )
+                    }
+                    TvDpadKeyboardRows.forEach { rowKeys ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rowKeys.forEach { keyChar ->
+                                TvMinimalKeyButton(
+                                    label = keyChar,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(32.dp),
+                                    onClick = { localQuery += keyChar }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // RIGHT AREA: Underlined Search Query Field + Pure Vertical 2:3 Poster Grid (no horizontal expansion, no labels)
+        // RIGHT AREA: Editable Underlined Search Input + Full-Brightness Vertical 2:3 Poster Grid
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = 20.dp, end = 48.dp)
+                .padding(start = 12.dp, end = 48.dp)
         ) {
-            // Minimalist Underlined Search Input Header
+            // Minimalist Underlined Editable Search Input Header
             Column(
                 modifier = Modifier
                     .padding(bottom = 22.dp)
-                    .width(540.dp)
+                    .width(580.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = if (query.isEmpty()) {
-                            "Hledejte filmy, seriály nebo herce…"
-                        } else {
-                            query
-                        },
-                        color = if (query.isEmpty()) TvPalette.TextMuted else Color.White,
-                        fontSize = 20.sp,
-                        fontStyle = if (query.isEmpty()) FontStyle.Italic else FontStyle.Normal,
-                        fontWeight = if (query.isEmpty()) FontWeight.Normal else FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    KelpIcon(
+                        icon = KelpIconType.SEARCH,
+                        color = if (localQuery.isEmpty()) TvPalette.TextMuted else Color.White,
+                        size = 18.dp
                     )
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (localQuery.isEmpty()) {
+                            Text(
+                                text = "Hledejte filmy, seriály nebo herce…",
+                                color = TvPalette.TextMuted,
+                                fontSize = 20.sp,
+                                fontStyle = FontStyle.Italic,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = localQuery,
+                            onValueChange = { localQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            cursorBrush = SolidColor(Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchInputFocusRequester)
+                        )
+                    }
 
                     if (isLoading) {
                         Text(
@@ -350,25 +442,64 @@ fun TvSearchScreen(
                             fontSize = 13.sp
                         )
                     }
+
+                    if (localQuery.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                localQuery = ""
+                                controller.executeSearch("")
+                                runCatching { searchInputFocusRequester.requestFocus() }
+                            },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color(0xFF222222),
+                                contentColor = Color.White,
+                                focusedContainerColor = Color.White,
+                                focusedContentColor = Color.Black
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                KelpIcon(
+                                    icon = KelpIconType.CLOSE,
+                                    color = androidx.compose.material3.LocalContentColor.current,
+                                    size = 12.dp
+                                )
+                                Text(
+                                    text = "Vymazat",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
 
-                // Thin 1.dp underline matching /home/masin/Stažené/vyhledavani-ui-predloha.png
+                // Thin 1.dp underline
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(Color(0xFF3A3A3A))
+                        .background(if (localQuery.isNotEmpty()) Color.White.copy(alpha = 0.55f) else Color(0xFF3A3A3A))
                 )
             }
 
+            // Auto-focus the search input field when opening the Search screen so the user can type immediately
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { searchInputFocusRequester.requestFocus() }
+            }
+
             Text(
-                text = if (query.isBlank()) "Populární vyhledávání" else "Výsledky vyhledávání",
+                text = if (localQuery.isBlank()) "Populární vyhledávání" else "Výsledky vyhledávání (${results.size})",
                 color = Color.White,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .padding(bottom = 14.dp)
-                    .alpha(if (isResultsGridFocused) 1f else 0.42f)
+                modifier = Modifier.padding(bottom = 14.dp)
             )
 
             if (results.isEmpty()) {
@@ -380,7 +511,7 @@ fun TvSearchScreen(
                         text = if (isLoading) {
                             "Vyhledávání titulů…"
                         } else {
-                            "Žádné výsledky pro dotaz „$query“"
+                            "Žádné výsledky pro dotaz „$localQuery“"
                         },
                         color = TvPalette.TextSecondary,
                         fontSize = 16.sp
@@ -398,8 +529,6 @@ fun TvSearchScreen(
                         items = results,
                         key = { _, item -> "tv_search_poster_${item.id}" }
                     ) { index, item ->
-                        val isFocused = index == focusedResultIndex
-                        val isLeftmostCol = index % SEARCH_GRID_COLUMNS == 0
                         val isTopRow = index < SEARCH_GRID_COLUMNS
 
                         val posterModifier = Modifier
@@ -407,9 +536,6 @@ fun TvSearchScreen(
                                 if (index == 0) mod.focusRequester(firstResultPosterFocusRequester) else mod
                             }
                             .focusProperties {
-                                if (isLeftmostCol) {
-                                    left = keyboardEntryFocusRequester
-                                }
                                 if (isTopRow && topBarActiveTabFocusRequester != null) {
                                     up = topBarActiveTabFocusRequester
                                 }
@@ -417,15 +543,7 @@ fun TvSearchScreen(
 
                         TvSearchVerticalPosterCard(
                             item = item,
-                            isFocused = isFocused,
                             httpClient = controller.httpClient,
-                            onFocusChanged = { hasFocus ->
-                                if (hasFocus) {
-                                    focusedResultIndex = index
-                                } else if (focusedResultIndex == index) {
-                                    focusedResultIndex = -1
-                                }
-                            },
                             onClick = { controller.openMediaDetail(item) },
                             modifier = posterModifier
                         )
@@ -437,60 +555,116 @@ fun TvSearchScreen(
 }
 
 /**
- * Pure vertical `2:3` poster card for Search Results:
- * - Never expands horizontally.
- * - Zero labels, zero text overlays.
- * - Dimmed (`0.38f`) when unfocused; `100%` brightness (`1.0f`) + crisp `2.dp` white border when focused or hovered.
+ * Full-brightness (`100%` alpha) horizontal `16:9` media card for Search Results on Desktop:
+ * - Crisp `2.dp` white border + `1.03f` scale + title & metadata line below.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvSearchVerticalPosterCard(
     item: MediaSummary,
-    isFocused: Boolean,
     httpClient: io.ktor.client.HttpClient,
-    onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardAlpha by animateFloatAsState(
-        targetValue = if (isFocused) 1f else SEARCH_DIMMED_POSTER_ALPHA,
-        animationSpec = tween(durationMillis = 150),
-        label = "searchPosterAlpha"
-    )
-
-    Card(
-        onClick = onClick,
-        shape = CardDefaults.shape(shape = RoundedCornerShape(8.dp)),
-        colors = CardDefaults.colors(
-            containerColor = TvPalette.SurfaceCard,
-            focusedContainerColor = TvPalette.SurfaceCard
-        ),
-        scale = CardDefaults.scale(
-            scale = 1.0f,
-            focusedScale = 1.04f
-        ),
-        border = CardDefaults.border(
-            border = Border.None,
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, Color.White),
-                shape = RoundedCornerShape(8.dp)
-            )
-        ),
-        modifier = modifier
-            .width(148.dp)
-            .height(220.dp)
-            .alpha(cardAlpha)
-            .onFocusChanged { state ->
-                onFocusChanged(state.isFocused)
+    val tags = remember(item) {
+        buildList {
+            add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
+            if (item.year.isNotBlank()) add(item.year)
+            if (item.genres.isNotEmpty()) add(item.genres.take(2).joinToString(" / "))
+            if (item.voteAverage > 0.0) {
+                add("${(item.voteAverage * 10.0).toInt().coerceIn(10, 99)} %")
             }
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        TvAsyncPoster(
-            url = item.posterUrl ?: item.backdropUrl,
-            contentDescription = null,
-            httpClient = httpClient,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        Card(
+            onClick = onClick,
+            shape = CardDefaults.shape(shape = RoundedCornerShape(10.dp)),
+            colors = CardDefaults.colors(
+                containerColor = TvPalette.SurfaceCard,
+                focusedContainerColor = TvPalette.SurfaceCard
+            ),
+            scale = CardDefaults.scale(
+                scale = 1.0f,
+                focusedScale = 1.03f
+            ),
+            border = CardDefaults.border(
+                border = Border(
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(10.dp)
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, Color.White),
+                    shape = RoundedCornerShape(10.dp)
+                )
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(162.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                TvAsyncPoster(
+                    url = item.backdropUrl ?: item.posterUrl,
+                    contentDescription = item.title,
+                    titleFallback = item.title,
+                    httpClient = httpClient,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.15f),
+                                    Color.Black.copy(alpha = 0.80f)
+                                )
+                            )
+                        )
+                )
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (tags.isNotEmpty()) {
+                Text(
+                    text = tags.joinToString("  •  "),
+                    color = TvPalette.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -978,9 +1152,14 @@ fun TvLiveTvScreen(
                                     }
                                     right = playLiveButtonFocusRequester
                                 }
+                                .tvActiveState { isFocused = it }
+                                .onHoverChanged { hovered ->
+                                    if (hovered) {
+                                        focusedChannel = ch
+                                    }
+                                }
                                 .onFocusChanged { state ->
-                                    isFocused = state.isFocused
-                                    if (state.isFocused) {
+                                    if (state.isFocused && DesktopInputMode.isKeyboard) {
                                         focusedChannel = ch
                                     }
                                 },
@@ -1233,7 +1412,7 @@ fun TvLiveTvScreen(
                                             .focusProperties {
                                                 left = firstChannelFocusRequester
                                             }
-                                            .onFocusChanged { isProgFocused = it.isFocused },
+                                            .tvActiveState { isProgFocused = it },
                                         colors = ListItemDefaults.colors(
                                             containerColor = Color.Transparent,
                                             focusedContainerColor = Color.White,
@@ -1300,7 +1479,7 @@ private fun TvLiveMonochromePill(
         onClick = onClick,
         modifier = modifier
             .height(38.dp)
-            .onFocusChanged { isFocused = it.isFocused },
+            .tvActiveState { isFocused = it },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) Color(0xFF262626) else Color(0xFF141414),
@@ -1670,7 +1849,7 @@ private fun TvLiveSourceActionRow(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { isFocused = it.isFocused },
+            .tvActiveState { isFocused = it },
         colors = ListItemDefaults.colors(
             containerColor = Color.Transparent,
             focusedContainerColor = Color.White,
@@ -1742,43 +1921,25 @@ private fun TvLiveTvOskInputPane(
         )
     }
 
+    val textFieldFocusRequester = remember { FocusRequester() }
     val gridRequesters = remember { List(6) { List(8) { FocusRequester() } } }
     val actionRowRequesters = remember { List(2) { List(3) { FocusRequester() } } }
 
     LaunchedEffect(request) {
         withFrameNanos { }
-        runCatching { gridRequesters[0][0].requestFocus() }
+        runCatching { textFieldFocusRequester.requestFocus() }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    if ((event.isCtrlPressed || event.isMetaPressed) && event.key == Key.V) {
-                        val pasted = clipboardManager.getText()?.text.orEmpty()
-                        if (pasted.isNotEmpty()) {
-                            textValue += pasted.trim()
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    val codePoint = event.utf16CodePoint
-                    when {
-                        event.key == Key.Backspace -> {
-                            if (textValue.isNotEmpty()) {
-                                textValue = textValue.dropLast(1)
-                            }
-                            true
-                        }
-                        codePoint in 32..126 &&
-                            event.key != Key.Enter &&
-                            event.key != Key.NumPadEnter &&
-                            event.key != Key.Spacebar -> {
-                            textValue += codePoint.toChar()
-                            true
-                        }
-                        else -> false
-                    }
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                    !DesktopInputMode.isKeyboard
+                ) {
+                    onSubmit(textValue)
+                    true
                 } else {
                     false
                 }
@@ -1803,19 +1964,36 @@ private fun TvLiveTvOskInputPane(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val shownText = when {
-                textValue.isEmpty() -> "Vyberte znaky níže, pište na klávesnici nebo vložte přes Ctrl+V..."
-                request.isSecret -> "•".repeat(textValue.length)
-                else -> textValue
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (textValue.isEmpty()) {
+                    Text(
+                        text = "Pište na klávesnici, vložte přes Ctrl+V nebo vyberte znaky níže...",
+                        color = Color(0xFF6E6E6E),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = textValue,
+                    onValueChange = { textValue = it },
+                    singleLine = true,
+                    visualTransformation = if (request.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(textFieldFocusRequester)
+                )
             }
-            Text(
-                text = shownText,
-                color = if (textValue.isEmpty()) Color(0xFF6E6E6E) else Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1843,7 +2021,7 @@ private fun TvLiveTvOskInputPane(
                                 .weight(1f)
                                 .height(32.dp)
                                 .focusRequester(gridRequesters[rowIndex][colIndex])
-                                .onFocusChanged { isFocused = it.isFocused }
+                                .tvActiveState { isFocused = it }
                                 .onPreviewKeyEvent { event ->
                                     if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                         when (event.nativeKeyEvent.keyCode) {
@@ -1941,7 +2119,7 @@ private fun TvLiveTvOskInputPane(
                                 .weight(1f)
                                 .height(36.dp)
                                 .focusRequester(actionRowRequesters[actRowIdx][actColIdx])
-                                .onFocusChanged { isFocused = it.isFocused }
+                                .tvActiveState { isFocused = it }
                                 .onPreviewKeyEvent { event ->
                                     if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                         when (event.nativeKeyEvent.keyCode) {
@@ -2045,7 +2223,7 @@ private data class TvLibraryEntry(
     val progressFraction: Float?
 )
 
-private const val LIBRARY_GRID_COLUMNS = 6
+private const val LIBRARY_GRID_COLUMNS = 4
 
 /**
  * Standalone Desktop TV Library Screen (`Rozkoukané`, `Uložené v knihovně`, `Historie sledování`).
@@ -2353,92 +2531,146 @@ private fun TvLibraryVerticalPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var isFocused by remember { mutableStateOf(false) }
-    val posterAlpha by animateFloatAsState(
-        targetValue = if (isFocused) 1.0f else SEARCH_DIMMED_POSTER_ALPHA,
-        animationSpec = tween(durationMillis = 150),
-        label = "tvLibraryPosterAlpha"
-    )
     val cardShape = RoundedCornerShape(10.dp)
 
-    Card(
-        onClick = onClick,
-        modifier = modifier
-            .size(width = 148.dp, height = 220.dp)
-            .onFocusChanged { state ->
-                isFocused = state.isFocused
-                if (state.isFocused) {
-                    onFocused()
-                }
-            },
-        shape = CardDefaults.shape(shape = cardShape),
-        colors = CardDefaults.colors(
-            containerColor = Color(0xFF141414),
-            focusedContainerColor = Color(0xFF1E1E1E)
-        ),
-        scale = CardDefaults.scale(
-            scale = 1.0f,
-            focusedScale = 1.05f
-        ),
-        border = CardDefaults.border(
-            border = Border.None,
-            focusedBorder = Border(
-                border = BorderStroke(2.dp, Color.White),
-                shape = cardShape
-            )
-        ),
-        glow = CardDefaults.glow(
-            glow = Glow.None,
-            focusedGlow = Glow.None
-        )
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
+        Card(
+            onClick = onClick,
             modifier = Modifier
-                .fillMaxSize()
-                .alpha(posterAlpha)
-        ) {
-            TvAsyncPoster(
-                url = entry.media.posterUrl ?: entry.media.backdropUrl,
-                contentDescription = entry.media.title,
-                httpClient = httpClient,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-
-            if (!entry.pillBadge.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = entry.pillBadge,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                .fillMaxWidth()
+                .height(168.dp)
+                .onHoverChanged { hovered ->
+                    if (hovered) {
+                        onFocused()
+                    }
                 }
-            }
+                .onFocusChanged { state ->
+                    if (state.isFocused) {
+                        onFocused()
+                    }
+                },
+            shape = CardDefaults.shape(shape = cardShape),
+            colors = CardDefaults.colors(
+                containerColor = Color(0xFF141414),
+                focusedContainerColor = Color(0xFF1E1E1E)
+            ),
+            scale = CardDefaults.scale(
+                scale = 1.0f,
+                focusedScale = 1.03f
+            ),
+            border = CardDefaults.border(
+                border = Border(
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    shape = cardShape
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, Color.White),
+                    shape = cardShape
+                )
+            ),
+            glow = CardDefaults.glow(
+                glow = Glow.None,
+                focusedGlow = Glow.None
+            )
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize()
+            ) {
+                TvAsyncPoster(
+                    url = entry.media.backdropUrl ?: entry.media.posterUrl,
+                    contentDescription = entry.media.title,
+                    titleFallback = entry.media.title,
+                    httpClient = httpClient,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
 
-            if (entry.progressFraction != null) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                ) {
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.15f),
+                                    Color.Black.copy(alpha = 0.80f)
+                                )
+                            )
+                        )
+                )
+
+                if (!entry.pillBadge.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(entry.progressFraction)
-                            .background(Color.White)
-                    )
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = entry.pillBadge,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Text(
+                    text = entry.media.title,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+
+                if (entry.progressFraction != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(entry.progressFraction)
+                                .background(Color.White)
+                        )
+                    }
                 }
             }
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = entry.media.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${entry.typeLabel}  •  ${entry.statusBadge}",
+                color = Color(0xFFB8B8B8),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

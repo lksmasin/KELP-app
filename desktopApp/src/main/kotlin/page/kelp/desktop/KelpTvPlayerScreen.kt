@@ -549,20 +549,21 @@ fun TvPlayerScreen(
             }
         }
 
-        // 4. Bottom-Gradient OSD (Inspired by Reference + Half-Peeking Bottom Controls Drawer)
+        // 4. Bottom-Gradient OSD (Inspired by Reference + Bottom Controls Row)
         if (osdVisible && playerState.errorMessage == null) {
+            val isDrawerExpanded = !DesktopInputMode.isKeyboard || isBottomRowFocused
             val drawerSlideOffset by animateDpAsState(
-                targetValue = if (isBottomRowFocused) 0.dp else 22.dp,
+                targetValue = if (isDrawerExpanded) 0.dp else 22.dp,
                 animationSpec = tween(durationMillis = 220),
                 label = "drawerSlideOffset"
             )
             val drawerRowAlpha by animateFloatAsState(
-                targetValue = if (isBottomRowFocused) 1.0f else 0.42f,
+                targetValue = if (isDrawerExpanded) 1.0f else 0.42f,
                 animationSpec = tween(durationMillis = 220),
                 label = "drawerRowAlpha"
             )
             val bottomGradientAlpha by animateFloatAsState(
-                targetValue = if (isBottomRowFocused) 0.92f else 0.78f,
+                targetValue = if (isDrawerExpanded) 0.92f else 0.78f,
                 animationSpec = tween(durationMillis = 220),
                 label = "bottomGradientAlpha"
             )
@@ -590,7 +591,7 @@ fun TvPlayerScreen(
                         .align(Alignment.BottomCenter)
                         .offset(y = drawerSlideOffset)
                         .padding(horizontal = 56.dp)
-                        .padding(bottom = if (isBottomRowFocused) 26.dp else 0.dp),
+                        .padding(bottom = if (isDrawerExpanded) 26.dp else 0.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // ROW 1: Left-aligned Episode/Metadata + Main Title | Right-aligned Subtitles & Audio Circular Buttons
@@ -829,7 +830,7 @@ fun TvPlayerScreen(
                                     )
                                 }
 
-                                if (activeChapter != null && isSeekBarFocused) {
+                                if (activeChapter != null && (isSeekBarFocused || !DesktopInputMode.isKeyboard)) {
                                     Text(
                                         text = "•  ${activeChapter.title}",
                                         color = Color.White.copy(alpha = 0.68f),
@@ -861,7 +862,7 @@ fun TvPlayerScreen(
                             TvPlayerPillButton(
                                 label = item.label,
                                 icon = item.icon,
-                                dimmed = !isBottomRowFocused,
+                                dimmed = !isDrawerExpanded,
                                 onClick = item.onClick,
                                 modifier = Modifier
                                     .focusRequester(bottomControlRequesters[idx])

@@ -60,6 +60,7 @@ fun KelpTvRootApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(TvPalette.Background)
+                    .trackDesktopInputMode()
                     .onPreviewKeyEvent { event ->
                         if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                             when (event.nativeKeyEvent.keyCode) {

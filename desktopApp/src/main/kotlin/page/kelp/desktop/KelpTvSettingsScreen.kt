@@ -33,7 +33,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -139,30 +144,20 @@ fun TvSettingsScreen(
     var isLeftColumnFocused by remember { mutableStateOf(false) }
     var isRightColumnFocused by remember { mutableStateOf(false) }
 
+    // Desktop: no dimming of the inactive column (only the text-input mode fades the category list).
     val leftColumnAlpha by animateFloatAsState(
-        targetValue = when {
-            activeTextInputRequest != null -> 0.25f
-            isLeftColumnFocused -> 1.0f
-            isRightColumnFocused -> 0.42f
-            else -> 0.45f
-        },
+        targetValue = if (activeTextInputRequest != null) 0.35f else 1.0f,
         animationSpec = tween(180),
         label = "tv_settings_left_alpha"
     )
 
-    val rightColumnAlpha by animateFloatAsState(
-        targetValue = when {
-            activeTextInputRequest != null -> 1.0f
-            isRightColumnFocused -> 1.0f
-            else -> 0.38f
-        },
-        animationSpec = tween(180),
-        label = "tv_settings_right_alpha"
-    )
+    val rightColumnAlpha = 1.0f
 
     LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { leftRequesters[activeCategoryIndex].requestFocus() }
+        if (DesktopInputMode.isKeyboard) {
+            withFrameNanos { }
+            runCatching { leftRequesters[activeCategoryIndex].requestFocus() }
+        }
     }
 
     Row(
@@ -245,9 +240,12 @@ fun TvSettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(leftRequesters[index])
+                        .tvActiveState { isItemFocused = it }
                         .onFocusChanged { state ->
-                            isItemFocused = state.isFocused
-                            if (state.isFocused && activeTvCategory != item && activeTextInputRequest == null) {
+                            // Keyboard navigation previews categories on focus; mouse switches on click.
+                            if (state.isFocused && DesktopInputMode.isKeyboard &&
+                                activeTvCategory != item && activeTextInputRequest == null
+                            ) {
                                 selectedAddonForDetail = null
                                 activeTvCategory = item
                                 controller.selectSettingsCategory(item.category)
@@ -897,6 +895,7 @@ private fun TvMinimalDpadTextInputPane(
         )
     }
 
+    val textFieldFocusRequester = remember { FocusRequester() }
     val gridRequesters = remember {
         List(6) { List(8) { FocusRequester() } }
     }
@@ -906,38 +905,19 @@ private fun TvMinimalDpadTextInputPane(
 
     LaunchedEffect(request) {
         withFrameNanos { }
-        runCatching { gridRequesters[0][0].requestFocus() }
+        runCatching { textFieldFocusRequester.requestFocus() }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    if ((event.isCtrlPressed || event.isMetaPressed) && event.key == Key.V) {
-                        val pasted = clipboardManager.getText()?.text.orEmpty()
-                        if (pasted.isNotEmpty()) {
-                            textValue += pasted.trim()
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    val codePoint = event.utf16CodePoint
-                    when {
-                        event.key == Key.Backspace -> {
-                            if (textValue.isNotEmpty()) {
-                                textValue = textValue.dropLast(1)
-                            }
-                            true
-                        }
-                        codePoint in 32..126 &&
-                            event.key != Key.Enter &&
-                            event.key != Key.NumPadEnter &&
-                            event.key != Key.Spacebar -> {
-                            textValue += codePoint.toChar()
-                            true
-                        }
-                        else -> false
-                    }
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                    !DesktopInputMode.isKeyboard
+                ) {
+                    onSubmit(textValue)
+                    true
                 } else {
                     false
                 }
@@ -958,24 +938,41 @@ private fun TvMinimalDpadTextInputPane(
             )
         }
 
-        // Underlined input display
+        // Editable Underlined Input Display
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val shownText = when {
-                textValue.isEmpty() -> "Vyberte znaky níže, pište na klávesnici nebo vložte přes Ctrl+V..."
-                request.isSecret -> "•".repeat(textValue.length)
-                else -> textValue
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (textValue.isEmpty()) {
+                    Text(
+                        text = "Pište na klávesnici, vložte přes Ctrl+V nebo vyberte znaky níže...",
+                        color = Color(0xFF6E6E6E),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = textValue,
+                    onValueChange = { textValue = it },
+                    singleLine = true,
+                    visualTransformation = if (request.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    cursorBrush = SolidColor(Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(textFieldFocusRequester)
+                )
             }
-            Text(
-                text = shownText,
-                color = if (textValue.isEmpty()) Color(0xFF6E6E6E) else Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1004,7 +1001,7 @@ private fun TvMinimalDpadTextInputPane(
                                 .weight(1f)
                                 .height(32.dp)
                                 .focusRequester(gridRequesters[rowIndex][colIndex])
-                                .onFocusChanged { isFocused = it.isFocused }
+                                .tvActiveState { isFocused = it }
                                 .onPreviewKeyEvent { event ->
                                     if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                         when (event.nativeKeyEvent.keyCode) {
@@ -1158,7 +1155,7 @@ private fun TvInlineKeyActionChip(
         onClick = onClick,
         modifier = modifier
             .height(36.dp)
-            .onFocusChanged { isFocused = it.isFocused },
+            .tvActiveState { isFocused = it },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color(0xFF1A1A1A),
@@ -1203,7 +1200,7 @@ private fun TvMonochromeSwitchItem(
         onClick = onToggle,
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { isFocused = it.isFocused },
+            .tvActiveState { isFocused = it },
         colors = ListItemDefaults.colors(
             containerColor = Color.Transparent,
             focusedContainerColor = Color.White,
@@ -1274,7 +1271,7 @@ private fun TvMonochromeChoiceItem(
         onClick = cycleNext,
         modifier = Modifier
             .fillMaxWidth()
-            .onFocusChanged { isFocused = it.isFocused }
+            .tvActiveState { isFocused = it }
             .tvSettingsRightItemNav(
                 index = index,
                 requesters = requesters,
@@ -1334,7 +1331,7 @@ private fun TvMonochromeActionItem(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .onFocusChanged { isFocused = it.isFocused },
+            .tvActiveState { isFocused = it },
         colors = ListItemDefaults.colors(
             containerColor = Color.Transparent,
             focusedContainerColor = Color.White,

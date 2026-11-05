@@ -1,13 +1,15 @@
 package page.kelp.desktop
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,29 +21,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -66,6 +70,8 @@ import page.kelp.core.model.UpNextItem
 import page.kelp.core.model.WatchedType
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpAsyncImage
+import page.kelp.ui.KelpIcon
+import page.kelp.ui.KelpIconType
 
 internal data class TvCatalogSection(
     val id: String,
@@ -73,22 +79,14 @@ internal data class TvCatalogSection(
     val items: List<MediaSummary>
 )
 
-private const val DIMMED_WIDGET_ALPHA = 0.38f
-private const val DIMMED_TEXT_ALPHA = 0.42f
-
 /**
- * Desktop TV Main Discovery Screen modeled on the TV UI layout with full Mouse & Keyboard support.
+ * Desktop Main Discovery Screen (Domů / Filmy / Seriály).
  *
- * Key behavior:
- * 1. The focused item in a row stays at a fixed left position (`x = 56.dp`) as a `16:9`
- *    card (`398.dp × 224.dp`) with Clear Art on the bottom-left and metadata + synopsis below it.
- * 2. When `selectedIndex > 0` (the user has scrolled right past 1+ items), the previous item
- *    (`items[selectedIndex - 1]`) peeks in on the left behind the focused card (`0.dp..42.dp`)
- *    and can also be clicked with the mouse to step back.
- * 3. Clicking any upcoming vertical poster in the right-hand row with the mouse selects it into
- *    the `16:9` spotlight card and focuses the row; clicking the `16:9` card opens the media detail.
- * 4. Visual spotlight: only the actively focused `16:9` card and its metadata/description text
- *    below it shine at `100%` brightness (`alpha = 1f`).
+ * Uses uniform horizontal `16:9` media cards across all rows:
+ * - Zero dimming of unfocused rows or cards (`alpha = 1f` everywhere).
+ * - Every movie and series widget is a horizontal `16:9` card (`320.dp × 180.dp`) with backdrop artwork,
+ *   dark bottom gradient, Clear Art logo (or bold title fallback), rating pill, and crisp metadata + short synopsis underneath.
+ * - Each row header includes `‹` / `›` scroll buttons alongside native mouse wheel/trackpad scrolling and keyboard navigation.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -107,23 +105,38 @@ fun TvHomeDiscoveryScreen(
     val seasonCountMap = remember { mutableStateMapOf<Int, Int?>() }
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
-    val isTopBarFocused = LocalTvIsTopBarFocused.current
     val fallbackFirstWidgetFocusRequester = remember { FocusRequester() }
     val firstWidgetFocusRequester = contentEntryFocusRequester ?: fallbackFirstWidgetFocusRequester
     val columnListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val sections = remember(feed, filterType) {
+    val backdropLookup = remember(feed) {
+        buildMap<String, String> {
+            val allKnown = feed.trending + feed.popularMovies + feed.popularTv +
+                feed.topRatedMovies + feed.topRatedTv + feed.recommended + feed.newlyAddedFromCatalogs
+            for (item in allKnown) {
+                val bd = item.backdropUrl ?: item.posterUrl
+                if (!bd.isNullOrBlank()) {
+                    put(item.id, bd)
+                    item.tmdbId?.let { put("tmdb:$it", bd) }
+                }
+            }
+        }
+    }
+
+    val sections = remember(feed, filterType, backdropLookup) {
         buildList {
             val upNextSummaries = feed.upNext.map { up ->
                 val resolvedType = if (up.type == WatchedType.EPISODE) MediaType.SERIES else MediaType.MOVIE
+                val tmdbKey = "tmdb:${up.showTmdbId ?: up.tmdbId}"
+                val resolvedBackdrop = backdropLookup[tmdbKey] ?: up.posterUrl
                 MediaSummary(
-                    id = "tmdb:${up.showTmdbId ?: up.tmdbId}",
+                    id = tmdbKey,
                     tmdbId = up.showTmdbId ?: up.tmdbId,
                     title = up.title,
                     type = resolvedType,
                     posterUrl = up.posterUrl,
-                    backdropUrl = up.posterUrl,
+                    backdropUrl = resolvedBackdrop,
                     overview = up.subtitle
                 )
             }.filter { filterType == null || it.type == filterType }
@@ -205,12 +218,6 @@ fun TvHomeDiscoveryScreen(
     }
 
     if (sections.isEmpty()) {
-        LaunchedEffect(shouldRequestInitialFocus, isScreenActive) {
-            if (isScreenActive && shouldRequestInitialFocus) {
-                withFrameNanos { }
-                runCatching { firstWidgetFocusRequester.requestFocus() }
-            }
-        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -228,28 +235,9 @@ fun TvHomeDiscoveryScreen(
         return
     }
 
-    // Automatically focus the active row on initial launch AND whenever returning to this screen
-    // from Detail, Player, Settings, or another tab (whenever top bar does not hold focus).
-    LaunchedEffect(isScreenActive, shouldRequestInitialFocus, sections.isNotEmpty()) {
-        if (isScreenActive && !isTopBarFocused && sections.isNotEmpty() && sections.first().items.isNotEmpty()) {
-            val targetRow = lastRememberedSectionIndex.coerceIn(0, sections.lastIndex)
-            focusedSectionIndex = targetRow
-            if (columnListState.layoutInfo.visibleItemsInfo.none { it.index == targetRow }) {
-                runCatching { columnListState.scrollToItem(targetRow) }
-            }
-            for (attempt in 0 until 6) {
-                withFrameNanos { }
-                val focused = runCatching {
-                    rowFocusRequesters.getOrNull(targetRow)?.requestFocus()
-                    true
-                }.getOrDefault(false)
-                if (focused) {
-                    if (shouldRequestInitialFocus) {
-                        onInitialFocusConsumed()
-                    }
-                    break
-                }
-            }
+    LaunchedEffect(shouldRequestInitialFocus) {
+        if (shouldRequestInitialFocus) {
+            onInitialFocusConsumed()
         }
     }
 
@@ -265,7 +253,6 @@ fun TvHomeDiscoveryScreen(
         } else {
             coroutineScope.launch {
                 runCatching { columnListState.scrollToItem(targetIdx) }
-                withFrameNanos { }
                 runCatching { rowFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
             }
         }
@@ -290,7 +277,7 @@ fun TvHomeDiscoveryScreen(
                 items = section.items,
                 isFirstRow = sectionIndex == 0,
                 isRowFocused = isRowFocused,
-                isTopRowWhenNoneFocused = focusedSectionIndex == -1 && sectionIndex == lastRememberedSectionIndex.coerceIn(0, sections.lastIndex),
+                isTopRowWhenNoneFocused = sectionIndex == 0,
                 topBarActiveTabFocusRequester = topBarActiveTabFocusRequester,
                 httpClient = controller.httpClient,
                 clearLogoMap = clearLogoMap,
@@ -337,8 +324,11 @@ fun TvHomeDiscoveryScreen(
 }
 
 /**
- * Reusable TV row component used on both the Main Discovery screen and the Search screen,
- * enhanced with Desktop mouse click support on the left peek poster and right-hand upcoming posters.
+ * Desktop All-Horizontal (`16:9`) Media Row:
+ * - Every movie and series widget in the row is a horizontal `16:9` card (`320.dp × 180.dp`).
+ * - Displays `16:9` backdrop image (`backdropUrl ?: posterUrl`), bottom dark gradient, Clear Art logo
+ *   (or bold title fallback), rating badge, and crisp metadata + short synopsis below each card.
+ * - Includes `‹` / `›` header buttons for smooth mouse scrolling alongside native trackpad/wheel scrolling.
  */
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -356,7 +346,7 @@ internal fun TvLeftPinnedPosterRow(
     onRequestSeasonCount: suspend (MediaSummary) -> Unit,
     onRowFocusChanged: (Boolean) -> Unit,
     onItemClick: (MediaSummary) -> Unit,
-    leftAnchorMargin: Dp = 56.dp,
+    leftAnchorMargin: Dp = 48.dp,
     leftExitFocusRequester: FocusRequester? = null,
     rowFocusRequester: FocusRequester? = null,
     onMoveRowUp: (() -> Unit)? = null,
@@ -364,336 +354,458 @@ internal fun TvLeftPinnedPosterRow(
 ) {
     if (items.isEmpty()) return
 
-    var selectedIndex by remember(items) { mutableIntStateOf(0) }
-    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
-    val activeItem = items[safeIndex]
-    val previousItem = if (safeIndex > 0) items[safeIndex - 1] else null
-
-    val rightRailListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = 1.coerceAtMost(items.lastIndex)
-    )
-
-    val isExpandedPreview = isRowFocused || isTopRowWhenNoneFocused
-
-    LaunchedEffect(activeItem.id, isExpandedPreview) {
-        if (isExpandedPreview) {
-            onRequestClearLogo(activeItem)
-            onRequestSeasonCount(activeItem)
+    val rowListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val itemFocusRequesters = remember(items.size, rowFocusRequester) {
+        List(items.size) { idx ->
+            if (idx == 0 && rowFocusRequester != null) rowFocusRequester else FocusRequester()
         }
     }
 
-    LaunchedEffect(safeIndex) {
-        val targetRightIndex = (safeIndex + 1).coerceAtMost(items.lastIndex)
-        rightRailListState.animateScrollToItem(index = targetRightIndex, scrollOffset = 0)
+    val canScrollLeft by remember {
+        derivedStateOf {
+            rowListState.firstVisibleItemIndex > 0 || rowListState.firstVisibleItemScrollOffset > 0
+        }
     }
-
-    val clearLogoKey = activeItem.tmdbId?.let { "${activeItem.type.name}:$it" }
-    val clearLogoUrl = clearLogoKey?.let { clearLogoMap[it] }
-
-    val leftCardWidth by animateDpAsState(
-        targetValue = if (isExpandedPreview) 398.dp else 150.dp,
-        animationSpec = tween(durationMillis = 180),
-        label = "leftCardWidth"
-    )
-
-    // Spotlight brightness: 1.0f ONLY when this row actually has focus; dimmed otherwise
-    val focusedCardAlpha by animateFloatAsState(
-        targetValue = if (isRowFocused) 1f else DIMMED_WIDGET_ALPHA,
-        animationSpec = tween(durationMillis = 160),
-        label = "focusedCardAlpha"
-    )
-    val metadataTextAlpha by animateFloatAsState(
-        targetValue = if (isRowFocused) 1f else DIMMED_TEXT_ALPHA,
-        animationSpec = tween(durationMillis = 160),
-        label = "metadataTextAlpha"
-    )
-
-    val gapDp = 14.dp
-    val peekWidthDp = (leftAnchorMargin - gapDp).coerceAtLeast(0.dp)
+    val canScrollRight by remember(items.size) {
+        derivedStateOf {
+            val layoutInfo = rowListState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible < items.lastIndex
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Row header (bright white only when this row is actively focused)
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .padding(start = leftAnchorMargin, end = 48.dp, bottom = 12.dp)
-                .alpha(if (isRowFocused) 1f else DIMMED_TEXT_ALPHA)
-        )
-
+        // Row Header + Horizontal Scroll Buttons
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = leftAnchorMargin, end = 48.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // LEFT PEEK AREA (occupies exact `leftAnchorMargin` so the focused card never shifts X position;
-            // clickable with mouse on Desktop to step back to the previous item)
-            if (previousItem != null && peekWidthDp > 0.dp) {
-                Box(
-                    modifier = Modifier
-                        .width(peekWidthDp)
-                        .height(224.dp)
-                        .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                        .alpha(DIMMED_WIDGET_ALPHA)
-                        .background(TvPalette.SurfaceCard)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable {
-                            if (selectedIndex > 0) {
-                                selectedIndex -= 1
-                            }
-                            runCatching { rowFocusRequester?.requestFocus() }
-                        }
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            if (items.size > 3) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TvAsyncPoster(
-                        url = previousItem.posterUrl ?: previousItem.backdropUrl,
-                        contentDescription = null,
-                        httpClient = httpClient,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Spacer(modifier = Modifier.width(gapDp))
-            } else {
-                Spacer(modifier = Modifier.width(leftAnchorMargin))
-            }
-
-            // LEFT-PINNED ACTIVE CARD (Always at `x = leftAnchorMargin`, 100% brightness when focused)
-            val baseCardModifier = if (rowFocusRequester != null) {
-                Modifier.focusRequester(rowFocusRequester)
-            } else {
-                Modifier
-            }
-
-            Card(
-                onClick = { onItemClick(activeItem) },
-                shape = CardDefaults.shape(shape = RoundedCornerShape(8.dp)),
-                colors = CardDefaults.colors(
-                    containerColor = TvPalette.SurfaceCard,
-                    focusedContainerColor = TvPalette.SurfaceCard
-                ),
-                scale = CardDefaults.scale(
-                    scale = 1.0f,
-                    focusedScale = 1.0f
-                ),
-                border = CardDefaults.border(
-                    border = Border.None,
-                    focusedBorder = Border(
-                        border = BorderStroke(2.dp, Color.White),
-                        shape = RoundedCornerShape(8.dp)
-                    )
-                ),
-                modifier = baseCardModifier
-                    .width(leftCardWidth)
-                    .height(224.dp)
-                    .alpha(focusedCardAlpha)
-                    .focusProperties {
-                        if (isFirstRow && topBarActiveTabFocusRequester != null) {
-                            up = topBarActiveTabFocusRequester
-                        }
-                    }
-                    .onFocusChanged { state ->
-                        onRowFocusChanged(state.isFocused)
-                    }
-                    .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                            when (event.nativeKeyEvent.keyCode) {
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    if (selectedIndex < items.lastIndex) {
-                                        selectedIndex += 1
-                                    }
-                                    true
-                                }
-
-                                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                    if (selectedIndex > 0) {
-                                        selectedIndex -= 1
-                                        true
-                                    } else if (leftExitFocusRequester != null) {
-                                        runCatching { leftExitFocusRequester.requestFocus() }
-                                        true
-                                    } else {
-                                        true
-                                    }
-                                }
-
-                                KeyEvent.KEYCODE_DPAD_UP -> {
-                                    if (onMoveRowUp != null) {
-                                        onMoveRowUp()
-                                        true
-                                    } else if (isFirstRow && topBarActiveTabFocusRequester != null) {
-                                        runCatching { topBarActiveTabFocusRequester.requestFocus() }
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-
-                                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    if (onMoveRowDown != null) {
-                                        onMoveRowDown()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
-            ) {
-                if (isExpandedPreview) {
-                    Crossfade(
-                        targetState = activeItem,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "focusedBackdropCrossfade"
-                    ) { currentItem ->
-                        val itemLogoKey = currentItem.tmdbId?.let { "${currentItem.type.name}:$it" }
-                        val itemLogoUrl = itemLogoKey?.let { clearLogoMap[it] } ?: clearLogoUrl
-
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            TvAsyncPoster(
-                                url = currentItem.backdropUrl ?: currentItem.posterUrl,
-                                contentDescription = currentItem.title,
-                                httpClient = httpClient,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            // Bottom gradient for Clear Art legibility
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                Color.Black.copy(alpha = 0.20f),
-                                                Color.Black.copy(alpha = 0.78f)
-                                            )
-                                        )
-                                    )
-                            )
-
-                            // Clear Art ONLY (no "K FILM" / "K SERIÁL" labels)
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(start = 16.dp, bottom = 14.dp, end = 16.dp)
-                                    .widthIn(max = 220.dp)
-                            ) {
-                                if (!itemLogoUrl.isNullOrBlank()) {
-                                    KelpAsyncImage(
-                                        url = itemLogoUrl,
-                                        contentDescription = currentItem.title,
-                                        httpClient = httpClient,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .widthIn(max = 200.dp)
-                                            .heightIn(max = 70.dp),
-                                        fallbackContent = {
-                                            Text(
-                                                text = currentItem.title,
-                                                color = Color.White,
-                                                fontSize = 22.sp,
-                                                fontWeight = FontWeight.Black,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    )
-                                } else {
-                                    Text(
-                                        text = currentItem.title,
-                                        color = Color.White,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                    DesktopRowScrollButton(
+                        icon = KelpIconType.ARROW_LEFT,
+                        enabled = canScrollLeft,
+                        onClick = {
+                            coroutineScope.launch {
+                                val target = (rowListState.firstVisibleItemIndex - 3).coerceAtLeast(0)
+                                rowListState.animateScrollToItem(target)
                             }
                         }
-                    }
-                } else {
-                    // Unfocused row: clean vertical 2:3 poster with zero text
-                    TvAsyncPoster(
-                        url = activeItem.posterUrl ?: activeItem.backdropUrl,
-                        contentDescription = null,
-                        httpClient = httpClient,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
                     )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(gapDp))
-
-            // RIGHT-HAND UPCOMING VERTICAL POSTERS (2:3, always dimmed at DIMMED_WIDGET_ALPHA;
-            // clickable with mouse on Desktop to select that poster into the 16:9 spotlight card)
-            LazyRow(
-                state = rightRailListState,
-                userScrollEnabled = false,
-                contentPadding = PaddingValues(end = 1200.dp),
-                horizontalArrangement = Arrangement.spacedBy(gapDp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(224.dp)
-                    .clipToBounds()
-                    .alpha(if (safeIndex < items.lastIndex) DIMMED_WIDGET_ALPHA else 0f)
-                    .focusable(false)
-            ) {
-                itemsIndexed(
-                    items = items,
-                    key = { _, item -> "${title}_right_${item.id}" }
-                ) { posterIndex, posterItem ->
-                    Box(
-                        modifier = Modifier
-                            .width(150.dp)
-                            .height(224.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(TvPalette.SurfaceCard)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable {
-                                selectedIndex = posterIndex
-                                runCatching { rowFocusRequester?.requestFocus() }
+                    DesktopRowScrollButton(
+                        icon = KelpIconType.ARROW_RIGHT,
+                        enabled = canScrollRight,
+                        onClick = {
+                            coroutineScope.launch {
+                                val target = (rowListState.firstVisibleItemIndex + 3).coerceAtMost(items.lastIndex)
+                                rowListState.animateScrollToItem(target)
                             }
-                    ) {
-                        TvAsyncPoster(
-                            url = posterItem.posterUrl ?: posterItem.backdropUrl,
-                            contentDescription = null,
-                            httpClient = httpClient,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                        }
+                    )
                 }
             }
         }
 
-        // Metadata Tags + Short Synopsis directly under the left-pinned expanded card
-        // Dimmed when focus is in the top bar / keyboard, lights up to 1.0f when this row is focused
-        if (isExpandedPreview) {
-            val seasonCount = activeItem.tmdbId?.let { seasonCountMap[it] }
-            TvFocusedMediaMetadataBlock(
-                item = activeItem,
-                seasonCount = seasonCount,
-                modifier = Modifier
-                    .padding(start = leftAnchorMargin, end = 48.dp, top = 14.dp)
-                    .alpha(metadataTextAlpha)
-            )
+        // Uniform Horizontal 16:9 Media Cards Row
+        LazyRow(
+            state = rowListState,
+            userScrollEnabled = true,
+            contentPadding = PaddingValues(start = leftAnchorMargin, end = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(
+                items = items,
+                key = { _, item -> "${title}_horiz_${item.id}" }
+            ) { itemIndex, item ->
+                val clearLogoKey = item.tmdbId?.let { "${item.type.name}:$it" }
+                val clearLogoUrl = clearLogoKey?.let { clearLogoMap[it] }
+                val seasonCount = item.tmdbId?.let { seasonCountMap[it] }
+
+                LaunchedEffect(item.id) {
+                    onRequestClearLogo(item)
+                    if (item.type == MediaType.SERIES) {
+                        onRequestSeasonCount(item)
+                    }
+                }
+
+                DesktopHorizontalMediaCard(
+                    item = item,
+                    clearLogoUrl = clearLogoUrl,
+                    seasonCount = seasonCount,
+                    httpClient = httpClient,
+                    focusRequester = itemFocusRequesters.getOrNull(itemIndex),
+                    onFocusChanged = { focused ->
+                        onRowFocusChanged(focused)
+                    },
+                    onKeyLeft = {
+                        if (itemIndex > 0) {
+                            val prevIdx = itemIndex - 1
+                            coroutineScope.launch {
+                                rowListState.animateScrollToItem((prevIdx - 1).coerceAtLeast(0))
+                            }
+                            runCatching { itemFocusRequesters.getOrNull(prevIdx)?.requestFocus() }
+                            true
+                        } else if (leftExitFocusRequester != null) {
+                            runCatching { leftExitFocusRequester.requestFocus() }
+                            true
+                        } else {
+                            true
+                        }
+                    },
+                    onKeyRight = {
+                        if (itemIndex < items.lastIndex) {
+                            val nextIdx = itemIndex + 1
+                            coroutineScope.launch {
+                                rowListState.animateScrollToItem((nextIdx - 1).coerceAtLeast(0))
+                            }
+                            runCatching { itemFocusRequesters.getOrNull(nextIdx)?.requestFocus() }
+                            true
+                        } else {
+                            true
+                        }
+                    },
+                    onKeyUp = {
+                        if (onMoveRowUp != null) {
+                            onMoveRowUp()
+                            true
+                        } else if (isFirstRow && topBarActiveTabFocusRequester != null) {
+                            runCatching { topBarActiveTabFocusRequester.requestFocus() }
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    onKeyDown = {
+                        if (onMoveRowDown != null) {
+                            onMoveRowDown()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    onClick = { onItemClick(item) }
+                )
+            }
         }
     }
 }
 
 /**
- * Metadata tags row (`Drama • 2024 • 2 řady • 84 %`) + 2–3 line synopsis
- * displayed directly underneath the left-pinned focused card.
+ * Desktop Horizontal (`16:9`) Media Widget (`320.dp` wide):
+ * - Top `320.dp × 180.dp` (`16:9`) backdrop thumbnail with smooth dark bottom gradient,
+ *   Clear Art logo (or bold title fallback), and rating/type badge.
+ * - Bottom metadata block with crisp title, tags (`Žánr • Rok • Řady • Hodnocení %`), and 2-line overview.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun DesktopHorizontalMediaCard(
+    item: MediaSummary,
+    clearLogoUrl: String?,
+    seasonCount: Int?,
+    httpClient: HttpClient,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
+    onKeyLeft: () -> Boolean = { false },
+    onKeyRight: () -> Boolean = { false },
+    onKeyUp: () -> Boolean = { false },
+    onKeyDown: () -> Boolean = { false },
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    var isFocused by remember { mutableStateOf(false) }
+    val isActive = isHovered || (DesktopInputMode.isKeyboard && isFocused)
+
+    val scale by animateFloatAsState(
+        targetValue = if (isActive) 1.03f else 1.0f,
+        animationSpec = tween(durationMillis = 140),
+        label = "desktopHorizontalCardScale"
+    )
+
+    val cardShape = RoundedCornerShape(10.dp)
+    val borderStroke = if (isActive) {
+        BorderStroke(2.dp, Color.White)
+    } else {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+    }
+
+    val tags = remember(item, seasonCount) {
+        buildList {
+            val primaryGenres = item.genres.take(2)
+            if (primaryGenres.isNotEmpty()) {
+                add(primaryGenres.joinToString(" / "))
+            } else {
+                add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
+            }
+
+            if (item.year.isNotBlank()) {
+                add(item.year)
+            }
+
+            if (item.type == MediaType.SERIES && seasonCount != null && seasonCount > 0) {
+                val label = when {
+                    seasonCount == 1 -> "1 řada"
+                    seasonCount in 2..4 -> "$seasonCount řady"
+                    else -> "$seasonCount řad"
+                }
+                add(label)
+            }
+
+            if (item.voteAverage > 0.0) {
+                val pct = (item.voteAverage * 10.0).roundToInt().coerceIn(10, 99)
+                add("$pct %")
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(320.dp)
+            .padding(vertical = 4.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                onFocusChanged(state.isFocused)
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> onKeyLeft()
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> onKeyRight()
+                        KeyEvent.KEYCODE_DPAD_UP -> onKeyUp()
+                        KeyEvent.KEYCODE_DPAD_DOWN -> onKeyDown()
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            onClick()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+            .hoverable(interactionSource)
+            .focusable(interactionSource = interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 16:9 Horizontal Artwork Card
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .scale(scale)
+                .clip(cardShape)
+                .background(TvPalette.SurfaceCard, cardShape)
+                .border(borderStroke, cardShape)
+        ) {
+            TvAsyncPoster(
+                url = item.backdropUrl ?: item.posterUrl,
+                contentDescription = item.title,
+                titleFallback = item.title,
+                httpClient = httpClient,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Bottom dark gradient for Clear Art / Title legibility
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.18f),
+                                Color.Black.copy(alpha = 0.84f)
+                            )
+                        )
+                    )
+            )
+
+            // Top-right media type / rating badge
+            val badgeText = remember(item) {
+                if (item.voteAverage > 0.0) {
+                    "${(item.voteAverage * 10.0).roundToInt().coerceIn(10, 99)} %"
+                } else {
+                    if (item.type == MediaType.SERIES) "SERIÁL" else "FILM"
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Bottom-left Clear Art logo (or bold title fallback)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = 12.dp, end = 14.dp)
+                    .widthIn(max = 220.dp)
+            ) {
+                if (!clearLogoUrl.isNullOrBlank()) {
+                    KelpAsyncImage(
+                        url = clearLogoUrl,
+                        contentDescription = item.title,
+                        httpClient = httpClient,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .widthIn(max = 185.dp)
+                            .heightIn(max = 56.dp),
+                        fallbackContent = {
+                            Text(
+                                text = item.title,
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    )
+                } else {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Metadata block directly under the 16:9 card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = item.title,
+                color = if (isActive) Color.White else Color.White.copy(alpha = 0.92f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (tags.isNotEmpty()) {
+                Text(
+                    text = tags.joinToString("  •  "),
+                    color = TvPalette.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (item.overview.isNotBlank()) {
+                Text(
+                    text = item.overview,
+                    color = TvPalette.TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopRowScrollButton(
+    icon: KelpIconType,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    val bgColor = when {
+        !enabled -> Color(0xFF141414).copy(alpha = 0.45f)
+        isHovered -> Color.White
+        else -> Color(0xFF1F1F1F)
+    }
+    val iconColor = when {
+        !enabled -> Color.White.copy(alpha = 0.25f)
+        isHovered -> Color.Black
+        else -> Color.White
+    }
+
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(bgColor, CircleShape)
+            .border(
+                width = 1.dp,
+                color = if (enabled) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                shape = CircleShape
+            )
+            .then(
+                if (enabled) {
+                    Modifier
+                        .hoverable(interactionSource)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick
+                        )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        KelpIcon(
+            icon = icon,
+            color = iconColor,
+            size = 13.dp
+        )
+    }
+}
+
+/**
+ * Metadata tags row (`Drama • 2024 • 2 řady • 84 %`) + 2–3 line synopsis.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -736,13 +848,27 @@ internal fun TvFocusedMediaMetadataBlock(
     }
 
     Column(
-        modifier = modifier.widthIn(max = 460.dp),
+        modifier = modifier.widthIn(max = 520.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "•",
+                color = TvPalette.TextMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
             tags.forEachIndexed { index, tag ->
                 if (index > 0) {
                     Text(
@@ -754,7 +880,7 @@ internal fun TvFocusedMediaMetadataBlock(
                 }
                 Text(
                     text = tag,
-                    color = Color.White,
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )

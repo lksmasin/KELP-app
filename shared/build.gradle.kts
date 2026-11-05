@@ -69,6 +69,7 @@ kotlin {
             implementation(libs.androidx.tv.material)
         }
         jvmMain.dependencies {
+            implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutinesSwing)
             implementation(libs.sqldelight.sqlite.driver)
             implementation(libs.sqlite.jdbc)

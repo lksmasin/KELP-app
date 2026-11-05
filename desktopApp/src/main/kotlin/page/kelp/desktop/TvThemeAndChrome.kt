@@ -354,7 +354,9 @@ fun TvChromeScaffold(
                                 },
                                 onClick = {
                                     onSelectTab(tab)
-                                    runCatching { contentEntryFocusRequester.requestFocus() }
+                                    if (DesktopInputMode.isKeyboard) {
+                                        runCatching { contentEntryFocusRequester.requestFocus() }
+                                    }
                                 },
                                 modifier = Modifier
                                     .focusRequester(tabFocusRequesters[index])
@@ -535,7 +537,7 @@ fun TvChromeScaffold(
                                 closeSideMenu(returnFocusToTopBar = true)
                             },
                             modifier = Modifier
-                                .onFocusChanged { isItemFocused = it.isFocused }
+                                .tvActiveState { isItemFocused = it }
                                 .tvTrappedVerticalNavigation(
                                     index = idx,
                                     requesters = drawerItemRequesters,
@@ -588,7 +590,7 @@ fun TvChromeScaffold(
                             showAccountManagerModal = true
                         },
                         modifier = Modifier
-                            .onFocusChanged { isManageFocused = it.isFocused }
+                            .tvActiveState { isManageFocused = it }
                             .tvTrappedVerticalNavigation(
                                 index = manageIdx,
                                 requesters = drawerItemRequesters,
@@ -630,7 +632,7 @@ fun TvChromeScaffold(
                             onOpenSettings()
                         },
                         modifier = Modifier
-                            .onFocusChanged { isSettingsFocused = it.isFocused }
+                            .tvActiveState { isSettingsFocused = it }
                             .tvTrappedVerticalNavigation(
                                 index = settingsIdx,
                                 requesters = drawerItemRequesters,
@@ -670,7 +672,7 @@ fun TvChromeScaffold(
                             showAboutModal = true
                         },
                         modifier = Modifier
-                            .onFocusChanged { isAboutFocused = it.isFocused }
+                            .tvActiveState { isAboutFocused = it }
                             .tvTrappedVerticalNavigation(
                                 index = aboutIdx,
                                 requesters = drawerItemRequesters,
@@ -853,7 +855,7 @@ private fun TvAccountManagerModal(
                     onClick = row.onClick,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { isFocused = it.isFocused }
+                        .tvActiveState { isFocused = it }
                         .tvTrappedVerticalNavigation(
                             index = idx,
                             requesters = requesters
@@ -948,7 +950,7 @@ private fun TvAboutAppModal(
             TvAboutInfoRow(label = "Verze", value = "2.0.0 (Desktop)")
             TvAboutInfoRow(label = "Aktivní účet", value = activeProfileName)
             TvAboutInfoRow(label = "Přehrávač", value = "libmpv (JNA FFI) / Compose Desktop")
-            TvAboutInfoRow(label = "Rozhraní", value = "TV UI (Myš + Klávesnice)")
+            TvAboutInfoRow(label = "Rozhraní", value = "Desktop UI")
             TvAboutInfoRow(label = "Nainstalované doplňky", value = "$installedAddonsCount")
 
             Text(
@@ -963,7 +965,7 @@ private fun TvAboutAppModal(
                 onClick = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { isCloseFocused = it.isFocused }
+                    .tvActiveState { isCloseFocused = it }
                     .tvTrappedVerticalNavigation(
                         index = 0,
                         requesters = singleRequesterList
@@ -1276,8 +1278,9 @@ fun TvPosterCard(
         modifier = modifier
             .width(width)
             .height(height)
+            .onHoverChanged { if (it) onFocused() }
             .onFocusChanged { state ->
-                if (state.isFocused) onFocused()
+                if (state.isFocused && DesktopInputMode.isKeyboard) onFocused()
             }
     ) {
         TvAsyncPoster(
@@ -1315,8 +1318,9 @@ fun TvWideContinueCard(
         modifier = modifier
             .width(320.dp)
             .height(180.dp)
+            .onHoverChanged { if (it) onFocused() }
             .onFocusChanged { state ->
-                if (state.isFocused) onFocused()
+                if (state.isFocused && DesktopInputMode.isKeyboard) onFocused()
             }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {

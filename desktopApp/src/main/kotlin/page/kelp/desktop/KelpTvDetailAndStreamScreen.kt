@@ -260,9 +260,13 @@ fun TvMediaDetailScreen(
                     }
 
                     DetailViewStep.EPISODES -> {
+                        val seasons = remember(currentDetail.tvDetail) {
+                            currentDetail.tvDetail?.seasons?.filter { it.seasonNumber > 0 } ?: emptyList()
+                        }
                         TvDetailEpisodesStep(
                             seriesTitle = summary.title,
                             seasonNumber = currentDetail.selectedSeason,
+                            seasons = seasons,
                             initialEpisodeNumber = currentDetail.selectedEpisode,
                             episodes = currentDetail.episodes,
                             fallbackBackdropUrl = summary.backdropUrl ?: summary.posterUrl,
@@ -271,6 +275,9 @@ fun TvMediaDetailScreen(
                             episodeProgressMap = episodeProgressMap,
                             firstItemFocusRequester = primaryActionFocusRequester,
                             backButtonFocusRequester = backButtonFocusRequester,
+                            onSelectSeason = { seasonNum ->
+                                controller.selectSeasonInDetail(seasonNum)
+                            },
                             onSelectEpisode = { ep ->
                                 controller.openStreamSelectModal(
                                     season = currentDetail.selectedSeason,
@@ -305,8 +312,10 @@ private fun TvDetailOverviewStep(
     val secondaryActionFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(summary.id) {
-        delay(40)
-        runCatching { primaryActionFocusRequester.requestFocus() }
+        if (DesktopInputMode.isKeyboard) {
+            delay(40)
+            runCatching { primaryActionFocusRequester.requestFocus() }
+        }
     }
 
     val movieResumeSec = if (movieProgress?.status == WatchedStatus.IN_PROGRESS) {
@@ -482,8 +491,10 @@ private fun TvDetailSeasonsStep(
         if (seasons.isNotEmpty()) {
             val targetIdx = seasons.indexOfFirst { it.seasonNumber == selectedSeasonNumber }.coerceAtLeast(0)
             listState.scrollToItem(targetIdx)
-            delay(40)
-            runCatching { itemRequesters[targetIdx].requestFocus() }
+            if (DesktopInputMode.isKeyboard) {
+                delay(40)
+                runCatching { itemRequesters[targetIdx].requestFocus() }
+            }
         }
     }
 
@@ -620,14 +631,15 @@ private fun TvDetailSeasonsStep(
 
 /**
  * Step 3: Episodes List + Right Episode Preview.
- * Left column shows episodes of the selected season; right column displays the focused/hovered episode's
- * still image (16:9) and synopsis underneath.
+ * Left column shows episodes of the selected season; right column displays the hovered/selected episode's
+ * compact 16:9 still image (`310.dp × 174.dp`), metadata tags, synopsis, and play button underneath.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvDetailEpisodesStep(
     seriesTitle: String,
     seasonNumber: Int,
+    seasons: List<TvSeason>,
     initialEpisodeNumber: Int,
     episodes: List<TvEpisode>,
     fallbackBackdropUrl: String?,
@@ -636,6 +648,7 @@ private fun TvDetailEpisodesStep(
     episodeProgressMap: Map<Int, WatchedItem>,
     firstItemFocusRequester: FocusRequester,
     backButtonFocusRequester: FocusRequester,
+    onSelectSeason: (Int) -> Unit,
     onSelectEpisode: (TvEpisode) -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -653,8 +666,10 @@ private fun TvDetailEpisodesStep(
                 }.coerceAtLeast(0)
             focusedEpisodeIndex = targetIdx
             listState.scrollToItem(targetIdx)
-            delay(40)
-            runCatching { itemRequesters[targetIdx].requestFocus() }
+            if (DesktopInputMode.isKeyboard) {
+                delay(40)
+                runCatching { itemRequesters[targetIdx].requestFocus() }
+            }
         }
     }
 
@@ -662,23 +677,63 @@ private fun TvDetailEpisodesStep(
 
     Row(
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(36.dp)
+        horizontalArrangement = Arrangement.spacedBy(40.dp)
     ) {
-        // Left Column: Vertical List of Episodes
+        // Left Column: Vertical List of Episodes (+ quick season switcher pills for mouse users)
         Column(
             modifier = Modifier
-                .width(420.dp)
+                .width(430.dp)
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "$seriesTitle  •  Série $seasonNumber",
-                color = Color.White.copy(alpha = 0.65f),
+                color = Color.White.copy(alpha = 0.72f),
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (seasons.size > 1) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    itemsIndexed(seasons, key = { _, s -> "ep_s_pill_${s.seasonNumber}" }) { _, s ->
+                        val isCurrentSeason = s.seasonNumber == seasonNumber
+                        Surface(
+                            onClick = {
+                                if (!isCurrentSeason) {
+                                    onSelectSeason(s.seasonNumber)
+                                }
+                            },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (isCurrentSeason) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.07f),
+                                contentColor = Color.White,
+                                focusedContainerColor = Color.White,
+                                focusedContentColor = Color.Black
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = if (isCurrentSeason) {
+                                    Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)), RoundedCornerShape(6.dp))
+                                } else {
+                                    Border.None
+                                }
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
+                        ) {
+                            Text(
+                                text = "Série ${s.seasonNumber}",
+                                fontSize = 12.sp,
+                                fontWeight = if (isCurrentSeason) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             if (isLoading && episodes.isEmpty()) {
                 Box(
@@ -732,8 +787,11 @@ private fun TvDetailEpisodesStep(
                         }
 
                         ListItem(
-                            selected = false,
-                            onClick = { onSelectEpisode(ep) },
+                            selected = index == focusedEpisodeIndex,
+                            onClick = {
+                                focusedEpisodeIndex = index
+                                onSelectEpisode(ep)
+                            },
                             headlineContent = {
                                 Text(
                                     text = "${ep.episodeNumber}. $epName",
@@ -770,6 +828,11 @@ private fun TvDetailEpisodesStep(
                                     if (index == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier
                                 )
                                 .focusRequester(itemRequesters[index])
+                                .onHoverChanged { hovered ->
+                                    if (hovered) {
+                                        focusedEpisodeIndex = index
+                                    }
+                                }
                                 .onFocusChanged { state ->
                                     if (state.isFocused) {
                                         focusedEpisodeIndex = index
@@ -803,7 +866,7 @@ private fun TvDetailEpisodesStep(
             }
         }
 
-        // Right Column: Focused Episode Preview (Still Image + Synopsis underneath)
+        // Right Column: Compact Episode Preview (310x174 16:9 Still Image + Metadata + Synopsis + Play Button)
         if (focusedEpisode != null) {
             val focusedProgress = episodeProgressMap[focusedEpisode.episodeNumber]
             val focusedResumeSec = if (focusedProgress?.status == WatchedStatus.IN_PROGRESS) {
@@ -816,20 +879,20 @@ private fun TvDetailEpisodesStep(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .widthIn(max = 520.dp)
                     .fillMaxHeight()
-                    .padding(top = 28.dp),
+                    .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Episode Still Image (16:9) + Progress bar if rozkoukáno
+                // 1. Compact Episode Still Image (310.dp × 174.dp, 16:9) + Progress bar if rozkoukáno
                 val stillUrl = focusedEpisode.fullStillUrl ?: fallbackBackdropUrl
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 420.dp)
-                        .aspectRatio(16f / 9f)
+                        .width(310.dp)
+                        .height(174.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF141414))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
                 ) {
                     TvAsyncPoster(
                         url = stillUrl,
@@ -882,7 +945,7 @@ private fun TvDetailEpisodesStep(
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -896,11 +959,25 @@ private fun TvDetailEpisodesStep(
                 // 3. Episode Synopsis / Popisek underneath
                 Text(
                     text = focusedEpisode.overview.ifBlank { "Popis tohoto dílu není k dispozici." },
-                    color = Color.White.copy(alpha = 0.80f),
+                    color = Color.White.copy(alpha = 0.82f),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 500.dp)
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // 4. Direct Play Episode button for mouse convenience
+                TvMonochromeActionButton(
+                    label = if (focusedIsInProgress) {
+                        "Pokračovat od ${formatResumeClock(focusedResumeSec)}"
+                    } else {
+                        "Přehrát díl $epCode"
+                    },
+                    icon = KelpIconType.PLAY,
+                    onClick = { onSelectEpisode(focusedEpisode) }
                 )
             }
         }
@@ -953,11 +1030,13 @@ fun TvStreamPickerOverlay(
     val streamItemRequesters = remember(filteredStreams.size) { List(filteredStreams.size) { FocusRequester() } }
 
     LaunchedEffect(filteredStreams.size, isLoading) {
-        delay(50)
-        if (filteredStreams.isNotEmpty()) {
-            runCatching { streamItemRequesters[0].requestFocus() }
-        } else {
-            runCatching { filterFocusRequesters[0].requestFocus() }
+        if (DesktopInputMode.isKeyboard) {
+            delay(50)
+            if (filteredStreams.isNotEmpty()) {
+                runCatching { streamItemRequesters[0].requestFocus() }
+            } else {
+                runCatching { filterFocusRequesters[0].requestFocus() }
+            }
         }
     }
 

@@ -976,7 +976,12 @@ class KelpAppController(
                 it.startsWith("http://", ignoreCase = true) ||
                     it.startsWith("https://", ignoreCase = true) ||
                     it.startsWith("file://", ignoreCase = true) ||
-                    it.startsWith("content://", ignoreCase = true)
+                    it.startsWith("content://", ignoreCase = true) ||
+                    it.startsWith("rtsp://", ignoreCase = true) ||
+                    it.startsWith("rtmp://", ignoreCase = true) ||
+                    it.startsWith("udp://", ignoreCase = true) ||
+                    it.startsWith("av://", ignoreCase = true) ||
+                    it.startsWith("/")
             }.orEmpty()
 
             playerBackend.open(
