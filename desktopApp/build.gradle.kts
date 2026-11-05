@@ -10,6 +10,8 @@ dependencies {
     implementation(project(":shared"))
 
     implementation(compose.desktop.currentOs)
+    implementation(libs.compose.material3)
+    implementation(libs.ktor.client.core)
     implementation(libs.kotlinx.coroutinesSwing)
     implementation(libs.jna)
     implementation(libs.jna.platform)

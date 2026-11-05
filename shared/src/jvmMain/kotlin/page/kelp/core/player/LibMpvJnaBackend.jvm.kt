@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -13,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,6 +62,52 @@ class LibMpvJnaBackend(
 
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var isTvEpisodeMode: Boolean = false
+    var autoFrameRateEnabled: Boolean = true
+    var videoResizeMode: Int = 0
+        private set
+
+    fun setResizeMode(mode: Int) {
+        videoResizeMode = mode
+        val handle = mpvHandle ?: return
+        val lib = nativeLib ?: return
+        when (mode) {
+            1 -> { // Zoom / Crop
+                lib.mpv_set_property_string(handle, "panscan", "1.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "yes")
+            }
+            2 -> { // Fill / Stretch
+                lib.mpv_set_property_string(handle, "panscan", "0.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "no")
+            }
+            else -> { // Fit
+                lib.mpv_set_property_string(handle, "panscan", "0.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "yes")
+            }
+        }
+    }
+
+    fun pollPlaybackTick(deltaMs: Long = 500L) {
+        val current = _state.value
+        if (!current.isPlaying) return
+        val handle = mpvHandle
+        val lib = nativeLib
+        if (handle != null && lib != null) {
+            val timePosSec = lib.mpv_get_property_string(handle, "time-pos")?.toDoubleOrNull()
+            val durationSec = lib.mpv_get_property_string(handle, "duration")?.toDoubleOrNull()
+            if (timePosSec != null) {
+                val posMs = (timePosSec * 1000.0).toLong().coerceAtLeast(0L)
+                val durMs = if (durationSec != null && durationSec > 0.0) {
+                    (durationSec * 1000.0).toLong()
+                } else {
+                    current.durationMs
+                }
+                _state.value = current.copy(positionMs = posMs, durationMs = durMs)
+                return
+            }
+        }
+        val nextPos = (current.positionMs + deltaMs).coerceAtMost(current.durationMs)
+        _state.value = current.copy(positionMs = nextPos)
+    }
 
     init {
         val lib = nativeLib
@@ -253,13 +301,22 @@ actual fun PlatformVideoSurface(
     modifier: Modifier
 ) {
     val state by backend.state.collectAsState()
+    val mpvBackend = backend as? LibMpvJnaBackend
+
+    LaunchedEffect(state.isPlaying, mpvBackend) {
+        while (state.isPlaying && mpvBackend != null) {
+            delay(500L)
+            mpvBackend.pollPlaybackTick(500L)
+        }
+    }
+
     Box(
-        modifier = modifier.fillMaxSize().background(Color(0xFF050507)),
+        modifier = modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = "${backend.backendName} • ${if (state.isPlaying) "Přehrávání" else "Pozastaveno"}",
-            color = Color(0xFF3A3A44)
+            color = Color(0xFF282828)
         )
     }
 }
