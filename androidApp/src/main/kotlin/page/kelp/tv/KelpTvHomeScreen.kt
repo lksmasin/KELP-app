@@ -33,8 +33,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -97,6 +99,7 @@ private const val DIMMED_TEXT_ALPHA = 0.42f
 fun TvHomeDiscoveryScreen(
     controller: KelpAppController,
     filterType: MediaType? = null,
+    isScreenActive: Boolean = true,
     shouldRequestInitialFocus: Boolean = false,
     onInitialFocusConsumed: () -> Unit = {},
     onOpenMedia: (MediaSummary) -> Unit,
@@ -107,7 +110,12 @@ fun TvHomeDiscoveryScreen(
     val clearLogoMap = remember { mutableStateMapOf<String, String?>() }
     val seasonCountMap = remember { mutableStateMapOf<Int, Int?>() }
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
-    val firstWidgetFocusRequester = remember { FocusRequester() }
+    val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
+    val isTopBarFocused = LocalTvIsTopBarFocused.current
+    val fallbackFirstWidgetFocusRequester = remember { FocusRequester() }
+    val firstWidgetFocusRequester = contentEntryFocusRequester ?: fallbackFirstWidgetFocusRequester
+    val columnListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     val sections = remember(feed, filterType) {
         buildList {
@@ -185,13 +193,34 @@ fun TvHomeDiscoveryScreen(
         }
     }
 
-    var focusedSectionIndex by remember(sections) { mutableIntStateOf(-1) }
+    var focusedSectionIndex by remember { mutableIntStateOf(-1) }
+    var lastRememberedSectionIndex by remember { mutableIntStateOf(0) }
+    val activeEntryRowIndex = lastRememberedSectionIndex.coerceIn(0, (sections.size - 1).coerceAtLeast(0))
+    val rowFocusRequesters = remember(sections.size, firstWidgetFocusRequester, activeEntryRowIndex) {
+        List(sections.size) { idx ->
+            if (idx == activeEntryRowIndex) firstWidgetFocusRequester else FocusRequester()
+        }
+    }
+
+    LaunchedEffect(filterType) {
+        focusedSectionIndex = -1
+        lastRememberedSectionIndex = 0
+        runCatching { columnListState.scrollToItem(0) }
+    }
 
     if (sections.isEmpty()) {
+        LaunchedEffect(shouldRequestInitialFocus, isScreenActive) {
+            if (isScreenActive && shouldRequestInitialFocus) {
+                withFrameNanos { }
+                runCatching { firstWidgetFocusRequester.requestFocus() }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TvPalette.Background),
+                .background(TvPalette.Background)
+                .focusRequester(firstWidgetFocusRequester)
+                .focusable(),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -203,17 +232,51 @@ fun TvHomeDiscoveryScreen(
         return
     }
 
-    LaunchedEffect(shouldRequestInitialFocus, sections.isNotEmpty()) {
-        if (shouldRequestInitialFocus && sections.isNotEmpty() && sections.first().items.isNotEmpty()) {
-            withFrameNanos { }
-            runCatching {
-                firstWidgetFocusRequester.requestFocus()
-                onInitialFocusConsumed()
+    // Automatically focus the active row on initial launch AND whenever returning to this screen
+    // from Detail, Player, Settings, or another tab (whenever top bar does not hold focus).
+    LaunchedEffect(isScreenActive, shouldRequestInitialFocus, sections.isNotEmpty()) {
+        if (isScreenActive && !isTopBarFocused && sections.isNotEmpty() && sections.first().items.isNotEmpty()) {
+            val targetRow = lastRememberedSectionIndex.coerceIn(0, sections.lastIndex)
+            focusedSectionIndex = targetRow
+            if (columnListState.layoutInfo.visibleItemsInfo.none { it.index == targetRow }) {
+                runCatching { columnListState.scrollToItem(targetRow) }
+            }
+            for (attempt in 0 until 6) {
+                withFrameNanos { }
+                val focused = runCatching {
+                    rowFocusRequesters.getOrNull(targetRow)?.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (focused) {
+                    if (shouldRequestInitialFocus) {
+                        onInitialFocusConsumed()
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    fun moveFocusToRowImmediate(targetIdx: Int) {
+        focusedSectionIndex = targetIdx
+        lastRememberedSectionIndex = targetIdx
+        val isTargetComposed = columnListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+        if (isTargetComposed) {
+            runCatching { rowFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
+            coroutineScope.launch {
+                runCatching { columnListState.animateScrollToItem(targetIdx) }
+            }
+        } else {
+            coroutineScope.launch {
+                runCatching { columnListState.scrollToItem(targetIdx) }
+                withFrameNanos { }
+                runCatching { rowFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
             }
         }
     }
 
     LazyColumn(
+        state = columnListState,
         modifier = Modifier
             .fillMaxSize()
             .background(TvPalette.Background),
@@ -222,7 +285,7 @@ fun TvHomeDiscoveryScreen(
     ) {
         itemsIndexed(
             items = sections,
-            key = { sectionIndex, _ -> "tv_row_$sectionIndex" }
+            key = { sectionIndex, section -> "tv_row_${filterType?.name ?: "ALL"}_${section.id}_$sectionIndex" }
         ) { sectionIndex, section ->
             val isRowFocused = sectionIndex == focusedSectionIndex
 
@@ -231,7 +294,7 @@ fun TvHomeDiscoveryScreen(
                 items = section.items,
                 isFirstRow = sectionIndex == 0,
                 isRowFocused = isRowFocused,
-                isTopRowWhenNoneFocused = focusedSectionIndex == -1 && sectionIndex == 0,
+                isTopRowWhenNoneFocused = focusedSectionIndex == -1 && sectionIndex == lastRememberedSectionIndex.coerceIn(0, sections.lastIndex),
                 topBarActiveTabFocusRequester = topBarActiveTabFocusRequester,
                 httpClient = controller.httpClient,
                 clearLogoMap = clearLogoMap,
@@ -252,12 +315,26 @@ fun TvHomeDiscoveryScreen(
                 onRowFocusChanged = { hasFocus ->
                     if (hasFocus) {
                         focusedSectionIndex = sectionIndex
+                        lastRememberedSectionIndex = sectionIndex
                     } else if (focusedSectionIndex == sectionIndex) {
                         focusedSectionIndex = -1
                     }
                 },
                 onItemClick = onOpenMedia,
-                rowFocusRequester = if (sectionIndex == 0) firstWidgetFocusRequester else null
+                rowFocusRequester = rowFocusRequesters.getOrNull(sectionIndex),
+                onMoveRowUp = {
+                    if (sectionIndex == 0) {
+                        focusedSectionIndex = -1
+                        runCatching { topBarActiveTabFocusRequester?.requestFocus() }
+                    } else {
+                        moveFocusToRowImmediate(sectionIndex - 1)
+                    }
+                },
+                onMoveRowDown = {
+                    if (sectionIndex < sections.lastIndex) {
+                        moveFocusToRowImmediate(sectionIndex + 1)
+                    }
+                }
             )
         }
     }
@@ -291,7 +368,9 @@ internal fun TvLeftPinnedPosterRow(
     onItemClick: (MediaSummary) -> Unit,
     leftAnchorMargin: Dp = 56.dp,
     leftExitFocusRequester: FocusRequester? = null,
-    rowFocusRequester: FocusRequester? = null
+    rowFocusRequester: FocusRequester? = null,
+    onMoveRowUp: (() -> Unit)? = null,
+    onMoveRowDown: (() -> Unit)? = null
 ) {
     if (items.isEmpty()) return
 
@@ -443,8 +522,20 @@ internal fun TvLeftPinnedPosterRow(
                                 }
 
                                 KeyEvent.KEYCODE_DPAD_UP -> {
-                                    if (isFirstRow && topBarActiveTabFocusRequester != null) {
+                                    if (onMoveRowUp != null) {
+                                        onMoveRowUp()
+                                        true
+                                    } else if (isFirstRow && topBarActiveTabFocusRequester != null) {
                                         runCatching { topBarActiveTabFocusRequester.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+
+                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    if (onMoveRowDown != null) {
+                                        onMoveRowDown()
                                         true
                                     } else {
                                         false

@@ -1,35 +1,56 @@
 package page.kelp.tv
 
 import android.view.KeyEvent
+import androidx.annotation.OptIn
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -38,33 +59,68 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.model.MediaType
+import page.kelp.core.model.WatchedStatus
+import page.kelp.core.model.WatchedType
 import page.kelp.core.player.ExoPlayerSurfaceBackend
 import page.kelp.core.player.PlatformVideoSurface
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 
 private enum class TvPlayerModal {
     NONE,
-    TRACKS,
-    CHAPTERS,
-    VIDEO_SETTINGS,
-    STATS
+    AUDIO,
+    SUBTITLES,
+    EPISODES,
+    OPTIONS
 }
 
+private data class TvPlayerModalEntry(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val selected: Boolean,
+    val onSelect: () -> Unit
+)
+
+private data class TvPlayerChapter(
+    val index: Int,
+    val title: String,
+    val startMs: Long,
+    val fraction: Float
+)
+
+private data class TvBottomControlItem(
+    val id: String,
+    val label: String,
+    val icon: KelpIconType,
+    val onClick: () -> Unit
+)
+
 /**
- * Standalone Native Android TV 10-Foot Video Player & OSD.
- * Renders Media3 ExoPlayer directly into a hardware `SurfaceView` with Android 11+ Auto Frame Rate (`Surface.setFrameRate`)
- * and full D-pad remote control navigation (`DPAD_LEFT/RIGHT` seek, `MEDIA_PLAY_PAUSE`, `CAPTIONS`, `INFO`, `BACK`).
+ * Minimalist bottom-gradient Android TV Video Player & OSD:
+ * - Subtle dark gradient from the bottom of the screen only.
+ * - Top of OSD: Left-aligned smaller episode tag (`S1, E1 • Název epizody`) + large Movie/Series title below it;
+ *   Right-aligned circular icon buttons for Subtitles and Audio Track.
+ * - Center of OSD: Segmented timeline with chapter markers, vertical playhead, playhead-aligned current time
+ *   + play/pause state icon (`04:33 (||)`), and right-aligned remaining time (`-54:08`).
+ * - Bottom of OSD: Secondary transport & player controls (`-10 s`, `Pauza`, `+10 s`, `Stop`, `Díly`, `Možnosti přehrávače`)
+ *   that peek halfway from the bottom edge in a dark state until focused, when they smoothly slide up into full view.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvPlayerScreen(
     controller: KelpAppController,
@@ -74,30 +130,200 @@ fun TvPlayerScreen(
     val settings by controller.appSettings.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detail by controller.detailState.collectAsState()
+    val watchedItems by controller.storage.watchedItems.collectAsState()
 
+    val exoBackend = controller.playerBackend as? ExoPlayerSurfaceBackend
     val isTvEpisode = selectedMedia?.type == MediaType.SERIES
     val currentSeason = detail?.selectedSeason ?: 1
     val currentEpisode = detail?.selectedEpisode ?: 1
     val mainTitle = selectedMedia?.title ?: stream.title
 
+    val currentEpisodeObj = remember(detail?.episodes, currentEpisode) {
+        detail?.episodes?.firstOrNull { it.episodeNumber == currentEpisode }
+    }
+
+    val topHeaderSubline = remember(isTvEpisode, currentSeason, currentEpisode, currentEpisodeObj, selectedMedia, stream) {
+        if (isTvEpisode) {
+            val epName = currentEpisodeObj?.name?.takeIf { it.isNotBlank() }
+            if (epName != null) {
+                "S$currentSeason, E$currentEpisode  •  $epName"
+            } else {
+                "S$currentSeason, E$currentEpisode"
+            }
+        } else {
+            listOfNotNull(
+                selectedMedia?.year?.toString(),
+                stream.resolution.takeIf { it.isNotBlank() },
+                stream.codecs.takeIf { it.isNotBlank() }
+            ).joinToString("  •  ")
+        }
+    }
+
     var osdVisible by remember { mutableStateOf(true) }
     var activeModal by remember { mutableStateOf(TvPlayerModal.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
+    var resizeMode by remember {
+        mutableIntStateOf(exoBackend?.videoResizeMode ?: AspectRatioFrameLayout.RESIZE_MODE_FIT)
+    }
+
     val rootFocusRequester = remember { FocusRequester() }
+    val subtitlesBtnFocusRequester = remember { FocusRequester() }
+    val audioBtnFocusRequester = remember { FocusRequester() }
+    val seekBarFocusRequester = remember { FocusRequester() }
+    val errorExitFocusRequester = remember { FocusRequester() }
+
+    var isSeekBarFocused by remember { mutableStateOf(false) }
+    var focusedBottomIndex by remember { mutableIntStateOf(-1) }
+    var lastFocusedBottomIndex by remember { mutableIntStateOf(1) }
+    val isBottomRowFocused = focusedBottomIndex >= 0
 
     LaunchedEffect(settings.autoFrameRateEnabled) {
-        (controller.playerBackend as? ExoPlayerSurfaceBackend)?.autoFrameRateEnabled = settings.autoFrameRateEnabled
+        exoBackend?.autoFrameRateEnabled = settings.autoFrameRateEnabled
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { rootFocusRequester.requestFocus() }
-    }
-
-    LaunchedEffect(osdVisible, activeModal, playerState.isPlaying, lastInteractionTick) {
-        if (osdVisible && activeModal == TvPlayerModal.NONE && playerState.isPlaying) {
-            delay(4500L)
-            osdVisible = false
+    // Periodically save playback progress every 10 seconds while playing
+    LaunchedEffect(playerState.isPlaying, currentSeason, currentEpisode) {
+        while (playerState.isPlaying) {
+            delay(10_000L)
+            controller.saveCurrentPlaybackProgress(currentSeason, currentEpisode)
         }
+    }
+
+    // Auto-hide OSD after 5s of inactivity during active playback
+    LaunchedEffect(osdVisible, activeModal, playerState.isPlaying, playerState.errorMessage, lastInteractionTick) {
+        if (osdVisible && activeModal == TvPlayerModal.NONE && playerState.isPlaying && playerState.errorMessage == null) {
+            delay(5000L)
+            osdVisible = false
+            focusedBottomIndex = -1
+        }
+    }
+
+    // Focus management when switching between hidden OSD, visible OSD, error state, and modal
+    LaunchedEffect(osdVisible, activeModal, playerState.errorMessage != null) {
+        delay(40)
+        when {
+            playerState.errorMessage != null -> {
+                runCatching { errorExitFocusRequester.requestFocus() }
+            }
+            activeModal != TvPlayerModal.NONE -> {
+                // Modal handles its own internal focus
+            }
+            osdVisible -> {
+                focusedBottomIndex = -1
+                runCatching { seekBarFocusRequester.requestFocus() }
+            }
+            else -> {
+                focusedBottomIndex = -1
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    val resizeModeLabel = when (resizeMode) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Vyplnit (ořez)"
+        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Roztáhnout"
+        else -> "Přizpůsobit"
+    }
+
+    // Compute chapter markers along the timeline
+    val chapters = remember(playerState.durationMs) {
+        val dur = playerState.durationMs
+        if (dur <= 120_000L) {
+            emptyList()
+        } else {
+            // Divide into logical chapters (approx every 8 minutes, between 4 and 10 chapters)
+            val targetCount = (dur / 480_000L).toInt().coerceIn(4, 10)
+            val stepMs = dur / targetCount
+            (0 until targetCount).map { idx ->
+                val start = idx * stepMs
+                TvPlayerChapter(
+                    index = idx + 1,
+                    title = "Kapitola ${idx + 1}",
+                    startMs = start,
+                    fraction = (start.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                )
+            }
+        }
+    }
+
+    val activeChapter = remember(chapters, playerState.positionMs) {
+        chapters.lastOrNull { playerState.positionMs >= it.startMs }
+    }
+
+    val bottomControls = remember(
+        playerState.isPlaying,
+        isTvEpisode,
+        currentSeason,
+        currentEpisode
+    ) {
+        buildList {
+            add(
+                TvBottomControlItem(
+                    id = "rewind",
+                    label = "-10 s",
+                    icon = KelpIconType.SKIP_BACK,
+                    onClick = {
+                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                    }
+                )
+            )
+            add(
+                TvBottomControlItem(
+                    id = "play_pause",
+                    label = if (playerState.isPlaying) "Pauza" else "Přehrát",
+                    icon = if (playerState.isPlaying) KelpIconType.PAUSE else KelpIconType.PLAY,
+                    onClick = {
+                        controller.playerBackend.togglePlayPause()
+                    }
+                )
+            )
+            add(
+                TvBottomControlItem(
+                    id = "forward",
+                    label = "+10 s",
+                    icon = KelpIconType.SKIP_FORWARD,
+                    onClick = {
+                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                    }
+                )
+            )
+            add(
+                TvBottomControlItem(
+                    id = "stop",
+                    label = "Stop",
+                    icon = KelpIconType.STOP,
+                    onClick = {
+                        controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                    }
+                )
+            )
+            if (isTvEpisode) {
+                add(
+                    TvBottomControlItem(
+                        id = "episodes",
+                        label = "Díly",
+                        icon = KelpIconType.SERIES,
+                        onClick = {
+                            activeModal = TvPlayerModal.EPISODES
+                        }
+                    )
+                )
+            }
+            add(
+                TvBottomControlItem(
+                    id = "options",
+                    label = "Možnosti přehrávače",
+                    icon = KelpIconType.SLIDERS,
+                    onClick = {
+                        activeModal = TvPlayerModal.OPTIONS
+                    }
+                )
+            )
+        }
+    }
+
+    val bottomControlRequesters = remember(bottomControls.size) {
+        List(bottomControls.size) { FocusRequester() }
     }
 
     Box(
@@ -107,9 +333,7 @@ fun TvPlayerScreen(
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
-                    return@onPreviewKeyEvent false
-                }
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 lastInteractionTick++
                 val keyCode = event.nativeKeyEvent.keyCode
 
@@ -122,64 +346,51 @@ fun TvPlayerScreen(
                 }
 
                 when (keyCode) {
-                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                        if (osdVisible) {
-                            osdVisible = false
+                    KeyEvent.KEYCODE_BACK,
+                    KeyEvent.KEYCODE_ESCAPE -> {
+                        if (osdVisible && playerState.errorMessage == null) {
+                            if (isBottomRowFocused) {
+                                focusedBottomIndex = -1
+                                runCatching { seekBarFocusRequester.requestFocus() }
+                            } else {
+                                osdVisible = false
+                            }
+                            true
                         } else {
                             controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                            true
                         }
-                        true
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_SPACE -> {
                         controller.playerBackend.togglePlayPause()
                         osdVisible = true
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        controller.playerBackend.seekTo(playerState.positionMs + 30_000L)
-                        osdVisible = true
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        controller.playerBackend.seekTo((playerState.positionMs - 30_000L).coerceAtLeast(0L))
-                        osdVisible = true
-                        true
-                    }
-                    KeyEvent.KEYCODE_CAPTIONS -> {
-                        osdVisible = true
-                        activeModal = TvPlayerModal.TRACKS
-                        true
-                    }
-                    KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_MENU -> {
-                        osdVisible = !osdVisible
-                        true
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER -> {
+                        if (!osdVisible && playerState.errorMessage == null) {
+                            osdVisible = true
+                            true
+                        } else false
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!osdVisible) {
+                        if (!osdVisible && playerState.errorMessage == null) {
                             controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
                             osdVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!osdVisible) {
+                        if (!osdVisible && playerState.errorMessage == null) {
                             controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
                             osdVisible = true
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (!osdVisible) {
-                            if (playerState.activeIntroChapter != null) {
-                                controller.playerBackend.skipIntro()
-                            } else {
-                                osdVisible = true
-                            }
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (!osdVisible) {
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (!osdVisible && playerState.errorMessage == null) {
                             osdVisible = true
                             true
                         } else false
@@ -188,239 +399,456 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        // 1. Hardware SurfaceView Video Layer
+        // 1. Native Media3 PlayerView Video Layer
         PlatformVideoSurface(
             backend = controller.playerBackend,
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. External Subtitle Overlay
+        // 2. External Subtitle Overlay (for custom parsed cues)
         val subtitleText = playerState.activeSubtitleText
         if (!subtitleText.isNullOrBlank()) {
-            val subColor = when (settings.subtitleColorHex.uppercase()) {
-                "#FACC15", "#FFFF00" -> Color(0xFFFACC15)
-                "#38BDF8", "#00FFFF" -> Color(0xFF38BDF8)
-                "#4ADE80", "#00FF00" -> Color(0xFF4ADE80)
-                else -> Color.White
-            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
                         horizontal = 72.dp,
-                        vertical = if (osdVisible) 150.dp else settings.subtitleBottomOffsetDp.dp
+                        vertical = if (osdVisible) 210.dp else settings.subtitleBottomOffsetDp.dp
                     )
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Color.Black.copy(alpha = settings.subtitleBgOpacity.coerceIn(0f, 1f)))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = subtitleText,
-                    color = subColor,
+                    color = Color.White,
                     fontSize = settings.subtitleFontSizeSp.coerceIn(18, 42).sp,
-                    fontWeight = if (settings.subtitleFontWeight == "bold") FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center
                 )
             }
         }
 
-        // 3. Prominent 10-Foot Skip Intro & Up Next Floating Action Prompts
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 48.dp, bottom = if (osdVisible) 185.dp else 52.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (playerState.activeIntroChapter != null) {
-                TvActionButton(
-                    text = "Přeskočit úvod (OK)",
-                    iconType = KelpIconType.SKIP_FORWARD,
-                    onClick = { controller.playerBackend.skipIntro() }
-                )
-            }
-            if (playerState.showUpNextPrompt && isTvEpisode) {
-                TvActionButton(
-                    text = "Další epizoda S${currentSeason.toString().padStart(2, '0')}E${(currentEpisode + 1).toString().padStart(2, '0')}",
-                    iconType = KelpIconType.SKIP_NEXT,
-                    containerColor = TvPalette.MatchGreen,
-                    contentColor = Color.Black,
-                    onClick = {
-                        controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
-                        controller.openStreamSelectModal(currentSeason, currentEpisode + 1)
+        // 3. Center Buffering or Error Status
+        if (playerState.errorMessage != null) {
+            val errorBackFocusRequester = remember { FocusRequester() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .padding(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.widthIn(max = 580.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Text(
+                        text = playerState.errorMessage ?: "Chyba přehrávání",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TvPlayerPillButton(
+                            label = "Vybrat jiný stream",
+                            icon = KelpIconType.MOVIE,
+                            dimmed = false,
+                            onClick = {
+                                controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                                controller.openStreamSelectModal(currentSeason, currentEpisode)
+                            },
+                            modifier = Modifier
+                                .focusRequester(errorExitFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_DOWN,
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> true
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            runCatching { errorBackFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                        TvPlayerPillButton(
+                            label = "Zpět",
+                            icon = KelpIconType.ARROW_LEFT,
+                            dimmed = false,
+                            onClick = { controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode) },
+                            modifier = Modifier
+                                .focusRequester(errorBackFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_DOWN,
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { errorExitFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
                     }
+                }
+            }
+        } else if (playerState.isBuffering) {
+            Box(
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Text(
+                    text = "Načítání streamu...",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
 
-        // 4. Full 10-Foot TV Transport OSD
-        if (osdVisible) {
+        // 4. Bottom-Gradient OSD (Inspired by Reference + Half-Peeking Bottom Controls Drawer)
+        if (osdVisible && playerState.errorMessage == null) {
+            val drawerSlideOffset by animateDpAsState(
+                targetValue = if (isBottomRowFocused) 0.dp else 22.dp,
+                animationSpec = tween(durationMillis = 220),
+                label = "drawerSlideOffset"
+            )
+            val drawerRowAlpha by animateFloatAsState(
+                targetValue = if (isBottomRowFocused) 1.0f else 0.42f,
+                animationSpec = tween(durationMillis = 220),
+                label = "drawerRowAlpha"
+            )
+            val bottomGradientAlpha by animateFloatAsState(
+                targetValue = if (isBottomRowFocused) 0.92f else 0.78f,
+                animationSpec = tween(durationMillis = 220),
+                label = "bottomGradientAlpha"
+            )
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
+                    .focusProperties {
+                        canFocus = activeModal == TvPlayerModal.NONE
+                    }
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xD9050508),
-                            0.25f to Color.Transparent,
-                            0.65f to Color.Transparent,
-                            1.0f to Color(0xEB050508)
+                            0.0f to Color.Transparent,
+                            0.42f to Color.Transparent,
+                            0.68f to Color.Black.copy(alpha = 0.45f),
+                            0.86f to Color.Black.copy(alpha = bottomGradientAlpha * 0.82f),
+                            1.0f to Color.Black.copy(alpha = bottomGradientAlpha)
                         )
                     )
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 48.dp, vertical = 28.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        TvSecondaryButton(
-                            text = "Zpět do detailu",
-                            iconType = KelpIconType.ARROW_LEFT,
-                            onClick = { controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode) }
-                        )
-                        Column {
-                            Text(
-                                text = mainTitle,
-                                color = Color.White,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${stream.sourceAddonName} (${stream.resolution}) • ${controller.playerBackend.backendName}",
-                                color = TvPalette.TextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (settings.autoFrameRateEnabled) {
-                            TvSpecPill("AFR 24p AKTIVNÍ", TvPalette.MatchGreen)
-                        }
-                        TvSpecPill("HW SURFACE", TvPalette.Gold4K)
-                        TvSpecPill(settings.hdrToneMappingMode.uppercase(), TvPalette.CyanHdr)
-                    }
-                }
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 48.dp, vertical = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .offset(y = drawerSlideOffset)
+                        .padding(horizontal = 56.dp)
+                        .padding(bottom = if (isBottomRowFocused) 26.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    val durationMs = playerState.durationMs.coerceAtLeast(1L)
-                    val progressFraction = (playerState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-
+                    // ROW 1: Left-aligned Episode/Metadata + Main Title | Right-aligned Subtitles & Audio Circular Buttons
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Text(
-                            text = formatTvDurationMs(playerState.positionMs),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.22f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progressFraction)
-                                    .background(TvPalette.Crimson)
-                            )
-                        }
-                        Text(
-                            text = formatTvDurationMs(playerState.durationMs),
-                            color = TvPalette.TextSecondary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            TvActionButton(
-                                text = if (playerState.isPlaying) "Pozastavit" else "Přehrát",
-                                iconType = if (playerState.isPlaying) KelpIconType.PAUSE else KelpIconType.PLAY,
-                                onClick = { controller.playerBackend.togglePlayPause() }
-                            )
-                            TvSecondaryButton(
-                                text = "-10s",
-                                iconType = KelpIconType.SKIP_BACK,
-                                onClick = {
-                                    controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
-                                }
-                            )
-                            TvSecondaryButton(
-                                text = "+10s",
-                                iconType = KelpIconType.SKIP_FORWARD,
-                                onClick = {
-                                    controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
-                                }
-                            )
-                            if (isTvEpisode) {
-                                TvSecondaryButton(
-                                    text = "Další díl",
-                                    iconType = KelpIconType.SKIP_NEXT,
-                                    onClick = {
-                                        controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
-                                        controller.openStreamSelectModal(currentSeason, currentEpisode + 1)
-                                    }
+                            if (topHeaderSubline.isNotBlank()) {
+                                Text(
+                                    text = topHeaderSubline,
+                                    color = Color.White.copy(alpha = 0.86f),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Text(
+                                text = mainTitle,
+                                color = Color.White,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TvSecondaryButton(
-                                text = "Zvuk a titulky",
-                                iconType = KelpIconType.SUBTITLES,
-                                isHighlighted = activeModal == TvPlayerModal.TRACKS,
-                                onClick = { activeModal = TvPlayerModal.TRACKS }
+                            TvPlayerCircleIconButton(
+                                icon = KelpIconType.SUBTITLES,
+                                onClick = { activeModal = TvPlayerModal.SUBTITLES },
+                                modifier = Modifier
+                                    .focusRequester(subtitlesBtnFocusRequester)
+                                    .onFocusChanged { if (it.isFocused) focusedBottomIndex = -1 }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> true
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                runCatching { audioBtnFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                runCatching { seekBarFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                             )
-                            TvSecondaryButton(
-                                text = "Kapitoly (${playerState.chapters.size})",
-                                iconType = KelpIconType.CHAPTERS,
-                                isHighlighted = activeModal == TvPlayerModal.CHAPTERS,
-                                onClick = { activeModal = TvPlayerModal.CHAPTERS }
+
+                            TvPlayerCircleIconButton(
+                                icon = KelpIconType.AUDIO_WAVE,
+                                onClick = { activeModal = TvPlayerModal.AUDIO },
+                                modifier = Modifier
+                                    .focusRequester(audioBtnFocusRequester)
+                                    .onFocusChanged { if (it.isFocused) focusedBottomIndex = -1 }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                runCatching { subtitlesBtnFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                runCatching { seekBarFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                             )
-                            TvSecondaryButton(
-                                text = "Obraz & AFR",
-                                iconType = KelpIconType.SLIDERS,
-                                isHighlighted = activeModal == TvPlayerModal.VIDEO_SETTINGS,
-                                onClick = { activeModal = TvPlayerModal.VIDEO_SETTINGS }
+                        }
+                    }
+
+                    // ROW 2: Timeline with Chapter Markers, Playhead, Current Time + Playback Status Icon, and Remaining Time
+                    val durationMs = playerState.durationMs.coerceAtLeast(1L)
+                    val progressFraction = if (playerState.durationMs > 0L) {
+                        (playerState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    val remainingMs = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(seekBarFocusRequester)
+                            .onFocusChanged { state ->
+                                isSeekBarFocused = state.isFocused
+                                if (state.isFocused) {
+                                    focusedBottomIndex = -1
+                                }
+                            }
+                            .focusable()
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                        runCatching { subtitlesBtnFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        val targetIdx = lastFocusedBottomIndex.coerceIn(0, bottomControlRequesters.lastIndex)
+                                        focusedBottomIndex = targetIdx
+                                        runCatching { bottomControlRequesters[targetIdx].requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_CENTER,
+                                    KeyEvent.KEYCODE_ENTER -> {
+                                        controller.playerBackend.togglePlayPause()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Custom Canvas Timeline Track with Chapter Gaps & Playhead Line
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            val barHeight = if (isSeekBarFocused) 7.dp.toPx() else 5.dp.toPx()
+                            val barTop = (h - barHeight) / 2f
+                            val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
+
+                            // Base Track
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = if (isSeekBarFocused) 0.32f else 0.22f),
+                                topLeft = Offset(0f, barTop),
+                                size = Size(w, barHeight),
+                                cornerRadius = corner
                             )
-                            TvSecondaryButton(
-                                text = "Statistiky",
-                                iconType = KelpIconType.INFO,
-                                isHighlighted = activeModal == TvPlayerModal.STATS,
-                                onClick = { activeModal = TvPlayerModal.STATS }
+
+                            // Filled Progress Track
+                            val fillW = (w * progressFraction).coerceIn(0f, w)
+                            if (fillW > 0f) {
+                                drawRoundRect(
+                                    color = if (isSeekBarFocused) Color.White else Color.White.copy(alpha = 0.82f),
+                                    topLeft = Offset(0f, barTop),
+                                    size = Size(fillW, barHeight),
+                                    cornerRadius = corner
+                                )
+                            }
+
+                            // Chapter Markers (Crisp dark segment gaps along the timeline)
+                            val gapWidth = 2.5.dp.toPx()
+                            chapters.drop(1).forEach { chapter ->
+                                val cx = (w * chapter.fraction).coerceIn(0f, w)
+                                drawRect(
+                                    color = Color.Black.copy(alpha = 0.88f),
+                                    topLeft = Offset((cx - gapWidth / 2f).coerceAtLeast(0f), barTop - 1f),
+                                    size = Size(gapWidth, barHeight + 2f)
+                                )
+                            }
+
+                            // Playhead Vertical Indicator
+                            val playheadWidth = if (isSeekBarFocused) 3.dp.toPx() else 2.dp.toPx()
+                            val playheadHeight = if (isSeekBarFocused) 15.dp.toPx() else 11.dp.toPx()
+                            val playheadX = fillW.coerceIn(playheadWidth / 2f, (w - playheadWidth / 2f).coerceAtLeast(0f))
+                            drawRoundRect(
+                                color = Color.White,
+                                topLeft = Offset(playheadX - playheadWidth / 2f, (h - playheadHeight) / 2f),
+                                size = Size(playheadWidth, playheadHeight),
+                                cornerRadius = CornerRadius(playheadWidth / 2f, playheadWidth / 2f)
+                            )
+                        }
+
+                        // Below Timeline: Playhead-aligned Current Time + Play/Pause Badge & Right-aligned Remaining Time
+                        BoxWithConstraints(
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val indicatorOffset = (maxWidth * progressFraction - 34.dp)
+                                .coerceIn(0.dp, (maxWidth - 190.dp).coerceAtLeast(0.dp))
+
+                            Row(
+                                modifier = Modifier.offset(x = indicatorOffset),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Text(
+                                    text = formatTvDurationMs(playerState.positionMs),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                // Circular Playback Status Badge (Pause / Play icon)
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, Color.White, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    KelpIcon(
+                                        icon = if (playerState.isPlaying) KelpIconType.PAUSE else KelpIconType.PLAY,
+                                        color = Color.White,
+                                        size = 9.dp
+                                    )
+                                }
+
+                                if (activeChapter != null && isSeekBarFocused) {
+                                    Text(
+                                        text = "•  ${activeChapter.title}",
+                                        color = Color.White.copy(alpha = 0.68f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "-${formatTvDurationMs(remainingMs)}",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                    }
+
+                    // ROW 3: Half-Hidden Dark Controls Row that Slides Up & Illuminates When Focused
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .alpha(drawerRowAlpha),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        bottomControls.forEachIndexed { idx, item ->
+                            TvPlayerPillButton(
+                                label = item.label,
+                                icon = item.icon,
+                                dimmed = !isBottomRowFocused,
+                                onClick = item.onClick,
+                                modifier = Modifier
+                                    .focusRequester(bottomControlRequesters[idx])
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) {
+                                            focusedBottomIndex = idx
+                                            lastFocusedBottomIndex = idx
+                                        }
+                                    }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                focusedBottomIndex = -1
+                                                runCatching { seekBarFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> true
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (idx > 0) {
+                                                    runCatching { bottomControlRequesters[idx - 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (idx < bottomControls.lastIndex) {
+                                                    runCatching { bottomControlRequesters[idx + 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                             )
                         }
                     }
@@ -428,187 +856,366 @@ fun TvPlayerScreen(
             }
         }
 
-        // 5. TV Player Modal Panels (Audio/Subtitles, Chapters, Video Settings, Stats)
+        // 5. Modal Overlay for Audio, Subtitles, Episodes, and Player Options
         if (activeModal != TvPlayerModal.NONE) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xD9050508))
-                    .padding(horizontal = 88.dp, vertical = 48.dp),
-                contentAlignment = Alignment.Center
+            val modalTitle = when (activeModal) {
+                TvPlayerModal.AUDIO -> "Zvuková stopa"
+                TvPlayerModal.SUBTITLES -> "Titulky"
+                TvPlayerModal.EPISODES -> "Díly (${currentSeason}. série)"
+                TvPlayerModal.OPTIONS -> "Možnosti přehrávače"
+                TvPlayerModal.NONE -> ""
+            }
+
+            val modalEntries = remember(
+                activeModal,
+                playerState.audioTracks,
+                playerState.subtitleTracks,
+                playerState.selectedAudioIndex,
+                playerState.selectedSubtitleIndex,
+                detail?.episodes,
+                watchedItems,
+                selectedMedia?.tmdbId,
+                currentSeason,
+                currentEpisode,
+                resizeMode,
+                resizeModeLabel,
+                settings.autoFrameRateEnabled,
+                chapters,
+                activeChapter
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(TvPalette.Surface)
-                        .border(1.5.dp, TvPalette.Crimson, RoundedCornerShape(20.dp))
-                        .padding(28.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = when (activeModal) {
-                                TvPlayerModal.TRACKS -> "Zvukové stopy a titulky (SRT / VTT / ASS)"
-                                TvPlayerModal.CHAPTERS -> "Kapitoly videa"
-                                TvPlayerModal.VIDEO_SETTINGS -> "Nastavení obrazu, AFR a titulků"
-                                TvPlayerModal.STATS -> "Technické informace o přehrávání"
-                                TvPlayerModal.NONE -> ""
-                            },
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        TvSecondaryButton(
-                            text = "Zavřít (ZPĚT)",
-                            iconType = KelpIconType.CLOSE,
-                            onClick = { activeModal = TvPlayerModal.NONE }
-                        )
-                    }
-
-                    when (activeModal) {
-                        TvPlayerModal.TRACKS -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(24.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "Zvukové stopy (${playerState.audioTracks.size})",
-                                        color = TvPalette.CrimsonBright,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    LazyColumn(
-                                        modifier = Modifier.height(230.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        items(
-                                            items = playerState.audioTracks,
-                                            key = { "tv_aud_${it.index}" }
-                                        ) { track ->
-                                            val selected = playerState.selectedAudioIndex == track.index
-                                            TvModalOptionRow(
-                                                title = track.title,
-                                                subtitle = "${track.language.uppercase()} • ${track.codec} • ${track.channels}ch",
-                                                selected = selected,
-                                                onClick = { controller.playerBackend.selectAudioTrack(track.index) }
-                                            )
-                                        }
-                                    }
+                when (activeModal) {
+                    TvPlayerModal.AUDIO -> {
+                        playerState.audioTracks.map { track ->
+                            val details = listOfNotNull(
+                                track.language.uppercase().takeIf { it.isNotBlank() && it != "UND" },
+                                track.codec.takeIf { it.isNotBlank() },
+                                "${track.channels}ch"
+                            ).joinToString("  •  ")
+                            TvPlayerModalEntry(
+                                id = "aud_${track.index}",
+                                title = track.title,
+                                subtitle = details,
+                                selected = playerState.selectedAudioIndex == track.index,
+                                onSelect = {
+                                    controller.playerBackend.selectAudioTrack(track.index)
+                                    activeModal = TvPlayerModal.NONE
                                 }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "Titulky (${playerState.subtitleTracks.size})",
-                                        color = TvPalette.CrimsonBright,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    LazyColumn(
-                                        modifier = Modifier.height(230.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        item(key = "tv_sub_off") {
-                                            TvModalOptionRow(
-                                                title = "Vypnout titulky",
-                                                subtitle = "Bez zobrazení titulků",
-                                                selected = playerState.selectedSubtitleIndex < 0,
-                                                onClick = { controller.playerBackend.selectSubtitleTrack(-1) }
-                                            )
-                                        }
-                                        items(
-                                            items = playerState.subtitleTracks,
-                                            key = { "tv_sub_${it.index}_${it.id}" }
-                                        ) { sub ->
-                                            TvModalOptionRow(
-                                                title = sub.title,
-                                                subtitle = "${sub.language.uppercase()} • ${sub.format.name}",
-                                                selected = playerState.selectedSubtitleIndex == sub.index,
-                                                onClick = { controller.playerBackend.selectSubtitleTrack(sub.index) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            )
                         }
-
-                        TvPlayerModal.CHAPTERS -> {
-                            LazyColumn(
-                                modifier = Modifier.height(260.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(
-                                    items = playerState.chapters,
-                                    key = { "tv_chap_${it.startSeconds}" }
-                                ) { chap ->
-                                    TvModalOptionRow(
-                                        title = chap.title.ifBlank { "Kapitola" },
-                                        subtitle = "${formatTvDurationMs((chap.startSeconds * 1000).toLong())} – ${formatTvDurationMs(((chap.endSeconds ?: 0.0) * 1000).toLong())}",
-                                        selected = false,
-                                        onClick = {
-                                            controller.playerBackend.seekTo((chap.startSeconds * 1000.0).toLong())
+                    }
+                    TvPlayerModal.SUBTITLES -> {
+                        buildList {
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "sub_off",
+                                    title = "Vypnout titulky",
+                                    subtitle = "Bez zobrazení titulků",
+                                    selected = playerState.selectedSubtitleIndex < 0,
+                                    onSelect = {
+                                        controller.playerBackend.selectSubtitleTrack(-1)
+                                        activeModal = TvPlayerModal.NONE
+                                    }
+                                )
+                            )
+                            playerState.subtitleTracks.forEach { sub ->
+                                add(
+                                    TvPlayerModalEntry(
+                                        id = "sub_${sub.index}",
+                                        title = sub.title,
+                                        subtitle = sub.language.uppercase().takeIf { it != "UND" } ?: sub.format.name,
+                                        selected = playerState.selectedSubtitleIndex == sub.index,
+                                        onSelect = {
+                                            controller.playerBackend.selectSubtitleTrack(sub.index)
                                             activeModal = TvPlayerModal.NONE
                                         }
                                     )
-                                }
+                                )
                             }
                         }
-
-                        TvPlayerModal.VIDEO_SETTINGS -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    TvFilterChipWidget(
-                                        label = "Auto Frame Rate (AFR): ${if (settings.autoFrameRateEnabled) "ZAPNUTO" else "VYPNUTO"}",
-                                        selected = settings.autoFrameRateEnabled,
-                                        onClick = { controller.updateSettings { it.copy(autoFrameRateEnabled = !it.autoFrameRateEnabled) } }
-                                    )
-                                    TvFilterChipWidget(
-                                        label = "Audio Passthrough: ${if (settings.audioPassthroughEnabled) "ZAPNUTO" else "VYPNUTO"}",
-                                        selected = settings.audioPassthroughEnabled,
-                                        onClick = { controller.updateSettings { it.copy(audioPassthroughEnabled = !it.audioPassthroughEnabled) } }
-                                    )
-                                    TvFilterChipWidget(
-                                        label = "Velikost titulků: ${settings.subtitleFontSizeSp} sp",
-                                        selected = true,
-                                        onClick = {
-                                            val next = if (settings.subtitleFontSizeSp >= 38) 20 else settings.subtitleFontSizeSp + 4
-                                            controller.updateSettings { it.copy(subtitleFontSizeSp = next) }
-                                        }
-                                    )
+                    }
+                    TvPlayerModal.EPISODES -> {
+                        val episodes = detail?.episodes.orEmpty()
+                        val targetShowId = selectedMedia?.tmdbId ?: selectedMedia?.id?.hashCode()
+                        if (episodes.isNotEmpty()) {
+                            episodes.map { ep ->
+                                val epProgress = watchedItems.firstOrNull {
+                                    it.type == WatchedType.EPISODE &&
+                                        (it.showTmdbId == targetShowId || it.tmdbId == targetShowId) &&
+                                        it.seasonNumber == currentSeason &&
+                                        it.episodeNumber == ep.episodeNumber
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    listOf("auto", "bt.2390", "hable", "reinhard").forEach { mode ->
-                                        TvFilterChipWidget(
-                                            label = "HDR: $mode",
-                                            selected = settings.hdrToneMappingMode == mode,
-                                            onClick = { controller.updateSettings { it.copy(hdrToneMappingMode = mode) } }
-                                        )
+                                val epStatusLabel = when {
+                                    epProgress?.status == WatchedStatus.IN_PROGRESS && (epProgress.watchedDurationSeconds ?: 0) > 0 ->
+                                        "Rozkoukáno (${formatTvDurationMs((epProgress.watchedDurationSeconds ?: 0) * 1000L)})"
+                                    epProgress?.status == WatchedStatus.WATCHED -> "Zhlédnuto"
+                                    else -> null
+                                }
+                                val epRuntime = ep.runtime
+                                val epSubtitle = buildString {
+                                    if (epStatusLabel != null) {
+                                        append(epStatusLabel)
+                                    }
+                                    if (epRuntime != null && epRuntime > 0) {
+                                        if (isNotEmpty()) append("  •  ")
+                                        append("$epRuntime min")
+                                    }
+                                    if (ep.overview.isNotBlank()) {
+                                        if (isNotEmpty()) append("  •  ")
+                                        append(ep.overview)
                                     }
                                 }
+                                TvPlayerModalEntry(
+                                    id = "ep_${ep.seasonNumber}_${ep.episodeNumber}",
+                                    title = "E${ep.episodeNumber}  •  ${ep.name.ifBlank { "${ep.episodeNumber}. díl" }}",
+                                    subtitle = epSubtitle,
+                                    selected = ep.episodeNumber == currentEpisode,
+                                    onSelect = {
+                                        activeModal = TvPlayerModal.NONE
+                                        if (ep.episodeNumber != currentEpisode) {
+                                            controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                                            controller.openStreamSelectModal(currentSeason, ep.episodeNumber)
+                                        }
+                                    }
+                                )
+                            }
+                        } else {
+                            listOf(
+                                TvPlayerModalEntry(
+                                    id = "ep_next",
+                                    title = "Přehrát další díl (S$currentSeason, E${currentEpisode + 1})",
+                                    subtitle = "Vyhledat streamy pro následující epizodu",
+                                    selected = false,
+                                    onSelect = {
+                                        activeModal = TvPlayerModal.NONE
+                                        controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                                        controller.openStreamSelectModal(currentSeason, currentEpisode + 1)
+                                    }
+                                )
+                            )
+                        }
+                    }
+                    TvPlayerModal.OPTIONS -> {
+                        buildList {
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "opt_aspect",
+                                    title = "Poměr stran obrazu: $resizeModeLabel",
+                                    subtitle = "Přepnout mezi Přizpůsobit, Vyplnit (ořez) a Roztáhnout",
+                                    selected = false,
+                                    onSelect = {
+                                        val nextMode = when (resizeMode) {
+                                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                        }
+                                        resizeMode = nextMode
+                                        exoBackend?.setResizeMode(nextMode)
+                                    }
+                                )
+                            )
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "opt_afr",
+                                    title = "Automatická snímková frekvence (AFR)",
+                                    subtitle = if (settings.autoFrameRateEnabled) "Zapnuto" else "Vypnuto",
+                                    selected = settings.autoFrameRateEnabled,
+                                    onSelect = {
+                                        controller.updateSettings { current ->
+                                            current.copy(autoFrameRateEnabled = !current.autoFrameRateEnabled)
+                                        }
+                                    }
+                                )
+                            )
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "opt_change_stream",
+                                    title = "Vybrat jiný stream",
+                                    subtitle = listOfNotNull(
+                                        stream.resolution.takeIf { it.isNotBlank() },
+                                        stream.codecs.takeIf { it.isNotBlank() },
+                                        stream.sizeLabel.takeIf { it.isNotBlank() }
+                                    ).joinToString("  •  ").ifBlank { stream.title },
+                                    selected = false,
+                                    onSelect = {
+                                        activeModal = TvPlayerModal.NONE
+                                        controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                                        controller.openStreamSelectModal(currentSeason, currentEpisode)
+                                    }
+                                )
+                            )
+                            chapters.forEach { chapter ->
+                                add(
+                                    TvPlayerModalEntry(
+                                        id = "opt_chap_${chapter.index}",
+                                        title = chapter.title,
+                                        subtitle = "Přeskočit na čas ${formatTvDurationMs(chapter.startMs)}",
+                                        selected = activeChapter?.index == chapter.index,
+                                        onSelect = {
+                                            controller.playerBackend.seekTo(chapter.startMs)
+                                            activeModal = TvPlayerModal.NONE
+                                        }
+                                    )
+                                )
                             }
                         }
+                    }
+                    TvPlayerModal.NONE -> emptyList()
+                }
+            }
 
-                        TvPlayerModal.STATS -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Jádro přehrávače: ${controller.playerBackend.backendName}", color = Color.White, fontSize = 14.sp)
-                                Text("Zdroj: ${stream.sourceAddonName} (${stream.title})", color = TvPalette.TextSecondary, fontSize = 13.sp)
-                                Text("Pozice: ${formatTvDurationMs(playerState.positionMs)} / ${formatTvDurationMs(playerState.durationMs)}", color = TvPalette.TextSecondary, fontSize = 13.sp)
-                                Text("HW Dekodér: ${settings.hwDecMode} • AFR: ${if (settings.autoFrameRateEnabled) "Aktivní (${settings.afrTargetMode})" else "Vypnuto"}", color = TvPalette.MatchGreen, fontSize = 13.sp)
+            val closeModalFocusRequester = remember { FocusRequester() }
+            val entryFocusRequesters = remember(modalEntries.size) { List(modalEntries.size) { FocusRequester() } }
+
+            LaunchedEffect(activeModal, modalEntries.size) {
+                delay(40)
+                if (modalEntries.isNotEmpty()) {
+                    val selectedIdx = modalEntries.indexOfFirst { it.selected }.coerceAtLeast(0)
+                    runCatching { entryFocusRequesters[selectedIdx].requestFocus() }
+                } else {
+                    runCatching { closeModalFocusRequester.requestFocus() }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.90f)),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .widthIn(max = 580.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 36.dp, vertical = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = modalTitle,
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        TvPlayerPillButton(
+                            label = "Zavřít",
+                            icon = KelpIconType.CLOSE,
+                            dimmed = false,
+                            onClick = { activeModal = TvPlayerModal.NONE },
+                            modifier = Modifier
+                                .focusRequester(closeModalFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_LEFT,
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (entryFocusRequesters.isNotEmpty()) {
+                                                runCatching { entryFocusRequesters[0].requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                    }
+
+                    if (modalEntries.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp)
+                        ) {
+                            Text(
+                                text = "Pro tento stream nejsou k dispozici žádné položky.",
+                                color = Color.White.copy(alpha = 0.7f),
+                                fontSize = 14.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp)
+                        ) {
+                            itemsIndexed(modalEntries, key = { _, item -> item.id }) { index, entry ->
+                                ListItem(
+                                    selected = entry.selected,
+                                    onClick = entry.onSelect,
+                                    headlineContent = {
+                                        Text(
+                                            text = entry.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    supportingContent = if (entry.subtitle.isNotBlank()) {
+                                        {
+                                            Text(
+                                                text = entry.subtitle,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else null,
+                                    trailingContent = if (entry.selected) {
+                                        {
+                                            Text(
+                                                text = "Aktivní",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    } else null,
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = Color.White.copy(alpha = 0.08f),
+                                        contentColor = Color.White,
+                                        focusedContainerColor = Color.White,
+                                        focusedContentColor = Color.Black,
+                                        selectedContainerColor = Color.White.copy(alpha = 0.18f),
+                                        selectedContentColor = Color.White,
+                                        focusedSelectedContainerColor = Color.White,
+                                        focusedSelectedContentColor = Color.Black
+                                    ),
+                                    scale = ListItemDefaults.scale(focusedScale = 1.0f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(entryFocusRequesters[index])
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                            when (event.nativeKeyEvent.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                                    if (index > 0) {
+                                                        runCatching { entryFocusRequesters[index - 1].requestFocus() }
+                                                    } else {
+                                                        runCatching { closeModalFocusRequester.requestFocus() }
+                                                    }
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                    if (index < modalEntries.lastIndex) {
+                                                        runCatching { entryFocusRequesters[index + 1].requestFocus() }
+                                                    }
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_LEFT,
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                                else -> false
+                                            }
+                                        }
+                                )
                             }
                         }
-
-                        TvPlayerModal.NONE -> Unit
                     }
                 }
             }
@@ -616,63 +1223,106 @@ fun TvPlayerScreen(
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+/**
+ * Circular icon button used on the right side of the title row for Subtitles and Audio Track
+ * (matching the circular buttons in the reference design).
+ */
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvModalOptionRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit
+private fun TvPlayerCircleIconButton(
+    icon: KelpIconType,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+        shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) TvPalette.Crimson.copy(alpha = 0.24f) else TvPalette.SurfaceElevated,
-            focusedContainerColor = TvPalette.Crimson
+            containerColor = Color(0xFF181818).copy(alpha = 0.78f),
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))),
+            focusedBorder = Border.None
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        modifier = modifier
+            .size(44.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            KelpIcon(
+                icon = icon,
+                color = if (isFocused) Color.Black else Color.White,
+                size = 18.dp
+            )
+        }
+    }
+}
+
+/**
+ * Pill-shaped control button used in the peeking bottom drawer and modals.
+ */
+@kotlin.OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvPlayerPillButton(
+    label: String,
+    icon: KelpIconType?,
+    dimmed: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(50)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (dimmed) Color(0xFF121212).copy(alpha = 0.85f) else Color(0xFF1A1A1A).copy(alpha = 0.88f),
+            contentColor = if (dimmed) Color.White.copy(alpha = 0.65f) else Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                BorderStroke(1.dp, if (selected) TvPalette.Crimson else TvPalette.CardBorder),
-                shape = RoundedCornerShape(10.dp)
+                BorderStroke(
+                    1.dp,
+                    if (dimmed) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.22f)
+                )
             ),
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RoundedCornerShape(10.dp))
+            focusedBorder = Border.None
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f)
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier.onFocusChanged { isFocused = it.isFocused }
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    color = TvPalette.TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            if (icon != null) {
+                KelpIcon(
+                    icon = icon,
+                    color = when {
+                        isFocused -> Color.Black
+                        dimmed -> Color.White.copy(alpha = 0.65f)
+                        else -> Color.White
+                    },
+                    size = 14.dp
                 )
             }
-            if (selected) {
-                Text(
-                    text = "AKTIVNÍ",
-                    color = TvPalette.MatchGreen,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black
-                )
-            }
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

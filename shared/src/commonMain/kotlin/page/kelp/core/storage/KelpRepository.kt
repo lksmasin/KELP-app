@@ -270,7 +270,7 @@ class KelpStorageRepository(
     ): WatchedItem? {
         if (durationSeconds <= 0 || positionSeconds < 0) return null
         val progress = (positionSeconds.toDouble() / durationSeconds.toDouble()).coerceIn(0.0, 1.0)
-        if (progress < CompletionThresholds.MIN_PROGRESS_THRESHOLD && !externalSync) return null
+        if (positionSeconds < 5 && progress < CompletionThresholds.MIN_PROGRESS_THRESHOLD && !externalSync) return null
 
         val profileId = _activeProfile.value.id
         val itemId = if (type == WatchedType.MOVIE) {
@@ -282,7 +282,7 @@ class KelpStorageRepository(
         val existing = getWatchedItem(itemId)
         val now = currentTimeMillis()
         val isCompleted = CompletionThresholds.isCompleted(type, progress)
-        val status = if (isCompleted || existing?.status == WatchedStatus.WATCHED) {
+        val status = if (isCompleted) {
             WatchedStatus.WATCHED
         } else {
             WatchedStatus.IN_PROGRESS
@@ -492,12 +492,80 @@ class KelpStorageRepository(
         ) {
             bindString(0, profileId)
             bindString(1, entry.manifest.id)
-            bindString(2, json.encodeToString(AddonManifest.serializer(), entry.manifest))
+            bindString(2, json.encodeToString(InstalledAddonEntry.serializer(), entry))
             bindLong(3, if (entry.enabled) 1L else 0L)
             bindLong(4, entry.priority.toLong())
             bindString(5, entry.rawConfigJson)
             bindString(6, json.encodeToString(MapSerializer(String.serializer(), String.serializer()), entry.credentials))
         }
+    }
+
+    fun deleteInstalledAddon(addonId: String) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM installed_addons WHERE profile_id = ? AND addon_id = ?;",
+            2
+        ) {
+            bindString(0, profileId)
+            bindString(1, addonId)
+        }
+    }
+
+    fun loadInstalledAddons(): List<InstalledAddonEntry> {
+        val profileId = _activeProfile.value.id
+        val list = mutableListOf<InstalledAddonEntry>()
+        driver.executeQuery(
+            null,
+            """
+            SELECT manifest_json, enabled, priority, raw_config_json, credentials_json
+            FROM installed_addons
+            WHERE profile_id = ?
+            ORDER BY priority DESC;
+            """.trimIndent(),
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val rawJson = cursor.getString(0).orEmpty()
+                    val enabled = (cursor.getLong(1) ?: 1L) != 0L
+                    val priority = (cursor.getLong(2) ?: 100L).toInt()
+                    val rawConfig = cursor.getString(3)
+                    val credsJson = cursor.getString(4).orEmpty()
+                    val creds = runCatching {
+                        json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), credsJson)
+                    }.getOrDefault(emptyMap())
+
+                    val parsedEntry = runCatching {
+                        json.decodeFromString(InstalledAddonEntry.serializer(), rawJson)
+                    }.getOrElse {
+                        runCatching {
+                            val manifest = json.decodeFromString(AddonManifest.serializer(), rawJson)
+                            InstalledAddonEntry(
+                                manifest = manifest,
+                                enabled = enabled,
+                                priority = priority,
+                                rawConfigJson = rawConfig,
+                                credentials = creds
+                            )
+                        }.getOrNull()
+                    }
+                    if (parsedEntry != null) {
+                        list.add(
+                            parsedEntry.copy(
+                                enabled = enabled,
+                                priority = priority,
+                                rawConfigJson = rawConfig ?: parsedEntry.rawConfigJson,
+                                credentials = if (creds.isNotEmpty()) creds else parsedEntry.credentials
+                            )
+                        )
+                    }
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+        return list
     }
 
     private fun reloadProfileState() {

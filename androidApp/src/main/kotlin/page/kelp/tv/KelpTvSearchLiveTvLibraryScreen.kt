@@ -105,6 +105,7 @@ fun TvSearchScreen(
     val isLoading = searchState.isSearching
 
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
+    val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
     val keyboardEntryFocusRequester = remember { FocusRequester() }
     val firstResultPosterFocusRequester = remember { FocusRequester() }
 
@@ -144,6 +145,13 @@ fun TvSearchScreen(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
+                        .then(
+                            if (contentEntryFocusRequester != null) {
+                                Modifier.focusRequester(contentEntryFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .focusProperties {
                             if (topBarActiveTabFocusRequester != null) {
                                 up = topBarActiveTabFocusRequester

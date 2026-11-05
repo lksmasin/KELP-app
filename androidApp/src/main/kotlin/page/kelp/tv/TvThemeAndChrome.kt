@@ -124,6 +124,17 @@ enum class TvSectionTab(val label: String, val isIconOnly: Boolean = false) {
  */
 val LocalTvActiveTabFocusRequester = compositionLocalOf<FocusRequester?> { null }
 
+/**
+ * Provides the [FocusRequester] for the primary entry widget of the current screen content,
+ * so pressing D-pad Down from ANY tab in the top navigation bar deterministically focuses the content below.
+ */
+val LocalTvContentEntryFocusRequester = compositionLocalOf<FocusRequester?> { null }
+
+/**
+ * Indicates whether the top navigation [TabRow] currently holds focus.
+ */
+val LocalTvIsTopBarFocused = compositionLocalOf { false }
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun KelpTvTheme(content: @Composable () -> Unit) {
@@ -171,11 +182,11 @@ fun TvChromeScaffold(
     onOpenProfiles: () -> Unit = {},
     onOpenSettings: () -> Unit = { onSelectTab(TvSectionTab.SETTINGS) },
     installedAddonsCount: Int = 0,
+    isForegroundActive: Boolean = true,
     isMediaCenterMode: Boolean = false,
     onToggleMediaCenterMode: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var isSideMenuOpen by remember { mutableStateOf(false) }
     var showAccountManagerModal by remember { mutableStateOf(false) }
     var showAboutModal by remember { mutableStateOf(false) }
@@ -192,38 +203,73 @@ fun TvChromeScaffold(
     }
     val selectedIndex = visibleTabs.indexOf(activeTab).coerceAtLeast(0)
     val tabFocusRequesters = remember { List(visibleTabs.size) { FocusRequester() } }
-    val profileFocusRequester = remember { FocusRequester() }
-    val drawerFirstItemFocusRequester = remember { FocusRequester() }
+    val contentEntryFocusRequester = remember { FocusRequester() }
+    val drawerItemCount = profiles.size + 3
+    val drawerItemRequesters = remember(drawerItemCount) { List(drawerItemCount) { FocusRequester() } }
     var isTopTabRowFocused by remember { mutableStateOf(false) }
+    var doesChromeHaveFocus by remember { mutableStateOf(false) }
     val activeTabFocusRequester = tabFocusRequesters.getOrNull(selectedIndex)
+    val isAnyOverlayOpen = isSideMenuOpen || showAccountManagerModal || showAboutModal
+    var wasOverlayOpen by remember { mutableStateOf(false) }
 
-    fun openSideMenu() {
-        isSideMenuOpen = true
-        drawerState.setValue(DrawerValue.Open)
-    }
-
-    fun closeSideMenu(returnFocusToTopBar: Boolean = true) {
-        isSideMenuOpen = false
-        drawerState.setValue(DrawerValue.Closed)
-        if (returnFocusToTopBar) {
+    fun restoreMainFocus() {
+        val focusedContent = runCatching {
+            contentEntryFocusRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (!focusedContent) {
             runCatching { activeTabFocusRequester?.requestFocus() }
         }
     }
 
-    LaunchedEffect(isSideMenuOpen) {
+    fun openSideMenu() {
+        isSideMenuOpen = true
+    }
+
+    fun closeSideMenu(returnFocusToTopBar: Boolean = true) {
+        isSideMenuOpen = false
+        if (returnFocusToTopBar) {
+            restoreMainFocus()
+        }
+    }
+
+    LaunchedEffect(isSideMenuOpen, drawerItemRequesters) {
         if (isSideMenuOpen) {
             withFrameNanos { }
-            runCatching { drawerFirstItemFocusRequester.requestFocus() }
+            runCatching { drawerItemRequesters.firstOrNull()?.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(isAnyOverlayOpen) {
+        if (isAnyOverlayOpen) {
+            wasOverlayOpen = true
+        } else if (wasOverlayOpen) {
+            wasOverlayOpen = false
+            withFrameNanos { }
+            restoreMainFocus()
+        }
+    }
+
+    LaunchedEffect(isForegroundActive, activeTab) {
+        if (isForegroundActive && !isAnyOverlayOpen) {
+            for (attempt in 0 until 5) {
+                withFrameNanos { }
+                if (!doesChromeHaveFocus) {
+                    restoreMainFocus()
+                } else {
+                    break
+                }
+            }
         }
     }
 
     LaunchedEffect(selectedIndex) {
-        if (isTopTabRowFocused && !isSideMenuOpen && selectedIndex in tabFocusRequesters.indices) {
+        if (isTopTabRowFocused && !isAnyOverlayOpen && selectedIndex in tabFocusRequesters.indices) {
             runCatching { tabFocusRequesters[selectedIndex].requestFocus() }
         }
     }
 
-    BackHandler(enabled = isSideMenuOpen || showAccountManagerModal || showAboutModal) {
+    BackHandler(enabled = isAnyOverlayOpen) {
         when {
             showAboutModal -> showAboutModal = false
             showAccountManagerModal -> showAccountManagerModal = false
@@ -232,234 +278,43 @@ fun TvChromeScaffold(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            scrimBrush = Brush.horizontalGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = 0.94f),
-                    Color.Black.copy(alpha = 0.65f),
-                    Color.Transparent
-                )
-            ),
-            drawerContent = { drawerValue ->
-                if (drawerValue == DrawerValue.Open) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(340.dp)
-                            .background(TvPalette.BackgroundElevated)
-                            .padding(horizontal = 24.dp, vertical = 32.dp)
-                            .onPreviewKeyEvent { event ->
-                                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-                                ) {
-                                    closeSideMenu(returnFocusToTopBar = true)
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Active account header
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(bottom = 12.dp)
-                        ) {
-                            TvProfileAvatarSquare(
-                                size = 40.dp,
-                                backgroundColor = if (activeProfile?.isKids == true) TvPalette.MatchGreen else TvPalette.Crimson
-                            )
-                            Column {
-                                Text(
-                                    text = activeProfile?.name ?: "Hlavní profil",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (activeProfile?.isKids == true) "Dětský účet" else "Aktivní účet",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TvPalette.TextSecondary
-                                )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(TvPalette.Background)
+                .onFocusChanged { state ->
+                    doesChromeHaveFocus = state.hasFocus
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && isForegroundActive && !isAnyOverlayOpen && !doesChromeHaveFocus) {
+                        when (event.nativeKeyEvent.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP,
+                            KeyEvent.KEYCODE_DPAD_DOWN,
+                            KeyEvent.KEYCODE_DPAD_LEFT,
+                            KeyEvent.KEYCODE_DPAD_RIGHT,
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER -> {
+                                restoreMainFocus()
+                                true
                             }
+                            else -> false
                         }
-
-                        // 1. PŘEPÍNÁNÍ ÚČTU (Account Switcher)
-                        Text(
-                            text = "Přepnout účet",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TvPalette.TextMuted,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                        )
-
-                        profiles.forEachIndexed { idx, profile ->
-                            val isCurrent = profile.id == activeProfile?.id
-                            val itemModifier = if (idx == 0) {
-                                Modifier.focusRequester(drawerFirstItemFocusRequester)
-                            } else {
-                                Modifier
-                            }
-
-                            ListItem(
-                                selected = isCurrent,
-                                onClick = {
-                                    onSelectProfile(profile.id)
-                                    closeSideMenu(returnFocusToTopBar = true)
-                                },
-                                modifier = itemModifier,
-                                leadingContent = {
-                                    TvProfileAvatarSquare(
-                                        size = 24.dp,
-                                        backgroundColor = when {
-                                            profile.isKids -> TvPalette.MatchGreen
-                                            isCurrent -> TvPalette.Crimson
-                                            else -> Color(0xFF3A3A3A)
-                                        }
-                                    )
-                                },
-                                headlineContent = {
-                                    Text(
-                                        text = profile.name,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                supportingContent = if (profile.isKids) {
-                                    { Text(text = "Dětský profil", fontSize = 11.sp) }
-                                } else null,
-                                trailingContent = {
-                                    if (isCurrent) {
-                                        KelpIcon(
-                                            icon = KelpIconType.CHECK,
-                                            color = TvPalette.Crimson,
-                                            size = 16.dp
-                                        )
-                                    }
-                                },
-                                colors = ListItemDefaults.colors(
-                                    containerColor = Color.Transparent,
-                                    focusedContainerColor = Color.White,
-                                    selectedContainerColor = TvPalette.PillActive,
-                                    contentColor = Color.White,
-                                    focusedContentColor = Color.Black,
-                                    selectedContentColor = Color.White,
-                                    focusedSelectedContentColor = Color.Black
-                                )
-                            )
-                        }
-
-                        // Správa účtů / Přidat účet
-                        ListItem(
-                            selected = false,
-                            onClick = {
-                                closeSideMenu(returnFocusToTopBar = false)
-                                showAccountManagerModal = true
-                            },
-                            modifier = if (profiles.isEmpty()) {
-                                Modifier.focusRequester(drawerFirstItemFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                            leadingContent = {
-                                KelpIcon(
-                                    icon = KelpIconType.PLUS,
-                                    color = TvPalette.TextSecondary,
-                                    size = 18.dp
-                                )
-                            },
-                            headlineContent = {
-                                Text(text = "Spravovat účty")
-                            },
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                focusedContainerColor = Color.White,
-                                contentColor = TvPalette.TextSecondary,
-                                focusedContentColor = Color.Black
-                            )
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(TvPalette.Divider)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // 2. NASTAVENÍ
-                        ListItem(
-                            selected = activeTab == TvSectionTab.SETTINGS,
-                            onClick = {
-                                closeSideMenu(returnFocusToTopBar = false)
-                                onOpenSettings()
-                            },
-                            leadingContent = {
-                                KelpIcon(
-                                    icon = KelpIconType.SETTINGS,
-                                    color = TvPalette.TextSecondary,
-                                    size = 20.dp
-                                )
-                            },
-                            headlineContent = {
-                                Text(
-                                    text = "Nastavení",
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                focusedContainerColor = Color.White,
-                                selectedContainerColor = TvPalette.PillActive,
-                                contentColor = Color.White,
-                                focusedContentColor = Color.Black
-                            )
-                        )
-
-                        // 3. O APLIKACI
-                        ListItem(
-                            selected = showAboutModal,
-                            onClick = {
-                                closeSideMenu(returnFocusToTopBar = false)
-                                showAboutModal = true
-                            },
-                            leadingContent = {
-                                KelpIcon(
-                                    icon = KelpIconType.INFO,
-                                    color = TvPalette.TextSecondary,
-                                    size = 20.dp
-                                )
-                            },
-                            headlineContent = {
-                                Text(
-                                    text = "O aplikaci",
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                                focusedContainerColor = Color.White,
-                                contentColor = Color.White,
-                                focusedContentColor = Color.Black
-                            )
-                        )
+                    } else {
+                        false
                     }
                 }
-            }
+                .focusProperties {
+                    canFocus = isForegroundActive && !isAnyOverlayOpen
+                }
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(TvPalette.Background)
-            ) {
-                // Top Navigation Bar matching /home/masin/Stažené/netflix-ui-predloha.webp
+            // Top Navigation Bar (hidden on dedicated Settings screen so Up in Settings never switches tabs)
+            if (activeTab != TvSectionTab.SETTINGS) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 48.dp, vertical = 22.dp)
                 ) {
-                    // LEFT: Profile Icon (only reachable by pressing Left from the top TabRow)
+                    // LEFT: Profile Icon (never steals initial focus; opened by pressing Left from SEARCH tab or clicking)
                     Surface(
                         onClick = { openSideMenu() },
                         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
@@ -467,20 +322,11 @@ fun TvChromeScaffold(
                             containerColor = Color.Transparent,
                             focusedContainerColor = TvPalette.PillActive
                         ),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .focusRequester(profileFocusRequester)
                             .focusProperties {
-                                canFocus = isTopTabRowFocused && !isSideMenuOpen
-                                if (activeTabFocusRequester != null) {
-                                    right = activeTabFocusRequester
-                                }
-                            }
-                            .onFocusChanged { focusState ->
-                                if (focusState.isFocused && !isSideMenuOpen) {
-                                    openSideMenu()
-                                }
+                                canFocus = false
                             }
                     ) {
                         Row(
@@ -528,12 +374,44 @@ fun TvChromeScaffold(
                                         onSelectTab(tab)
                                     }
                                 },
-                                onClick = { onSelectTab(tab) },
+                                onClick = {
+                                    onSelectTab(tab)
+                                    runCatching { contentEntryFocusRequester.requestFocus() }
+                                },
                                 modifier = Modifier
                                     .focusRequester(tabFocusRequesters[index])
                                     .focusProperties {
-                                        if (index == 0) {
-                                            left = profileFocusRequester
+                                        canFocus = (isTopTabRowFocused || isSelected) && !isAnyOverlayOpen
+                                        down = contentEntryFocusRequester
+                                    }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                            when (event.nativeKeyEvent.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                    runCatching { contentEntryFocusRequester.requestFocus() }
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    if (index == 0) {
+                                                        openSideMenu()
+                                                    } else {
+                                                        runCatching { tabFocusRequesters[index - 1].requestFocus() }
+                                                    }
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    if (index < visibleTabs.lastIndex) {
+                                                        runCatching { tabFocusRequesters[index + 1].requestFocus() }
+                                                    }
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
                                         }
                                     },
                                 colors = TabDefaults.pillIndicatorTabColors(
@@ -575,16 +453,259 @@ fun TvChromeScaffold(
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
                 }
+            }
 
-                // Main Screen Content
-                CompositionLocalProvider(LocalTvActiveTabFocusRequester provides activeTabFocusRequester) {
+            // Main Screen Content
+            CompositionLocalProvider(
+                LocalTvActiveTabFocusRequester provides if (activeTab == TvSectionTab.SETTINGS) null else activeTabFocusRequester,
+                LocalTvContentEntryFocusRequester provides contentEntryFocusRequester,
+                LocalTvIsTopBarFocused provides isTopTabRowFocused
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    content()
+                }
+            }
+        }
+
+        // Side Navigation Menu Overlay (only mounted when explicitly opened)
+        if (isSideMenuOpen) {
+            val manageIdx = profiles.size
+            val settingsIdx = profiles.size + 1
+            val aboutIdx = profiles.size + 2
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.94f),
+                                Color.Black.copy(alpha = 0.65f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(340.dp)
+                        .background(Color(0xFF0A0A0A))
+                        .padding(horizontal = 24.dp, vertical = 32.dp)
+                        .focusProperties {
+                            canFocus = isSideMenuOpen && !showAccountManagerModal && !showAboutModal
+                        },
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Active account header
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    ) {
+                        TvProfileAvatarSquare(
+                            size = 36.dp,
+                            backgroundColor = Color(0xFF282828)
+                        )
+                        Column {
+                            Text(
+                                text = activeProfile?.name ?: "Hlavní profil",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (activeProfile?.isKids == true) "Dětský účet" else "Aktivní účet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TvPalette.TextSecondary
+                            )
+                        }
+                    }
+
+                    // 1. PŘEPÍNÁNÍ ÚČTU (Account Switcher)
+                    Text(
+                        text = "Přepnout účet",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TvPalette.TextMuted,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                    )
+
+                    profiles.forEachIndexed { idx, profile ->
+                        val isCurrent = profile.id == activeProfile?.id
+                        var isItemFocused by remember { mutableStateOf(false) }
+
+                        ListItem(
+                            selected = isCurrent,
+                            onClick = {
+                                onSelectProfile(profile.id)
+                                closeSideMenu(returnFocusToTopBar = true)
+                            },
+                            modifier = Modifier
+                                .onFocusChanged { isItemFocused = it.isFocused }
+                                .tvTrappedVerticalNavigation(
+                                    index = idx,
+                                    requesters = drawerItemRequesters,
+                                    onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                                ),
+                            leadingContent = {
+                                KelpIcon(
+                                    icon = KelpIconType.USER_PROFILE,
+                                    color = if (isItemFocused) Color.Black else if (isCurrent) Color.White else TvPalette.TextSecondary,
+                                    size = 18.dp
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = profile.name,
+                                    fontWeight = if (isCurrent || isItemFocused) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            supportingContent = if (profile.isKids) {
+                                { Text(text = "Dětský profil", fontSize = 11.sp) }
+                            } else null,
+                            trailingContent = {
+                                if (isCurrent) {
+                                    KelpIcon(
+                                        icon = KelpIconType.CHECK,
+                                        color = if (isItemFocused) Color.Black else Color.White,
+                                        size = 16.dp
+                                    )
+                                }
+                            },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                focusedContainerColor = Color.White,
+                                selectedContainerColor = Color(0xFF1F1F1F),
+                                focusedSelectedContainerColor = Color.White,
+                                contentColor = Color.White,
+                                focusedContentColor = Color.Black,
+                                selectedContentColor = Color.White,
+                                focusedSelectedContentColor = Color.Black
+                            )
+                        )
+                    }
+
+                    // Správa účtů / Přidat účet
+                    var isManageFocused by remember { mutableStateOf(false) }
+                    ListItem(
+                        selected = false,
+                        onClick = {
+                            closeSideMenu(returnFocusToTopBar = false)
+                            showAccountManagerModal = true
+                        },
+                        modifier = Modifier
+                            .onFocusChanged { isManageFocused = it.isFocused }
+                            .tvTrappedVerticalNavigation(
+                                index = manageIdx,
+                                requesters = drawerItemRequesters,
+                                onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                            ),
+                        leadingContent = {
+                            KelpIcon(
+                                icon = KelpIconType.PLUS,
+                                color = if (isManageFocused) Color.Black else TvPalette.TextSecondary,
+                                size = 18.dp
+                            )
+                        },
+                        headlineContent = {
+                            Text(text = "Spravovat účty")
+                        },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color.White,
+                            contentColor = TvPalette.TextSecondary,
+                            focusedContentColor = Color.Black
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .fillMaxWidth()
-                    ) {
-                        content()
-                    }
+                            .height(1.dp)
+                            .background(TvPalette.Divider)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    // 2. NASTAVENÍ
+                    var isSettingsFocused by remember { mutableStateOf(false) }
+                    ListItem(
+                        selected = activeTab == TvSectionTab.SETTINGS,
+                        onClick = {
+                            closeSideMenu(returnFocusToTopBar = false)
+                            onOpenSettings()
+                        },
+                        modifier = Modifier
+                            .onFocusChanged { isSettingsFocused = it.isFocused }
+                            .tvTrappedVerticalNavigation(
+                                index = settingsIdx,
+                                requesters = drawerItemRequesters,
+                                onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                            ),
+                        leadingContent = {
+                            KelpIcon(
+                                icon = KelpIconType.SETTINGS,
+                                color = if (isSettingsFocused) Color.Black else TvPalette.TextSecondary,
+                                size = 20.dp
+                            )
+                        },
+                        headlineContent = {
+                            Text(
+                                text = "Nastavení",
+                                fontWeight = FontWeight.Medium
+                            )
+                        },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color.White,
+                            selectedContainerColor = Color(0xFF1F1F1F),
+                            focusedSelectedContainerColor = Color.White,
+                            contentColor = Color.White,
+                            focusedContentColor = Color.Black,
+                            selectedContentColor = Color.White,
+                            focusedSelectedContentColor = Color.Black
+                        )
+                    )
+
+                    // 3. O APLIKACI
+                    var isAboutFocused by remember { mutableStateOf(false) }
+                    ListItem(
+                        selected = showAboutModal,
+                        onClick = {
+                            closeSideMenu(returnFocusToTopBar = false)
+                            showAboutModal = true
+                        },
+                        modifier = Modifier
+                            .onFocusChanged { isAboutFocused = it.isFocused }
+                            .tvTrappedVerticalNavigation(
+                                index = aboutIdx,
+                                requesters = drawerItemRequesters,
+                                onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                            ),
+                        leadingContent = {
+                            KelpIcon(
+                                icon = KelpIconType.INFO,
+                                color = if (isAboutFocused) Color.Black else TvPalette.TextSecondary,
+                                size = 20.dp
+                            )
+                        },
+                        headlineContent = {
+                            Text(
+                                text = "O aplikaci",
+                                fontWeight = FontWeight.Medium
+                            )
+                        },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color.White,
+                            contentColor = Color.White,
+                            focusedContentColor = Color.Black
+                        )
+                    )
                 }
             }
         }
@@ -626,6 +747,16 @@ fun TvChromeScaffold(
     }
 }
 
+private data class TvAccountActionRow(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val trailing: String,
+    val isSelected: Boolean = false,
+    val icon: KelpIconType,
+    val onClick: () -> Unit
+)
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvAccountManagerModal(
@@ -636,132 +767,146 @@ private fun TvAccountManagerModal(
     onDeleteProfile: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val firstProfileFocusRequester = remember { FocusRequester() }
+    val rows = remember(profiles, activeProfile) {
+        buildList {
+            profiles.forEach { profile ->
+                val isCurrent = profile.id == activeProfile?.id
+                add(
+                    TvAccountActionRow(
+                        key = "select_${profile.id}",
+                        title = profile.name,
+                        subtitle = if (profile.isKids) "Dětský účet" else "Standardní účet",
+                        trailing = if (isCurrent) "Aktivní" else "Přepnout",
+                        isSelected = isCurrent,
+                        icon = KelpIconType.USER_PROFILE,
+                        onClick = { onSelectProfile(profile.id) }
+                    )
+                )
+                if (profiles.size > 1 && !isCurrent) {
+                    add(
+                        TvAccountActionRow(
+                            key = "delete_${profile.id}",
+                            title = "Smazat účet '${profile.name}'",
+                            subtitle = "Trvale odstraní tento účet a jeho historii",
+                            trailing = "Smazat",
+                            icon = KelpIconType.TRASH,
+                            onClick = { onDeleteProfile(profile.id) }
+                        )
+                    )
+                }
+            }
+            add(
+                TvAccountActionRow(
+                    key = "create_standard",
+                    title = "Vytvořit nový účet",
+                    subtitle = "Přidá samostatný profil s vlastní historií sledování",
+                    trailing = "Přidat",
+                    icon = KelpIconType.PLUS,
+                    onClick = { onCreateProfile("Profil ${profiles.size + 1}", false) }
+                )
+            )
+            add(
+                TvAccountActionRow(
+                    key = "create_kids",
+                    title = "Vytvořit dětský účet",
+                    subtitle = "Přidá profil určený pro dětské diváky",
+                    trailing = "Přidat",
+                    icon = KelpIconType.PLUS,
+                    onClick = { onCreateProfile("Děti ${profiles.size + 1}", true) }
+                )
+            )
+            add(
+                TvAccountActionRow(
+                    key = "close_modal",
+                    title = "Zavřít správu účtů",
+                    subtitle = "Návrat na předchozí obrazovku",
+                    trailing = "Zpět",
+                    icon = KelpIconType.CLOSE,
+                    onClick = onDismiss
+                )
+            )
+        }
+    }
 
-    LaunchedEffect(Unit) {
+    val requesters = remember(rows.size) { List(rows.size) { FocusRequester() } }
+
+    LaunchedEffect(rows.size) {
         withFrameNanos { }
-        runCatching { firstProfileFocusRequester.requestFocus() }
+        runCatching { requesters.firstOrNull()?.requestFocus() }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.92f)),
+            .background(Color.Black.copy(alpha = 0.96f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(28.dp),
-            modifier = Modifier.padding(48.dp)
+            modifier = Modifier
+                .width(560.dp)
+                .padding(vertical = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Kdo se dívá?",
+                text = "Správa účtů",
                 color = Color.White,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 26.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(bottom = 8.dp)
             )
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                itemsIndexed(
-                    items = profiles,
-                    key = { _, p -> "acc_modal_${p.id}" }
-                ) { idx, profile ->
-                    val isCurrent = profile.id == activeProfile?.id
-                    val cardModifier = if (idx == 0) {
-                        Modifier.focusRequester(firstProfileFocusRequester)
-                    } else {
-                        Modifier
-                    }
+            rows.forEachIndexed { idx, row ->
+                var isFocused by remember { mutableStateOf(false) }
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            onClick = { onSelectProfile(profile.id) },
-                            shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(10.dp)),
-                            colors = ClickableSurfaceDefaults.colors(
-                                containerColor = TvPalette.SurfaceCard,
-                                focusedContainerColor = TvPalette.SurfaceFocused
-                            ),
-                            border = ClickableSurfaceDefaults.border(
-                                border = if (isCurrent) {
-                                    Border(
-                                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.5f)),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                } else {
-                                    Border.None
-                                },
-                                focusedBorder = Border(
-                                    border = BorderStroke(2.5.dp, Color.White),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                            ),
-                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
-                            modifier = cardModifier
-                                .width(148.dp)
-                                .height(148.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(if (profile.isKids) TvPalette.MatchGreen else TvPalette.Crimson),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                KelpIcon(
-                                    icon = KelpIconType.USER_PROFILE,
-                                    color = Color.White,
-                                    size = 64.dp
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = profile.name,
-                            color = if (isCurrent) Color.White else TvPalette.TextSecondary,
-                            fontSize = 16.sp,
-                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                ListItem(
+                    selected = row.isSelected,
+                    onClick = row.onClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { isFocused = it.isFocused }
+                        .tvTrappedVerticalNavigation(
+                            index = idx,
+                            requesters = requesters
+                        ),
+                    colors = ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                        focusedContainerColor = Color.White,
+                        selectedContainerColor = Color(0xFF1F1F1F),
+                        focusedSelectedContainerColor = Color.White,
+                        contentColor = Color.White,
+                        focusedContentColor = Color.Black,
+                        selectedContentColor = Color.White,
+                        focusedSelectedContentColor = Color.Black
+                    ),
+                    leadingContent = {
+                        KelpIcon(
+                            icon = row.icon,
+                            color = if (isFocused) Color.Black else Color(0xFF8E8E8E),
+                            size = 18.dp
                         )
-
-                        if (profiles.size > 1 && !isCurrent) {
-                            TvSecondaryButton(
-                                text = "Smazat",
-                                iconType = KelpIconType.TRASH,
-                                onClick = { onDeleteProfile(profile.id) }
-                            )
-                        }
+                    },
+                    headlineContent = {
+                        Text(
+                            text = row.title,
+                            fontSize = 15.sp,
+                            fontWeight = if (isFocused || row.isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            text = row.subtitle,
+                            color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
+                            fontSize = 12.sp
+                        )
+                    },
+                    trailingContent = {
+                        Text(
+                            text = row.trailing,
+                            color = if (isFocused) Color.Black else Color(0xFFB8B8B8),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TvActionButton(
-                    text = "Nový profil",
-                    iconType = KelpIconType.PLUS,
-                    isPrimary = false,
-                    onClick = {
-                        onCreateProfile("Profil ${profiles.size + 1}", false)
-                    }
-                )
-                TvActionButton(
-                    text = "Nový dětský profil",
-                    iconType = KelpIconType.PLUS,
-                    isPrimary = false,
-                    onClick = {
-                        onCreateProfile("Děti ${profiles.size + 1}", true)
-                    }
-                )
-                TvActionButton(
-                    text = "Zavřít",
-                    isPrimary = true,
-                    onClick = onDismiss
                 )
             }
         }
@@ -776,6 +921,8 @@ private fun TvAboutAppModal(
     onDismiss: () -> Unit
 ) {
     val closeFocusRequester = remember { FocusRequester() }
+    val singleRequesterList = remember { listOf(closeFocusRequester) }
+    var isCloseFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -785,50 +932,21 @@ private fun TvAboutAppModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.88f)),
+            .background(Color.Black.copy(alpha = 0.96f)),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .width(540.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(TvPalette.BackgroundElevated)
-                .border(1.dp, TvPalette.Divider, RoundedCornerShape(12.dp))
+                .width(560.dp)
                 .padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(TvPalette.Crimson),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "K",
-                        color = Color.White,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                }
-                Column {
-                    Text(
-                        text = "KELP TV",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Verze 2.0.0 • Android TV (Kotlin Multiplatform)",
-                        color = TvPalette.TextSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-            }
+            Text(
+                text = "O aplikaci KELP TV",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.SemiBold
+            )
 
             Box(
                 modifier = Modifier
@@ -837,35 +955,94 @@ private fun TvAboutAppModal(
                     .background(TvPalette.Divider)
             )
 
+            TvAboutInfoRow(label = "Verze", value = "2.0.0 (Android TV)")
             TvAboutInfoRow(label = "Aktivní účet", value = activeProfileName)
             TvAboutInfoRow(label = "Přehrávač", value = "AndroidX Media3 ExoPlayer (SurfaceView + AFR)")
-            TvAboutInfoRow(label = "Uživatelské rozhraní", value = "AndroidX TV Material 3 (10-Foot Leanback)")
-            TvAboutInfoRow(label = "Aktivní doplňky", value = "$installedAddonsCount nainstalovaných")
-            TvAboutInfoRow(label = "Katalog a metadata", value = "TMDb API v3 + Trakt.tv Scrobbling")
+            TvAboutInfoRow(label = "Rozhraní", value = "AndroidX TV Material 3")
+            TvAboutInfoRow(label = "Nainstalované doplňky", value = "$installedAddonsCount")
 
             Text(
-                text = "KELP je neutrální open-source přehrávač médií. Aplikace neobsahuje ani neposkytuje žádný vlastní audiovizuální obsah; veškeré zdroje si uživatel připojuje prostřednictvím externích manifestů doplňků nebo lokálního úložiště.",
+                text = "KELP je neutrální přehrávač médií. Aplikace neobsahuje ani neposkytuje žádný vlastní audiovizuální obsah; veškeré zdroje si uživatel připojuje prostřednictvím externích manifestů doplňků.",
                 color = TvPalette.TextMuted,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
             )
 
-            Row(
+            ListItem(
+                selected = false,
+                onClick = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TvActionButton(
-                    text = "Zavřít",
-                    isPrimary = true,
-                    onClick = onDismiss,
-                    focusRequester = closeFocusRequester
-                )
-            }
+                    .onFocusChanged { isCloseFocused = it.isFocused }
+                    .tvTrappedVerticalNavigation(
+                        index = 0,
+                        requesters = singleRequesterList
+                    ),
+                colors = ListItemDefaults.colors(
+                    containerColor = Color(0xFF1A1A1A),
+                    focusedContainerColor = Color.White,
+                    contentColor = Color.White,
+                    focusedContentColor = Color.Black
+                ),
+                leadingContent = {
+                    KelpIcon(
+                        icon = KelpIconType.CLOSE,
+                        color = if (isCloseFocused) Color.Black else Color.White,
+                        size = 18.dp
+                    )
+                },
+                headlineContent = {
+                    Text(
+                        text = "Zavřít",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            )
         }
     }
 }
+
+/**
+ * Traps D-Pad Up/Down/Left/Right navigation strictly inside a vertical list of [FocusRequester]s.
+ * Pressing Up at index 0 or Down at the last index is consumed (`true`) so focus can NEVER leak
+ * into background layers or disappear.
+ */
+private fun Modifier.tvTrappedVerticalNavigation(
+    index: Int,
+    requesters: List<FocusRequester>,
+    onLeft: (() -> Unit)? = null,
+    onRight: (() -> Unit)? = null
+): Modifier = this
+    .then(if (index in requesters.indices) Modifier.focusRequester(requesters[index]) else Modifier)
+    .onPreviewKeyEvent { event ->
+        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+            when (event.nativeKeyEvent.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (index > 0 && index - 1 in requesters.indices) {
+                        runCatching { requesters[index - 1].requestFocus() }
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (index < requesters.lastIndex && index + 1 in requesters.indices) {
+                        runCatching { requesters[index + 1].requestFocus() }
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    onLeft?.invoke()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    onRight?.invoke()
+                    true
+                }
+                else -> false
+            }
+        } else {
+            false
+        }
+    }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable

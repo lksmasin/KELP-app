@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 enum class KelpIconType {
     PLAY,
     PAUSE,
+    STOP,
     SKIP_NEXT,
     SKIP_BACK,
     SKIP_FORWARD,
@@ -107,6 +108,16 @@ fun KelpIcon(
                     topLeft = Offset(w * 0.56f, h * 0.16f),
                     size = Size(barW, barH),
                     cornerRadius = CornerRadius(barW * 0.3f, barW * 0.3f)
+                )
+            }
+
+            KelpIconType.STOP -> {
+                val side = w * 0.62f
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.19f, h * 0.19f),
+                    size = Size(side, side),
+                    cornerRadius = CornerRadius(side * 0.18f, side * 0.18f)
                 )
             }
 

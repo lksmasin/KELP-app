@@ -1,14 +1,14 @@
 package page.kelp.tv
 
-import androidx.compose.foundation.BorderStroke
+import android.view.KeyEvent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,31 +16,41 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.ListItem
+import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Switch
 import androidx.tv.material3.SwitchDefaults
@@ -51,393 +61,498 @@ import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import page.kelp.ui.SettingsCategory
-import page.kelp.ui.ThemeModeStyle
+
+private data class TvPendingTextInputRequest(
+    val title: String,
+    val subtitle: String,
+    val initialValue: String = "",
+    val isSecret: Boolean = false,
+    val onConfirm: (String) -> Unit
+)
+
+private enum class TvWorkingCategory(
+    val category: SettingsCategory,
+    val title: String,
+    val icon: KelpIconType
+) {
+    ADDONS(SettingsCategory.ADDONS, "Doplňky", KelpIconType.EXTENSION_ADDON),
+    PLAYER(SettingsCategory.PLAYER, "Přehrávač", KelpIconType.PLAY),
+    SUBTITLES(SettingsCategory.SUBTITLES, "Titulky", KelpIconType.SUBTITLES),
+    APP(SettingsCategory.APP, "Aplikace a data", KelpIconType.SETTINGS)
+}
 
 /**
- * Standalone Native Android TV 10-Foot Two-Pane Settings Screen.
- * Built with `androidx.tv.material3` widgets (`Surface`, `Switch`, `FilterChip`, `Button`)
- * for effortless D-pad configuration of Addons, Player (AFR, Passthrough, HDR), Subtitles, and QR Sync.
+ * Pure Native Android TV 10-Foot Settings Screen (`androidx.tv.material3`).
+ *
+ * - Contains ONLY settings that are 100% wired up and functional on Android TV:
+ *   1. Doplňky (instalace z URL, přihlášení/odhlášení k účtu doplňku, zapnutí/vypnutí, odinstalace, SQLite uložení)
+ *   2. Přehrávač (Auto Frame Rate AFR napojený na Media3 ExoPlayer SurfaceView)
+ *   3. Titulky (velikost, barva, průhlednost podkladu, svislý posun, tloušťka písma v přehrávači)
+ *   4. Aplikace a data (jazyk katalogu TMDb s okamžitým přenačtením, vymazání historie hledání a sledování)
+ * - Strictly trapped D-pad navigation: pressing Up/Down/Left/Right at any boundary is consumed (`true`)
+ *   so focus can NEVER escape into nowhere or close the active view.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TvSettingsScreen(
     controller: KelpAppController
 ) {
-    val activeCategory by controller.selectedSettingsCategory.collectAsState()
     val settings by controller.appSettings.collectAsState()
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
-    val qrSession by controller.qrSession.collectAsState()
-    val qrStatus by controller.qrSyncStatusMessage.collectAsState()
-    val traktStatus by controller.traktStatusMessage.collectAsState()
 
+    var activeTvCategory by remember { mutableStateOf(TvWorkingCategory.ADDONS) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var selectedAddonForDetail by remember { mutableStateOf<InstalledAddonEntry?>(null) }
+    var activeTextInputRequest by remember { mutableStateOf<TvPendingTextInputRequest?>(null) }
+
+    val categories = TvWorkingCategory.entries
+    val leftRequesters = remember { List(categories.size) { FocusRequester() } }
+    val activeCategoryIndex = categories.indexOf(activeTvCategory).coerceAtLeast(0)
+
+    // Right column item count depends on active view so every item gets an explicit FocusRequester
+    val activeAddonDetail = selectedAddonForDetail?.let { sel ->
+        addons.firstOrNull { it.manifest.id == sel.manifest.id } ?: sel
+    }
+    val rightItemCount = when (activeTvCategory) {
+        TvWorkingCategory.ADDONS -> {
+            if (activeAddonDetail != null) {
+                val authCount = activeAddonDetail.manifest.authFields.size
+                val verifyCount = if (authCount > 0) 1 else 0
+                val logoutCount = if (authCount > 0 && activeAddonDetail.isAuthenticated) 1 else 0
+                // Back + Enable Switch + authFields + Verify + Logout? + Uninstall
+                2 + authCount + verifyCount + logoutCount + 1
+            } else {
+                // Install from URL + installed addons
+                1 + addons.size
+            }
+        }
+        TvWorkingCategory.PLAYER -> 1
+        TvWorkingCategory.SUBTITLES -> 5
+        TvWorkingCategory.APP -> 3
+    }
+
+    val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
+        List(rightItemCount.coerceAtLeast(1)) { FocusRequester() }
+    }
+
+    var isLeftColumnFocused by remember { mutableStateOf(false) }
+    var isRightColumnFocused by remember { mutableStateOf(false) }
+
+    val leftColumnAlpha by animateFloatAsState(
+        targetValue = when {
+            activeTextInputRequest != null -> 0.25f
+            isLeftColumnFocused -> 1.0f
+            isRightColumnFocused -> 0.42f
+            else -> 0.45f
+        },
+        animationSpec = tween(180),
+        label = "tv_settings_left_alpha"
+    )
+
+    val rightColumnAlpha by animateFloatAsState(
+        targetValue = when {
+            activeTextInputRequest != null -> 1.0f
+            isRightColumnFocused -> 1.0f
+            else -> 0.38f
+        },
+        animationSpec = tween(180),
+        label = "tv_settings_right_alpha"
+    )
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { leftRequesters[activeCategoryIndex].requestFocus() }
+    }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 40.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(26.dp)
+            .background(Color.Black)
+            .padding(horizontal = 56.dp, vertical = 36.dp),
+        horizontalArrangement = Arrangement.spacedBy(56.dp)
     ) {
-        // Left Pane: 10 Categories (`androidx.tv.material3.Surface`)
-        LazyColumn(
+        // Left Column: Category List (disabled when text input keyboard is open so focus cannot leak left)
+        Column(
             modifier = Modifier
-                .width(300.dp)
+                .width(280.dp)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(18.dp))
-                .background(TvPalette.Surface)
-                .border(1.dp, TvPalette.CardBorder, RoundedCornerShape(18.dp)),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .alpha(leftColumnAlpha)
+                .focusProperties {
+                    canFocus = activeTextInputRequest == null
+                }
+                .onFocusChanged { isLeftColumnFocused = it.hasFocus },
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(
-                items = SettingsCategory.entries,
-                key = { "tv_set_cat_${it.name}" }
-            ) { category ->
-                val isSelected = category == activeCategory
-                Surface(
+            Text(
+                text = "Nastavení",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 12.dp, bottom = 14.dp)
+            )
+
+            categories.forEachIndexed { index, item ->
+                val isSelected = item == activeTvCategory
+                var isItemFocused by remember { mutableStateOf(false) }
+
+                ListItem(
+                    selected = isSelected,
                     onClick = {
                         selectedAddonForDetail = null
-                        controller.selectSettingsCategory(category)
+                        activeTextInputRequest = null
+                        activeTvCategory = item
+                        controller.selectSettingsCategory(item.category)
+                        runCatching { rightRequesters.firstOrNull()?.requestFocus() }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-                    colors = ClickableSurfaceDefaults.colors(
-                        containerColor = if (isSelected) TvPalette.Crimson.copy(alpha = 0.24f) else TvPalette.SurfaceElevated,
-                        focusedContainerColor = TvPalette.Crimson
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(leftRequesters[index])
+                        .onFocusChanged { state ->
+                            isItemFocused = state.isFocused
+                            if (state.isFocused && activeTvCategory != item && activeTextInputRequest == null) {
+                                selectedAddonForDetail = null
+                                activeTvCategory = item
+                                controller.selectSettingsCategory(item.category)
+                            }
+                        }
+                        .onPreviewKeyEvent { event ->
+                            if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                        if (index > 0) {
+                                            runCatching { leftRequesters[index - 1].requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (index < categories.lastIndex) {
+                                            runCatching { leftRequesters[index + 1].requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        // Clamp at left boundary
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        runCatching { rightRequesters.firstOrNull()?.requestFocus() }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        },
+                    colors = ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                        focusedContainerColor = Color.White,
+                        selectedContainerColor = Color(0xFF1F1F1F),
+                        focusedSelectedContainerColor = Color.White,
+                        contentColor = Color.White,
+                        focusedContentColor = Color.Black,
+                        selectedContentColor = Color.White,
+                        focusedSelectedContentColor = Color.Black
                     ),
-                    border = ClickableSurfaceDefaults.border(
-                        border = Border(
-                            BorderStroke(1.dp, if (isSelected) TvPalette.Crimson else TvPalette.CardBorder),
-                            shape = RoundedCornerShape(12.dp)
-                        ),
-                        focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RoundedCornerShape(12.dp))
-                    ),
-                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    leadingContent = {
                         KelpIcon(
-                            icon = category.iconType,
-                            color = if (isSelected) TvPalette.CrimsonBright else TvPalette.TextSecondary,
-                            size = 17.dp
+                            icon = item.icon,
+                            color = if (isItemFocused) Color.Black else if (isSelected) Color.White else Color(0xFF8E8E8E),
+                            size = 18.dp
                         )
+                    },
+                    headlineContent = {
                         Text(
-                            text = category.label,
-                            color = Color.White,
+                            text = item.title,
                             fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontWeight = if (isSelected || isItemFocused) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
+                )
             }
         }
 
-        // Right Pane: Active Category Content
+        // Right Column: Active Category Options or Trapped Text Input Keyboard
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(18.dp))
-                .background(TvPalette.Surface)
-                .border(1.dp, TvPalette.CardBorder, RoundedCornerShape(18.dp))
-                .padding(24.dp),
+                .alpha(rightColumnAlpha)
+                .onFocusChanged { isRightColumnFocused = it.hasFocus }
+                .onPreviewKeyEvent { event ->
+                    if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                        (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
+                            event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE)
+                    ) {
+                        when {
+                            activeTextInputRequest != null -> {
+                                activeTextInputRequest = null
+                                true
+                            }
+                            selectedAddonForDetail != null -> {
+                                selectedAddonForDetail = null
+                                true
+                            }
+                            isRightColumnFocused -> {
+                                runCatching { leftRequesters[activeCategoryIndex].requestFocus() }
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                },
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (!statusBanner.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(TvPalette.MatchGreen.copy(alpha = 0.16f))
-                        .border(1.dp, TvPalette.MatchGreen.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
+            val pendingInput = activeTextInputRequest
+            if (pendingInput != null) {
+                TvMinimalDpadTextInputPane(
+                    request = pendingInput,
+                    onCancel = {
+                        activeTextInputRequest = null
+                    },
+                    onSubmit = { value ->
+                        val callback = pendingInput.onConfirm
+                        activeTextInputRequest = null
+                        callback(value)
+                    }
+                )
+            } else {
+                // Header
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = statusBanner!!,
-                        color = TvPalette.MatchGreen,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        text = activeTvCategory.title,
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                }
-            }
-
-            when (activeCategory) {
-                SettingsCategory.ADDONS -> {
-                    val activeAddonDetail = selectedAddonForDetail?.let { sel ->
-                        addons.firstOrNull { it.manifest.id == sel.manifest.id } ?: sel
-                    }
-                    if (activeAddonDetail != null) {
-                        TvAddonDetailAndAuthPane(
-                            entry = activeAddonDetail,
-                            controller = controller,
-                            onStatusMessage = { statusBanner = it },
-                            onBack = { selectedAddonForDetail = null }
-                        )
-                    } else {
-                        TvAddonsListPane(
-                            addons = addons,
-                            controller = controller,
-                            onStatusMessage = { statusBanner = it },
-                            onSelectAddon = { selectedAddonForDetail = it }
-                        )
-                    }
-                }
-
-                SettingsCategory.PLAYER -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item {
-                            Text("Přehrávač, Auto Frame Rate (AFR) a Zvuk", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        }
-                        item {
-                            TvSettingsSwitchRow(
-                                title = "Auto Frame Rate (AFR – 24p synchronizace obrazovky)",
-                                subtitle = "Automaticky přizpůsobí obnovovací frekvenci TV (Surface.setFrameRate) snímkové frekvenci videa",
-                                checked = settings.autoFrameRateEnabled,
-                                onToggle = { controller.updateSettings { it.copy(autoFrameRateEnabled = !it.autoFrameRateEnabled) } }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Režim Auto Frame Rate",
-                                options = listOf("24p" to "Pouze 24p", "24p_50_60" to "24p + 50/60 Hz", "auto" to "Všechny frekvence"),
-                                selectedValue = settings.afrTargetMode,
-                                onSelect = { mode -> controller.updateSettings { it.copy(afrTargetMode = mode) } }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Hardwarová akcelerace dekodéru",
-                                options = listOf("mediacodec" to "MediaCodec HW", "auto-safe" to "Auto-Safe", "auto" to "Auto", "off" to "Softwarové"),
-                                selectedValue = settings.hwDecMode,
-                                onSelect = { mode -> controller.updateSettings { it.copy(hwDecMode = mode) } }
-                            )
-                        }
-                        item {
-                            TvSettingsSwitchRow(
-                                title = "Audio Passthrough (HDMI Bitstream AC3/EAC3/DTS/TrueHD)",
-                                subtitle = "Předá komprimovaný prostorový zvuk přímo do AV receiveru / soundbaru",
-                                checked = settings.audioPassthroughEnabled,
-                                onToggle = { controller.updateSettings { it.copy(audioPassthroughEnabled = !it.audioPassthroughEnabled) } }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "HDR Tone Mapping",
-                                options = listOf("auto" to "Auto", "bt.2390" to "BT.2390", "hable" to "Hable", "reinhard" to "Reinhard"),
-                                selectedValue = settings.hdrToneMappingMode,
-                                onSelect = { mode -> controller.updateSettings { it.copy(hdrToneMappingMode = mode) } }
-                            )
-                        }
-                    }
-                }
-
-                SettingsCategory.SUBTITLES -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item {
-                            Text("Titulky (SRT / VTT / ASS) a typografie na TV", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Velikost písma titulků na TV",
-                                options = listOf("20" to "Menší (20)", "24" to "Standardní (24)", "30" to "Velké (30)", "36" to "Extra velké (36)"),
-                                selectedValue = settings.subtitleFontSizeSp.toString(),
-                                onSelect = { sz -> controller.updateSettings { it.copy(subtitleFontSizeSp = sz.toIntOrNull() ?: 24) } }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Barva titulků",
-                                options = listOf("#FFFFFF" to "Bílá", "#FACC15" to "Žlutá", "#38BDF8" to "Azurová", "#4ADE80" to "Zelená"),
-                                selectedValue = settings.subtitleColorHex,
-                                onSelect = { col -> controller.updateSettings { it.copy(subtitleColorHex = col) } }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Svislý posun titulků od spodního okraje",
-                                options = listOf("32" to "Nízko (32 dp)", "48" to "Standardní (48 dp)", "72" to "Výše (72 dp)"),
-                                selectedValue = settings.subtitleBottomOffsetDp.toString(),
-                                onSelect = { off -> controller.updateSettings { it.copy(subtitleBottomOffsetDp = off.toIntOrNull() ?: 48) } }
-                            )
-                        }
-                    }
-                }
-
-                SettingsCategory.APPEARANCE, SettingsCategory.APP -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item {
-                            Text("Aplikace, Vzhled a TV rozhraní", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        }
-                        item {
-                            TvSettingsSwitchRow(
-                                title = "Nativní Android TV 10-Foot režim",
-                                subtitle = "Když vypnete, přepne se rozhraní do dotykového mobilního režimu",
-                                checked = settings.tvModeEnabled,
-                                onToggle = { controller.updateSettings { it.copy(tvModeEnabled = !it.tvModeEnabled) } }
-                            )
-                        }
-                        item {
-                            TvSettingsSwitchRow(
-                                title = "Režim Media Center (Kodi / HTPC rozložení)",
-                                subtitle = "Alternativní 10-foot obrazovka s vertikálním menu na levé straně",
-                                checked = settings.themeMode == ThemeModeStyle.CLASSIC_MC,
-                                onToggle = {
-                                    val next = if (settings.themeMode == ThemeModeStyle.CLASSIC_MC) ThemeModeStyle.MODERN else ThemeModeStyle.CLASSIC_MC
-                                    controller.updateSettings { it.copy(themeMode = next) }
-                                }
-                            )
-                        }
-                        item {
-                            TvSettingsChipSelectorRow(
-                                title = "Měřítko TV rozhraní",
-                                options = listOf("90" to "90 %", "100" to "100 %", "110" to "110 %", "120" to "120 %"),
-                                selectedValue = settings.uiScalePercent.toString(),
-                                onSelect = { sc -> controller.updateSettings { it.copy(uiScalePercent = sc.toIntOrNull() ?: 100) } }
-                            )
-                        }
-                    }
-                }
-
-                SettingsCategory.QR_SYNC -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (!statusBanner.isNullOrBlank()) {
                         Text(
-                            text = "Rychlý přenos nastavení a doplňků do TV (QR Sync)",
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Black
+                            text = statusBanner!!,
+                            color = Color(0xFFB8B8B8),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
-                        Text(
-                            text = "Vygenerujte šifrovanou relaci (AES-256-GCM) a naskenujte kód telefonem pro okamžitý import doplňků, přihlášení a účtů bez psaní na dálkovém ovladači.",
-                            color = TvPalette.TextSecondary,
-                            fontSize = 14.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            TvActionButton(
-                                text = "Obnovit párovací QR relaci",
-                                iconType = KelpIconType.QR_CODE,
-                                onClick = { controller.regenerateQrOnboardingSession() }
+                    }
+                }
+
+                val returnToLeftColumn = {
+                    runCatching { leftRequesters[activeCategoryIndex].requestFocus() }
+                    Unit
+                }
+
+                when (activeTvCategory) {
+                    TvWorkingCategory.ADDONS -> {
+                        if (activeAddonDetail != null) {
+                            TvAddonDetailList(
+                                entry = activeAddonDetail,
+                                controller = controller,
+                                requesters = rightRequesters,
+                                onReturnLeft = returnToLeftColumn,
+                                onStatusMessage = { statusBanner = it },
+                                onRequestTextInput = { activeTextInputRequest = it },
+                                onBack = { selectedAddonForDetail = null }
                             )
-                            TvSecondaryButton(
-                                text = "Otestovat E2EE přenos",
-                                iconType = KelpIconType.CHECK,
-                                onClick = { controller.runSelfTestQrBlindRelaySync() }
+                        } else {
+                            TvAddonsList(
+                                addons = addons,
+                                controller = controller,
+                                requesters = rightRequesters,
+                                onReturnLeft = returnToLeftColumn,
+                                onStatusMessage = { statusBanner = it },
+                                onRequestTextInput = { activeTextInputRequest = it },
+                                onSelectAddon = { selectedAddonForDetail = it }
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(TvPalette.SurfaceElevated)
-                                .border(1.5.dp, TvPalette.Crimson, RoundedCornerShape(14.dp))
-                                .padding(20.dp)
+                    }
+
+                    TvWorkingCategory.PLAYER -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Párovací URI relace (E2EE AES-256-GCM):", color = TvPalette.MatchGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text(qrSession.qrUri, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text(qrStatus, color = TvPalette.TextSecondary, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-
-                SettingsCategory.TRAKT -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        item {
-                            Text("Účty, Profily a Trakt.tv synchronizace", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        }
-                        item {
-                            Text(
-                                text = "Aktivní profil: ${activeProfile.name} • Trakt: ${activeProfile.traktUsername ?: "Nepřipojeno"}",
-                                color = TvPalette.MatchGreen,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (!traktStatus.isNullOrBlank()) {
                             item {
-                                Text(traktStatus!!, color = TvPalette.Gold4K, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TvActionButton(
-                                    text = "Spárovat s Trakt.tv (Device Code)",
-                                    iconType = KelpIconType.CLOUD_TRAKT,
-                                    onClick = { controller.startTraktDeviceAuth() }
-                                )
-                                TvSecondaryButton(
-                                    text = "Exportovat na Trakt",
-                                    iconType = KelpIconType.ARROW_UP,
-                                    onClick = { controller.exportHistoryToTrakt() }
-                                )
-                                TvSecondaryButton(
-                                    text = "Importovat z Traktu",
-                                    iconType = KelpIconType.ARROW_DOWN,
-                                    onClick = { controller.importHistoryFromTrakt() }
+                                TvMonochromeSwitchItem(
+                                    title = "Auto Frame Rate (AFR)",
+                                    subtitle = "Automaticky přizpůsobí obnovovací frekvenci obrazovky TV (24p / 50Hz / 60Hz) přehrávanému videu",
+                                    checked = settings.autoFrameRateEnabled,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(autoFrameRateEnabled = !it.autoFrameRateEnabled) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 0,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
                                 )
                             }
                         }
                     }
-                }
 
-                SettingsCategory.LIVE_TV -> {
-                    var m3uUrl by remember { mutableStateOf("") }
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Živá TV (M3U8 & XMLTV EPG)", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    TvWorkingCategory.SUBTITLES -> {
+                        val sizeOptions = listOf(
+                            "20" to "Menší (20 sp)",
+                            "24" to "Standardní (24 sp)",
+                            "30" to "Velké (30 sp)",
+                            "36" to "Extra velké (36 sp)"
+                        )
+                        val colorOptions = listOf(
+                            "#FFFFFF" to "Bílá",
+                            "#FACC15" to "Žlutá",
+                            "#38BDF8" to "Azurová",
+                            "#4ADE80" to "Zelená"
+                        )
+                        val bgOptions = listOf(
+                            "0.0" to "Bez podkladu (0 %)",
+                            "0.45" to "Jemný (45 %)",
+                            "0.65" to "Standardní (65 %)",
+                            "0.9" to "Tmavý (90 %)"
+                        )
+                        val offsetOptions = listOf(
+                            "28" to "Nízko (28 dp)",
+                            "48" to "Standardní (48 dp)",
+                            "72" to "Výše (72 dp)"
+                        )
+                        val weightOptions = listOf(
+                            "normal" to "Normální",
+                            "bold" to "Tučné"
+                        )
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            OutlinedTextField(
-                                value = m3uUrl,
-                                onValueChange = { m3uUrl = it },
-                                placeholder = { androidx.compose.material3.Text("https://.../playlist.m3u8") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TvActionButton(
-                                text = "Přidat M3U playlist",
-                                iconType = KelpIconType.PLUS,
-                                onClick = {
-                                    if (m3uUrl.isNotBlank()) {
-                                        controller.addLiveTvM3uSource("M3U TV", m3uUrl)
-                                        m3uUrl = ""
-                                    }
-                                }
-                            )
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Velikost písma titulků",
+                                    options = sizeOptions,
+                                    selectedValue = settings.subtitleFontSizeSp.toString(),
+                                    onSelect = { sz ->
+                                        controller.updateSettings { it.copy(subtitleFontSizeSp = sz.toIntOrNull() ?: 24) }
+                                    },
+                                    index = 0,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Barva písma titulků",
+                                    options = colorOptions,
+                                    selectedValue = settings.subtitleColorHex,
+                                    onSelect = { col ->
+                                        controller.updateSettings { it.copy(subtitleColorHex = col) }
+                                    },
+                                    index = 1,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Průhlednost podkladu titulků",
+                                    options = bgOptions,
+                                    selectedValue = settings.subtitleBgOpacity.toString(),
+                                    onSelect = { op ->
+                                        controller.updateSettings { it.copy(subtitleBgOpacity = op.toFloatOrNull() ?: 0.65f) }
+                                    },
+                                    index = 2,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Svislý posun od spodního okraje",
+                                    options = offsetOptions,
+                                    selectedValue = settings.subtitleBottomOffsetDp.toString(),
+                                    onSelect = { off ->
+                                        controller.updateSettings { it.copy(subtitleBottomOffsetDp = off.toIntOrNull() ?: 48) }
+                                    },
+                                    index = 3,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Řez písma titulků",
+                                    options = weightOptions,
+                                    selectedValue = settings.subtitleFontWeight,
+                                    onSelect = { w ->
+                                        controller.updateSettings { it.copy(subtitleFontWeight = w) }
+                                    },
+                                    index = 4,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
                         }
                     }
-                }
 
-                SettingsCategory.LOCAL_STORAGE, SettingsCategory.DATA -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text("Úložiště, lokální složky a správa dat", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvSecondaryButton(
-                                text = "Vymazat historii hledání",
-                                iconType = KelpIconType.TRASH,
-                                onClick = { controller.clearSearchHistory() }
-                            )
-                            TvSecondaryButton(
-                                text = "Vymazat zhlédnutou historii",
-                                iconType = KelpIconType.TRASH,
-                                onClick = { controller.clearWatchedHistory() }
-                            )
-                            TvSecondaryButton(
-                                text = "Obnovit tovární nastavení",
-                                iconType = KelpIconType.REFRESH,
-                                onClick = { controller.factoryResetToDefaults() }
-                            )
+                    TvWorkingCategory.APP -> {
+                        val langOptions = listOf(
+                            "cs-CZ" to "Čeština (cs-CZ)",
+                            "sk-SK" to "Slovenština (sk-SK)",
+                            "en-US" to "English (en-US)"
+                        )
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Jazyk metadat a katalogu (TMDb)",
+                                    options = langOptions,
+                                    selectedValue = settings.language,
+                                    onSelect = { lang ->
+                                        controller.updateSettings { it.copy(language = lang) }
+                                        statusBanner = "Jazyk katalogu změněn na $lang."
+                                    },
+                                    index = 0,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Vymazat historii vyhledávání",
+                                    subtitle = "Odstraní uložené dotazy na obrazovce vyhledávání",
+                                    trailingText = "Vymazat",
+                                    icon = KelpIconType.TRASH,
+                                    onClick = {
+                                        controller.clearSearchHistory()
+                                        statusBanner = "Historie vyhledávání byla vymazána."
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 1,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Vymazat historii sledování",
+                                    subtitle = "Odstraní rozkoukané a zhlédnuté položky v aktivním profilu (${activeProfile.name})",
+                                    trailingText = "Vymazat",
+                                    icon = KelpIconType.TRASH,
+                                    onClick = {
+                                        controller.clearWatchedHistory()
+                                        statusBanner = "Historie sledování v profilu '${activeProfile.name}' byla vymazána."
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 2,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -448,280 +563,530 @@ fun TvSettingsScreen(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvAddonsListPane(
+private fun TvAddonsList(
     addons: List<InstalledAddonEntry>,
     controller: KelpAppController,
+    requesters: List<FocusRequester>,
+    onReturnLeft: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onRequestTextInput: (TvPendingTextInputRequest) -> Unit,
     onSelectAddon: (InstalledAddonEntry) -> Unit
 ) {
-    var importUrl by remember { mutableStateOf("") }
-
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(
+        contentPadding = PaddingValues(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         item {
-            Text(
-                text = "Správa doplňků (Původní KELP JSON & Stremio v3)",
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Black
-            )
-            Text(
-                text = "Zadejte URL adresu původního KELP JSON doplňku nebo Stremio v3 manifest.json. Pro přihlášení klikněte na nainstalovaný doplněk níže.",
-                color = TvPalette.TextSecondary,
-                fontSize = 13.sp
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedTextField(
-                    value = importUrl,
-                    onValueChange = { importUrl = it },
-                    placeholder = {
-                        androidx.compose.material3.Text("https://.../addon.json nebo manifest.json", color = TvPalette.TextMuted)
-                    },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = TvPalette.Crimson,
-                        unfocusedBorderColor = TvPalette.CardBorder
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                TvActionButton(
-                    text = "Instalovat z URL",
-                    iconType = KelpIconType.PLUS,
-                    onClick = {
-                        val targetUrl = importUrl.trim()
-                        if (targetUrl.isNotBlank()) {
-                            controller.scope.launch {
-                                runCatching {
-                                    controller.addonRegistry.installAddonAutoDetectFromUrl(targetUrl)
-                                }.onSuccess { entry ->
-                                    onStatusMessage("Doplněk '${entry.manifest.name}' byl nainstalován.")
-                                }.onFailure { err ->
-                                    onStatusMessage("Chyba instalace: ${err.message}")
+            TvMonochromeActionItem(
+                title = "Instalovat doplněk z URL adresy",
+                subtitle = "Podporuje původní KELP JSON doplňky i Stremio v3 manifest.json",
+                trailingText = "Zadat URL",
+                icon = KelpIconType.PLUS,
+                onClick = {
+                    onRequestTextInput(
+                        TvPendingTextInputRequest(
+                            title = "Instalovat doplněk z URL",
+                            subtitle = "Zadejte HTTP/HTTPS adresu souboru addon.json nebo manifest.json",
+                            initialValue = "https://",
+                            isSecret = false,
+                            onConfirm = { rawUrl ->
+                                val targetUrl = rawUrl.trim()
+                                if (targetUrl.isNotBlank() && targetUrl != "https://") {
+                                    controller.scope.launch {
+                                        runCatching {
+                                            controller.addonRegistry.installAddonAutoDetectFromUrl(targetUrl)
+                                        }.onSuccess { entry ->
+                                            onStatusMessage("Doplněk '${entry.manifest.name}' byl nainstalován.")
+                                        }.onFailure { err ->
+                                            onStatusMessage("Chyba instalace: ${err.message}")
+                                        }
+                                    }
                                 }
                             }
-                            importUrl = ""
-                        }
-                    }
+                        )
+                    )
+                },
+                modifier = Modifier.tvSettingsRightItemNav(
+                    index = 0,
+                    requesters = requesters,
+                    onLeft = onReturnLeft
                 )
-            }
+            )
         }
 
-        items(
+        itemsIndexed(
             items = addons,
-            key = { "tv_addon_entry_${it.manifest.id}" }
-        ) { entry ->
+            key = { _, entry -> "tv_addon_entry_${entry.manifest.id}" }
+        ) { idx, entry ->
             val needsAuth = entry.manifest.authFields.isNotEmpty() && !entry.isAuthenticated
-            Surface(
-                onClick = { onSelectAddon(entry) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = TvPalette.SurfaceElevated,
-                    focusedContainerColor = TvPalette.SurfaceFocused
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(BorderStroke(1.dp, TvPalette.CardBorder), shape = RoundedCornerShape(14.dp)),
-                    focusedBorder = Border(BorderStroke(2.5.dp, TvPalette.Crimson), shape = RoundedCornerShape(14.dp))
-                ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = entry.manifest.name,
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "v${entry.manifest.version}",
-                                color = TvPalette.TextMuted,
-                                fontSize = 12.sp
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(
-                                        when {
-                                            !entry.enabled -> TvPalette.TextMuted.copy(alpha = 0.25f)
-                                            needsAuth -> TvPalette.Gold4K.copy(alpha = 0.22f)
-                                            else -> TvPalette.MatchGreen.copy(alpha = 0.22f)
-                                        }
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = when {
-                                        !entry.enabled -> "VYPNUTO"
-                                        needsAuth -> "VYŽADUJE PŘIHLÁŠENÍ"
-                                        else -> "AKTIVNÍ"
-                                    },
-                                    color = when {
-                                        !entry.enabled -> TvPalette.TextSecondary
-                                        needsAuth -> TvPalette.Gold4K
-                                        else -> TvPalette.MatchGreen
-                                    },
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
-                        Text(
-                            text = entry.manifest.description,
-                            color = TvPalette.TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Text(
-                        text = "OK Nastavit / Přihlásit",
-                        color = TvPalette.CrimsonBright,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            val statusLabel = when {
+                !entry.enabled -> "Vypnuto"
+                needsAuth -> "Vyžaduje přihlášení"
+                else -> "Aktivní"
             }
+
+            TvMonochromeActionItem(
+                title = "${entry.manifest.name}  •  v${entry.manifest.version}",
+                subtitle = entry.manifest.description,
+                trailingText = statusLabel,
+                icon = KelpIconType.EXTENSION_ADDON,
+                onClick = { onSelectAddon(entry) },
+                modifier = Modifier.tvSettingsRightItemNav(
+                    index = idx + 1,
+                    requesters = requesters,
+                    onLeft = onReturnLeft
+                )
+            )
         }
     }
 }
 
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvAddonDetailAndAuthPane(
+private fun TvAddonDetailList(
     entry: InstalledAddonEntry,
     controller: KelpAppController,
+    requesters: List<FocusRequester>,
+    onReturnLeft: () -> Unit,
     onStatusMessage: (String) -> Unit,
+    onRequestTextInput: (TvPendingTextInputRequest) -> Unit,
     onBack: () -> Unit
 ) {
     val authFields = entry.manifest.authFields
-    val credentialValues = remember(entry.manifest.id, entry.credentials) {
-        mutableStateMapOf<String, String>().apply {
-            putAll(entry.credentials)
-        }
+
+    LaunchedEffect(entry.manifest.id) {
+        withFrameNanos { }
+        runCatching { requesters.firstOrNull()?.requestFocus() }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val verifyIndex = 2 + authFields.size
+    val logoutIndex = if (authFields.isNotEmpty() && entry.isAuthenticated) verifyIndex + 1 else -1
+    val uninstallIndex = when {
+        authFields.isEmpty() -> 2
+        entry.isAuthenticated -> verifyIndex + 2
+        else -> verifyIndex + 1
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                TvSecondaryButton(
-                    text = "Zpět na seznam doplňků",
-                    iconType = KelpIconType.ARROW_LEFT,
-                    onClick = onBack
+            TvMonochromeActionItem(
+                title = "Zpět na seznam doplňků",
+                subtitle = "${entry.manifest.name} (v${entry.manifest.version}) — ${entry.manifest.description}",
+                trailingText = "Zpět",
+                icon = KelpIconType.ARROW_LEFT,
+                onClick = onBack,
+                modifier = Modifier.tvSettingsRightItemNav(
+                    index = 0,
+                    requesters = requesters,
+                    onLeft = onReturnLeft
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvSecondaryButton(
-                        text = if (entry.enabled) "Zakázat doplněk" else "Povolit doplněk",
-                        iconType = KelpIconType.CHECK,
-                        isHighlighted = entry.enabled,
-                        onClick = {
-                            controller.scope.launch {
-                                controller.addonRegistry.setAddonEnabled(entry.manifest.id, !entry.enabled)
-                            }
-                        }
+            )
+        }
+
+        item {
+            TvMonochromeSwitchItem(
+                title = "Povolit tento doplněk",
+                subtitle = "Používat doplněk při vyhledávání streamů a katalogů",
+                checked = entry.enabled,
+                onToggle = {
+                    controller.scope.launch {
+                        controller.addonRegistry.setAddonEnabled(entry.manifest.id, !entry.enabled)
+                    }
+                },
+                modifier = Modifier.tvSettingsRightItemNav(
+                    index = 1,
+                    requesters = requesters,
+                    onLeft = onReturnLeft
+                )
+            )
+        }
+
+        if (authFields.isNotEmpty()) {
+            itemsIndexed(
+                items = authFields,
+                key = { _, field -> "tv_addon_auth_${field.key}" }
+            ) { fieldIdx, field ->
+                val currentValue = entry.credentials[field.key].orEmpty()
+                val displayValue = when {
+                    currentValue.isBlank() -> "Nenastaveno"
+                    field.isSecret -> "•".repeat(currentValue.length.coerceIn(4, 12))
+                    else -> currentValue
+                }
+
+                TvMonochromeActionItem(
+                    title = field.label,
+                    subtitle = if (field.isSecret) "Klikněte pro zadání hesla / tokenu" else "Klikněte pro zadání přihlašovacího údaje",
+                    trailingText = displayValue,
+                    icon = KelpIconType.KEY,
+                    onClick = {
+                        onRequestTextInput(
+                            TvPendingTextInputRequest(
+                                title = "${entry.manifest.name} — ${field.label}",
+                                subtitle = "Zadejte hodnotu pro '${field.label}'",
+                                initialValue = if (field.isSecret) "" else currentValue,
+                                isSecret = field.isSecret,
+                                onConfirm = { newValue ->
+                                    val trimmed = newValue.trim()
+                                    val updatedCreds = entry.credentials.toMutableMap().apply {
+                                        put(field.key, trimmed)
+                                    }.toMap()
+                                    controller.scope.launch {
+                                        controller.addonRegistry.saveAddonCredentials(entry.manifest.id, updatedCreds)
+                                        val allFieldsFilled = authFields.all { f ->
+                                            !updatedCreds[f.key].isNullOrBlank()
+                                        }
+                                        if (allFieldsFilled) {
+                                            val ok = controller.addonRegistry.authenticateAddon(
+                                                entry.manifest.id,
+                                                updatedCreds
+                                            )
+                                            onStatusMessage(
+                                                if (ok) "Údaje uloženy a přihlášení k '${entry.manifest.name}' bylo úspěšné."
+                                                else "Údaje uloženy, ale ověření účtu selhalo – zkontrolujte jméno a heslo."
+                                            )
+                                        } else {
+                                            onStatusMessage("Položka '${field.label}' byla uložena.")
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                    },
+                    modifier = Modifier.tvSettingsRightItemNav(
+                        index = 2 + fieldIdx,
+                        requesters = requesters,
+                        onLeft = onReturnLeft
                     )
-                    TvSecondaryButton(
-                        text = "Odinstalovat",
-                        iconType = KelpIconType.TRASH,
+                )
+            }
+
+            item {
+                TvMonochromeActionItem(
+                    title = "Přihlásit a ověřit účet doplňku",
+                    subtitle = if (entry.isAuthenticated) "Stav: Účet je aktivní a ověřený" else "Stav: Nepřihlášeno",
+                    trailingText = if (entry.isAuthenticated) "Přihlášeno" else "Ověřit",
+                    icon = KelpIconType.CHECK,
+                    onClick = {
+                        controller.scope.launch {
+                            val ok = controller.addonRegistry.authenticateAddon(
+                                entry.manifest.id,
+                                entry.credentials
+                            )
+                            onStatusMessage(
+                                if (ok) "Přihlášení k '${entry.manifest.name}' bylo úspěšné."
+                                else "Přihlášení selhalo – zkontrolujte zadané údaje."
+                            )
+                        }
+                    },
+                    modifier = Modifier.tvSettingsRightItemNav(
+                        index = verifyIndex,
+                        requesters = requesters,
+                        onLeft = onReturnLeft
+                    )
+                )
+            }
+
+            if (entry.isAuthenticated && logoutIndex >= 0) {
+                item {
+                    TvMonochromeActionItem(
+                        title = "Odhlásit účet doplňku",
+                        subtitle = "Odstraní uložené přihlašovací údaje pro tento doplněk",
+                        trailingText = "Odhlásit",
+                        icon = KelpIconType.CLOSE,
                         onClick = {
                             controller.scope.launch {
-                                controller.addonRegistry.uninstallAddon(entry.manifest.id)
+                                controller.addonRegistry.logoutAddon(entry.manifest.id)
+                                onStatusMessage("Účet doplňku '${entry.manifest.name}' byl odhlášen.")
                             }
-                            onBack()
-                        }
+                        },
+                        modifier = Modifier.tvSettingsRightItemNav(
+                            index = logoutIndex,
+                            requesters = requesters,
+                            onLeft = onReturnLeft
+                        )
                     )
                 }
             }
         }
 
         item {
-            Text(entry.manifest.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black)
-            Text(entry.manifest.description, color = TvPalette.TextSecondary, fontSize = 13.sp)
+            TvMonochromeActionItem(
+                title = "Odinstalovat doplněk",
+                subtitle = "Trvale odebere doplněk '${entry.manifest.name}' z aplikace",
+                trailingText = "Odinstalovat",
+                icon = KelpIconType.TRASH,
+                onClick = {
+                    controller.scope.launch {
+                        controller.addonRegistry.uninstallAddon(entry.manifest.id)
+                    }
+                    onBack()
+                },
+                modifier = Modifier.tvSettingsRightItemNav(
+                    index = uninstallIndex,
+                    requesters = requesters,
+                    onLeft = onReturnLeft
+                )
+            )
+        }
+    }
+}
+
+/**
+ * Minimalist borderless D-Pad & keyboard input pane for TV Settings (URLs, credentials).
+ * Uses an explicit 2D FocusRequester matrix with clamped boundaries on all 4 sides so
+ * pressing Up/Down/Left/Right can NEVER escape the keyboard or close the screen.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvMinimalDpadTextInputPane(
+    request: TvPendingTextInputRequest,
+    onCancel: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var textValue by remember(request) { mutableStateOf(request.initialValue) }
+    var isUpperCase by remember { mutableStateOf(false) }
+
+    val charRows = remember(isUpperCase) {
+        val letters = if (isUpperCase) "ABCDEFGHIJKLMNOPQRSTUVWXYZ" else "abcdefghijklmnopqrstuvwxyz"
+        listOf(
+            letters.substring(0, 8).map { it.toString() },
+            letters.substring(8, 16).map { it.toString() },
+            letters.substring(16, 24).map { it.toString() },
+            letters.substring(24, 26).map { it.toString() } + listOf("0", "1", "2", "3", "4", "5"),
+            listOf("6", "7", "8", "9", ".", "/", ":", "-"),
+            listOf("_", "@", "?", "=", "&", "+", "https://", ".json")
+        )
+    }
+
+    val gridRequesters = remember {
+        List(6) { List(8) { FocusRequester() } }
+    }
+    val actionRowRequesters = remember {
+        List(2) { List(3) { FocusRequester() } }
+    }
+
+    LaunchedEffect(request) {
+        withFrameNanos { }
+        runCatching { gridRequesters[0][0].requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    val codePoint = event.utf16CodePoint
+                    when {
+                        event.key == Key.Backspace -> {
+                            if (textValue.isNotEmpty()) {
+                                textValue = textValue.dropLast(1)
+                            }
+                            true
+                        }
+                        codePoint in 32..126 -> {
+                            textValue += codePoint.toChar()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = request.title,
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = request.subtitle,
+                color = Color(0xFF8E8E8E),
+                fontSize = 12.sp
+            )
         }
 
-        if (authFields.isNotEmpty()) {
-            item {
-                Text(
-                    text = if (entry.isAuthenticated) "Přihlášení k účtu doplňku (Přihlášeno)" else "Přihlášení k účtu doplňku",
-                    color = if (entry.isAuthenticated) TvPalette.MatchGreen else TvPalette.Gold4K,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+        // Underlined input display
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val shownText = when {
+                textValue.isEmpty() -> "Vyberte znaky níže nebo pište na klávesnici..."
+                request.isSecret -> "•".repeat(textValue.length)
+                else -> textValue
             }
+            Text(
+                text = shownText,
+                color = if (textValue.isEmpty()) Color(0xFF6E6E6E) else Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color.White)
+            )
+        }
 
-            items(
-                items = authFields,
-                key = { "tv_auth_field_${it.key}" }
-            ) { field ->
-                OutlinedTextField(
-                    value = credentialValues[field.key].orEmpty(),
-                    onValueChange = { credentialValues[field.key] = it },
-                    label = { androidx.compose.material3.Text(field.label) },
-                    singleLine = true,
-                    visualTransformation = if (field.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = TvPalette.Crimson,
-                        unfocusedBorderColor = TvPalette.CardBorder
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        // Minimalist borderless character grid (6 rows x 8 cols, weight(1f) so it never overflows)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            charRows.forEachIndexed { rowIndex, rowTokens ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    rowTokens.forEachIndexed { colIndex, token ->
+                        var isFocused by remember { mutableStateOf(false) }
+                        val isWideToken = token.length > 1
 
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        text = "Přihlásit a ověřit účet",
-                        iconType = KelpIconType.KEY,
-                        onClick = {
-                            controller.scope.launch {
-                                val ok = controller.addonRegistry.authenticateAddon(
-                                    entry.manifest.id,
-                                    credentialValues.toMap()
-                                )
-                                onStatusMessage(
-                                    if (ok) "Přihlášení k '${entry.manifest.name}' bylo úspěšné."
-                                    else "Přihlášení selhalo – zkontrolujte jméno a heslo."
+                        Surface(
+                            onClick = { textValue += token },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .focusRequester(gridRequesters[rowIndex][colIndex])
+                                .onFocusChanged { isFocused = it.isFocused }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                if (rowIndex > 0) {
+                                                    runCatching { gridRequesters[rowIndex - 1][colIndex].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                if (rowIndex < charRows.lastIndex) {
+                                                    runCatching { gridRequesters[rowIndex + 1][colIndex].requestFocus() }
+                                                } else {
+                                                    val mappedCol = (colIndex * 3 / 8).coerceIn(0, 2)
+                                                    runCatching { actionRowRequesters[0][mappedCol].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (colIndex > 0) {
+                                                    runCatching { gridRequesters[rowIndex][colIndex - 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (colIndex < rowTokens.lastIndex) {
+                                                    runCatching { gridRequesters[rowIndex][colIndex + 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color.Transparent,
+                                focusedContainerColor = Color.White
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = token,
+                                    color = if (isFocused) Color.Black else Color.White,
+                                    fontSize = if (isWideToken) 11.sp else 15.sp,
+                                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
                                 )
                             }
                         }
-                    )
-                    if (entry.isAuthenticated) {
-                        TvSecondaryButton(
-                            text = "Odhlásit účet",
-                            iconType = KelpIconType.CLOSE,
-                            onClick = {
-                                controller.scope.launch {
-                                    controller.addonRegistry.logoutAddon(entry.manifest.id)
-                                    onStatusMessage("Účet doplňku byl odhlášen.")
+                    }
+                }
+            }
+        }
+
+        // Bottom Action Rows: 2 rows x 3 buttons, each with weight(1f) so all buttons fit on screen
+        val actionRows = listOf(
+            listOf(
+                (if (isUpperCase) "a–z Malá" else "A–Z Velká") to { isUpperCase = !isUpperCase },
+                "Mezera" to { textValue += " " },
+                "⌫ Smazat znak" to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
+            ),
+            listOf(
+                "Vymazat vše" to { textValue = "" },
+                "Potvrdit" to { onSubmit(textValue) },
+                "Zrušit" to onCancel
+            )
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            actionRows.forEachIndexed { actRowIdx, rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEachIndexed { actColIdx, (label, action) ->
+                        TvInlineKeyActionChip(
+                            label = label,
+                            onClick = action,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(actionRowRequesters[actRowIdx][actColIdx])
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                if (actRowIdx == 0) {
+                                                    val targetCol = (actColIdx * 3).coerceIn(0, 7)
+                                                    runCatching { gridRequesters[charRows.lastIndex][targetCol].requestFocus() }
+                                                } else {
+                                                    runCatching { actionRowRequesters[actRowIdx - 1][actColIdx].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                if (actRowIdx < actionRows.lastIndex) {
+                                                    runCatching { actionRowRequesters[actRowIdx + 1][actColIdx].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (actColIdx > 0) {
+                                                    runCatching { actionRowRequesters[actRowIdx][actColIdx - 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (actColIdx < rowItems.lastIndex) {
+                                                    runCatching { actionRowRequesters[actRowIdx][actColIdx + 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
                                 }
-                            }
                         )
                     }
                 }
@@ -732,78 +1097,277 @@ private fun TvAddonDetailAndAuthPane(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvSettingsSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onToggle: () -> Unit
+private fun TvInlineKeyActionChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     Surface(
-        onClick = onToggle,
-        modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
+        onClick = onClick,
+        modifier = modifier
+            .height(36.dp)
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = TvPalette.SurfaceElevated,
-            focusedContainerColor = TvPalette.SurfaceFocused
+            containerColor = Color(0xFF1A1A1A),
+            focusedContainerColor = Color.White
         ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, TvPalette.CardBorder), shape = RoundedCornerShape(14.dp)),
-            focusedBorder = Border(BorderStroke(2.dp, TvPalette.Crimson), shape = RoundedCornerShape(14.dp))
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f)
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(subtitle, color = TvPalette.TextSecondary, fontSize = 12.sp)
-            }
-            Spacer(Modifier.width(16.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = { onToggle() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = TvPalette.Crimson
-                )
+            Text(
+                text = label,
+                color = if (isFocused) Color.Black else Color.White,
+                fontSize = 13.sp,
+                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
+/**
+ * High-contrast monochrome `androidx.tv.material3.ListItem` with a `Switch`.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvSettingsChipSelectorRow(
+private fun TvMonochromeSwitchItem(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    ListItem(
+        selected = false,
+        onClick = onToggle,
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused },
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.White,
+            contentColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        headlineContent = {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium
+            )
+        },
+        supportingContent = {
+            Text(
+                text = subtitle,
+                color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = if (isFocused) Color.White else Color.Black,
+                    checkedTrackColor = if (isFocused) Color.Black else Color.White,
+                    uncheckedThumbColor = if (isFocused) Color.Black else Color(0xFF8E8E8E),
+                    uncheckedTrackColor = if (isFocused) Color(0xFFD8D8D8) else Color(0xFF262626)
+                )
+            )
+        }
+    )
+}
+
+/**
+ * High-contrast monochrome `androidx.tv.material3.ListItem` for multi-choice settings.
+ * Pressing OK / Enter or D-pad Right cycles cleanly through the available options without extra boxes.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvMonochromeChoiceItem(
     title: String,
     options: List<Pair<String, String>>,
     selectedValue: String,
-    onSelect: (String) -> Unit
+    onSelect: (String) -> Unit,
+    index: Int,
+    requesters: List<FocusRequester>,
+    onLeft: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(TvPalette.SurfaceElevated)
-            .border(1.dp, TvPalette.CardBorder, RoundedCornerShape(14.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(
-                items = options,
-                key = { "tv_opt_${title}_${it.first}" }
-            ) { (value, label) ->
-                TvFilterChipWidget(
-                    label = label,
-                    selected = value == selectedValue,
-                    onClick = { onSelect(value) }
-                )
-            }
+    var isFocused by remember { mutableStateOf(false) }
+    val currentIndex = options.indexOfFirst { it.first == selectedValue }.coerceAtLeast(0)
+    val currentLabel = options.getOrNull(currentIndex)?.second ?: selectedValue
+    val allLabelsSummary = remember(options) {
+        options.joinToString("  •  ") { it.second }
+    }
+
+    val cycleNext = {
+        if (options.isNotEmpty()) {
+            val nextIndex = (currentIndex + 1) % options.size
+            onSelect(options[nextIndex].first)
         }
     }
+
+    ListItem(
+        selected = false,
+        onClick = cycleNext,
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .tvSettingsRightItemNav(
+                index = index,
+                requesters = requesters,
+                onLeft = onLeft,
+                onRight = cycleNext
+            ),
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.White,
+            contentColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        headlineContent = {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium
+            )
+        },
+        supportingContent = {
+            Text(
+                text = allLabelsSummary,
+                color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        trailingContent = {
+            Text(
+                text = currentLabel,
+                color = if (isFocused) Color.Black else Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    )
 }
+
+/**
+ * High-contrast monochrome `androidx.tv.material3.ListItem` for actions and navigation rows.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvMonochromeActionItem(
+    title: String,
+    subtitle: String,
+    trailingText: String? = null,
+    icon: KelpIconType? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    ListItem(
+        selected = false,
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused },
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+            focusedContainerColor = Color.White,
+            contentColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        leadingContent = if (icon != null) {
+            {
+                KelpIcon(
+                    icon = icon,
+                    color = if (isFocused) Color.Black else Color(0xFF8E8E8E),
+                    size = 18.dp
+                )
+            }
+        } else null,
+        headlineContent = {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        supportingContent = {
+            Text(
+                text = subtitle,
+                color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        trailingContent = if (!trailingText.isNullOrBlank()) {
+            {
+                Text(
+                    text = trailingText,
+                    color = if (isFocused) Color.Black else Color(0xFFB8B8B8),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        } else null
+    )
+}
+
+/**
+ * Traps D-Pad Up/Down/Left/Right navigation strictly inside the Right Column's [FocusRequester] list.
+ * Pressing Up at index 0, Down at the last index, or Right is consumed (`true`) so focus can NEVER escape.
+ */
+private fun Modifier.tvSettingsRightItemNav(
+    index: Int,
+    requesters: List<FocusRequester>,
+    onLeft: () -> Unit,
+    onRight: (() -> Unit)? = null
+): Modifier = this
+    .then(if (index in requesters.indices) Modifier.focusRequester(requesters[index]) else Modifier)
+    .onPreviewKeyEvent { event ->
+        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+            when (event.nativeKeyEvent.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (index > 0 && index - 1 in requesters.indices) {
+                        runCatching { requesters[index - 1].requestFocus() }
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (index < requesters.lastIndex && index + 1 in requesters.indices) {
+                        runCatching { requesters[index + 1].requestFocus() }
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    onLeft()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    onRight?.invoke()
+                    true
+                }
+                else -> false
+            }
+        } else {
+            false
+        }
+    }

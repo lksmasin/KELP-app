@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import page.kelp.core.model.MediaType
@@ -22,7 +23,7 @@ import page.kelp.ui.KelpAppController
 /**
  * Root Composable for the Native Android TV UI.
  * Opens directly into the main TV screen with `TvChromeScaffold`:
- * - Top-left profile icon (hover/focus opens the side menu with Profile Switcher, Settings, About).
+ * - Top-left profile icon (pressing Left from Search opens the side menu with Profile Switcher, Settings, About).
  * - Centered `TabRow`: Search magnifying glass, Domů, Filmy, Seriály, TV, Knihovna.
  * - Top-right app icon.
  * - Below: expandable vertical-to-16:9 clear-art poster rows with metadata tags and synopsis.
@@ -41,6 +42,7 @@ fun KelpTvRootApp(
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
+    val isMainChromeActive = activeStream == null && detailState == null
 
     BackHandler(
         enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
@@ -76,99 +78,106 @@ fun KelpTvRootApp(
                     }
                 }
         ) {
-            when {
-                activeStream != null -> {
-                    TvPlayerScreen(
-                        controller = controller,
-                        stream = activeStream!!
-                    )
-                }
-
-                detailState != null -> {
-                    TvMediaDetailScreen(controller = controller)
-                    if (isStreamDialogOpen) {
-                        TvStreamPickerOverlay(controller = controller)
+            // 1. Main TV Chrome & Discovery/Tabs (kept in composition so scroll & focus state are preserved)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties {
+                        canFocus = isMainChromeActive
                     }
-                }
-
-                else -> {
-                    TvChromeScaffold(
-                        activeTab = activeTvTab,
-                        onSelectTab = { activeTvTab = it },
-                        activeProfile = activeProfile,
-                        profiles = profiles,
-                        onSelectProfile = { profileId ->
-                            controller.storage.selectProfile(profileId)
-                        },
-                        onCreateProfile = { name, isKids ->
-                            val now = page.kelp.core.platform.currentTimeMillis()
-                            controller.storage.saveProfile(
-                                page.kelp.core.model.AppProfile(
-                                    id = "profile_$now",
-                                    name = name,
-                                    isKids = isKids,
-                                    createdAtEpochMs = now
-                                )
+            ) {
+                TvChromeScaffold(
+                    activeTab = activeTvTab,
+                    onSelectTab = { activeTvTab = it },
+                    activeProfile = activeProfile,
+                    profiles = profiles,
+                    onSelectProfile = { profileId ->
+                        controller.storage.selectProfile(profileId)
+                    },
+                    onCreateProfile = { name, isKids ->
+                        val now = page.kelp.core.platform.currentTimeMillis()
+                        controller.storage.saveProfile(
+                            page.kelp.core.model.AppProfile(
+                                id = "profile_$now",
+                                name = name,
+                                isKids = isKids,
+                                createdAtEpochMs = now
                             )
-                        },
-                        onDeleteProfile = { profileId ->
-                            controller.storage.deleteProfile(profileId)
-                        },
-                        onOpenProfiles = {
-                            controller.navigateToRoute(AppScreenRoute.PROFILE_SELECTION)
-                        },
-                        onOpenSettings = {
-                            activeTvTab = TvSectionTab.SETTINGS
-                        },
-                        installedAddonsCount = installedAddons.size
-                    ) {
-                        when (activeTvTab) {
-                            TvSectionTab.HOME,
-                            TvSectionTab.MOVIES,
-                            TvSectionTab.SERIES -> {
-                                val filterType = when (activeTvTab) {
-                                    TvSectionTab.MOVIES -> MediaType.MOVIE
-                                    TvSectionTab.SERIES -> MediaType.SERIES
-                                    else -> null
-                                }
-                                TvHomeDiscoveryScreen(
-                                    controller = controller,
-                                    filterType = filterType,
-                                    shouldRequestInitialFocus = !initialHomeFocusConsumed && activeTvTab == TvSectionTab.HOME,
-                                    onInitialFocusConsumed = { initialHomeFocusConsumed = true },
-                                    onOpenMedia = { controller.openMediaDetail(it) },
-                                    onPlayMediaDirect = { controller.openMediaDetail(it) },
-                                    onPlayUpNext = { up ->
-                                        val mediaType = if (up.type == page.kelp.core.model.WatchedType.EPISODE) {
-                                            MediaType.SERIES
-                                        } else {
-                                            MediaType.MOVIE
-                                        }
-                                        controller.openMediaDetail(
-                                            page.kelp.core.model.MediaSummary(
-                                                id = "tmdb:${up.showTmdbId ?: up.tmdbId}",
-                                                tmdbId = up.showTmdbId ?: up.tmdbId,
-                                                title = up.title,
-                                                type = mediaType,
-                                                posterUrl = up.posterUrl,
-                                                backdropUrl = up.posterUrl
-                                            )
-                                        )
-                                    }
-                                )
+                        )
+                    },
+                    onDeleteProfile = { profileId ->
+                        controller.storage.deleteProfile(profileId)
+                    },
+                    onOpenProfiles = {
+                        controller.navigateToRoute(AppScreenRoute.PROFILE_SELECTION)
+                    },
+                    onOpenSettings = {
+                        activeTvTab = TvSectionTab.SETTINGS
+                    },
+                    installedAddonsCount = installedAddons.size,
+                    isForegroundActive = isMainChromeActive
+                ) {
+                    when (activeTvTab) {
+                        TvSectionTab.HOME,
+                        TvSectionTab.MOVIES,
+                        TvSectionTab.SERIES -> {
+                            val filterType = when (activeTvTab) {
+                                TvSectionTab.MOVIES -> MediaType.MOVIE
+                                TvSectionTab.SERIES -> MediaType.SERIES
+                                else -> null
                             }
-
-                            TvSectionTab.SEARCH -> TvSearchScreen(controller = controller)
-                            TvSectionTab.LIVE_TV -> TvLiveTvScreen(controller = controller)
-                            TvSectionTab.LIBRARY -> TvLibraryScreen(controller = controller)
-                            TvSectionTab.SETTINGS -> TvSettingsScreen(controller = controller)
+                            TvHomeDiscoveryScreen(
+                                controller = controller,
+                                filterType = filterType,
+                                isScreenActive = isMainChromeActive,
+                                shouldRequestInitialFocus = !initialHomeFocusConsumed && activeTvTab == TvSectionTab.HOME,
+                                onInitialFocusConsumed = { initialHomeFocusConsumed = true },
+                                onOpenMedia = { controller.openMediaDetail(it) },
+                                onPlayMediaDirect = { controller.openMediaDetail(it) },
+                                onPlayUpNext = { up ->
+                                    val mediaType = if (up.type == page.kelp.core.model.WatchedType.EPISODE) {
+                                        MediaType.SERIES
+                                    } else {
+                                        MediaType.MOVIE
+                                    }
+                                    controller.openMediaDetail(
+                                        page.kelp.core.model.MediaSummary(
+                                            id = "tmdb:${up.showTmdbId ?: up.tmdbId}",
+                                            tmdbId = up.showTmdbId ?: up.tmdbId,
+                                            title = up.title,
+                                            type = mediaType,
+                                            posterUrl = up.posterUrl,
+                                            backdropUrl = up.posterUrl
+                                        ),
+                                        season = up.seasonNumber ?: 1,
+                                        episode = up.episodeNumber ?: 1
+                                    )
+                                }
+                            )
                         }
-                    }
 
-                    if (isStreamDialogOpen) {
-                        TvStreamPickerOverlay(controller = controller)
+                        TvSectionTab.SEARCH -> TvSearchScreen(controller = controller)
+                        TvSectionTab.LIVE_TV -> TvLiveTvScreen(controller = controller)
+                        TvSectionTab.LIBRARY -> TvLibraryScreen(controller = controller)
+                        TvSectionTab.SETTINGS -> TvSettingsScreen(controller = controller)
                     }
                 }
+            }
+
+            // 2. Full-screen Media Detail & Stream Picker Overlay
+            if (detailState != null && activeStream == null) {
+                TvMediaDetailScreen(controller = controller)
+                if (isStreamDialogOpen) {
+                    TvStreamPickerOverlay(controller = controller)
+                }
+            }
+
+            // 3. Full-screen Video Player Overlay
+            if (activeStream != null) {
+                TvPlayerScreen(
+                    controller = controller,
+                    stream = activeStream!!
+                )
             }
         }
     }

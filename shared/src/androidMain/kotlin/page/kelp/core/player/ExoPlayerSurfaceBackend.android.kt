@@ -2,8 +2,13 @@ package page.kelp.core.player
 
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,44 +22,140 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ExternalSubtitleTrack
 import page.kelp.core.storage.AndroidSqlDriverContext
 
 @OptIn(UnstableApi::class)
 class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
-    override val backendName: String = "Media3 ExoPlayer (Native SurfaceView)"
+    override val backendName: String = "Media3 ExoPlayer"
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     internal var exoPlayer: ExoPlayer? = null
         private set
 
-    internal var attachedSurfaceView: SurfaceView? = null
+    internal var attachedPlayerView: PlayerView? = null
     var autoFrameRateEnabled: Boolean = true
+    var videoResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        private set
 
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var isTvEpisodeMode: Boolean = false
 
+    // Decoder resilience state: tracks broken codecs (such as c2.goldfish.hevc.decoder on emulator)
+    // and automatically falls back to software decoders (c2.android.* / OMX.google.*).
+    private val blacklistedDecoders = mutableSetOf<String>()
+    private var preferSoftwareDecoders: Boolean = false
+    private var decoderRetryCount: Int = 0
+    private var lastOpenUrl: String = ""
+    private var lastOpenHeaders: Map<String, String> = emptyMap()
+    private var lastOpenSubs: List<ExternalSubtitleTrack> = emptyList()
+    private var lastOpenChapters: List<VideoChapter> = emptyList()
+
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            val player = exoPlayer
+            if (player != null) {
+                syncPlayerState(player)
+                if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) {
+                    mainHandler.postDelayed(this, 500L)
+                }
+            }
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    fun setResizeMode(mode: Int) {
+        videoResizeMode = mode
+        runOnMain {
+            attachedPlayerView?.resizeMode = mode
+        }
+    }
+
     fun applySurfaceFrameRate(frameRate: Float) {
         if (!autoFrameRateEnabled || frameRate <= 0f) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val surface = attachedSurfaceView?.holder?.surface
-                if (surface != null && surface.isValid) {
-                    surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            runOnMain {
+                runCatching {
+                    val surfaceView = attachedPlayerView?.videoSurfaceView as? SurfaceView
+                    val surface = surfaceView?.holder?.surface
+                    if (surface != null && surface.isValid) {
+                        surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildResilientCodecSelector(): MediaCodecSelector {
+        return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val defaultList = MediaCodecUtil.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (defaultList.isEmpty()) {
+                emptyList()
+            } else {
+                val withoutBlacklisted = defaultList.filterNot { info ->
+                    blacklistedDecoders.contains(info.name.lowercase())
+                }.ifEmpty { defaultList }
+
+                val isVideo = mimeType.startsWith("video/", ignoreCase = true)
+                if (isVideo) {
+                    // Android Emulator's c2.goldfish.* / OMX.goldfish.* / ranchu video decoders
+                    // crash on 10-bit HEVC (Main10) and high-profile streams. Exclude them whenever
+                    // standard c2.android.* / OMX.google.* or hardware decoders are available.
+                    val withoutBrokenEmulatorCodecs = withoutBlacklisted.filterNot { info ->
+                        val lower = info.name.lowercase()
+                        lower.contains("goldfish") || lower.contains("ranchu")
+                    }
+                    val candidates = withoutBrokenEmulatorCodecs.ifEmpty { withoutBlacklisted }
+                    if (preferSoftwareDecoders) {
+                        candidates.sortedByDescending { info ->
+                            val lower = info.name.lowercase()
+                            info.softwareOnly ||
+                                lower.startsWith("c2.android.") ||
+                                lower.startsWith("omx.google.")
+                        }
+                    } else {
+                        candidates
+                    }
+                } else {
+                    withoutBlacklisted
                 }
             }
         }
@@ -63,21 +164,169 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     fun ensurePlayerInitialized(): ExoPlayer? {
         exoPlayer?.let { return it }
         val ctx = AndroidSqlDriverContext.appContext ?: return null
-        return ExoPlayer.Builder(ctx).build().also { player ->
-            player.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    syncPlayerState(player)
-                }
 
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    syncPlayerState(player)
-                }
+        val renderersFactory = DefaultRenderersFactory(ctx)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setMediaCodecSelector(buildResilientCodecSelector())
 
-                override fun onTracksChanged(tracks: Tracks) {
-                    updateTrackLists(player, tracks)
+        val trackSelector = DefaultTrackSelector(ctx).apply {
+            parameters = buildUponParameters()
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
+                .setExceedAudioConstraintsIfNecessary(true)
+                .build()
+        }
+
+        return ExoPlayer.Builder(ctx, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .build()
+            .also { player ->
+                player.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        syncPlayerState(player)
+                        if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                            mainHandler.removeCallbacks(progressRunnable)
+                            mainHandler.post(progressRunnable)
+                        }
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        syncPlayerState(player)
+                        mainHandler.removeCallbacks(progressRunnable)
+                        if (isPlaying) {
+                            mainHandler.post(progressRunnable)
+                        }
+                    }
+
+                    override fun onTracksChanged(tracks: Tracks) {
+                        updateTrackLists(player, tracks)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        mainHandler.removeCallbacks(progressRunnable)
+
+                        val isDecoderError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                            (error.cause is MediaCodecDecoderException) ||
+                            (error.cause is MediaCodecRenderer.DecoderInitializationException)
+
+                        if (isDecoderError && decoderRetryCount < 2 && lastOpenUrl.isNotBlank()) {
+                            val failedCodecName = when (val cause = error.cause) {
+                                is MediaCodecDecoderException -> cause.codecInfo?.name
+                                is MediaCodecRenderer.DecoderInitializationException -> cause.codecInfo?.name
+                                else -> null
+                            }
+                            if (!failedCodecName.isNullOrBlank()) {
+                                blacklistedDecoders.add(failedCodecName.lowercase())
+                            }
+                            preferSoftwareDecoders = true
+                            decoderRetryCount++
+                            val resumePos = player.currentPosition.coerceAtLeast(_state.value.positionMs)
+                            retryWithFallbackDecoderOnMain(resumePos)
+                            return
+                        }
+
+                        val detailMsg = error.cause?.localizedMessage
+                            ?: error.localizedMessage
+                            ?: error.errorCodeName
+                        _state.value = _state.value.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            errorMessage = "Chyba přehrávání ($detailMsg)"
+                        )
+                    }
+                })
+                exoPlayer = player
+                attachedPlayerView?.player = player
+            }
+    }
+
+    private fun retryWithFallbackDecoderOnMain(resumePositionMs: Long) {
+        runOnMain {
+            attachedPlayerView?.player = null
+            exoPlayer?.stop()
+            exoPlayer?.release()
+            exoPlayer = null
+
+            _state.value = _state.value.copy(
+                isPlaying = false,
+                isBuffering = true,
+                errorMessage = null
+            )
+
+            prepareAndPlayOnMain(
+                url = lastOpenUrl,
+                headers = lastOpenHeaders,
+                startPositionMs = resumePositionMs,
+                validExternalSubs = lastOpenSubs
+            )
+        }
+    }
+
+    private fun prepareAndPlayOnMain(
+        url: String,
+        headers: Map<String, String>,
+        startPositionMs: Long,
+        validExternalSubs: List<ExternalSubtitleTrack>
+    ) {
+        runCatching {
+            val player = ensurePlayerInitialized()
+                ?: throw IllegalStateException("Kontext přehrávače není inicializován")
+            val ctx = AndroidSqlDriverContext.appContext
+                ?: throw IllegalStateException("Kontext aplikace není dostupný")
+
+            val safeHeaders = headers.filterKeys { it.isNotBlank() }
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000)
+                .setUserAgent(safeHeaders["User-Agent"] ?: "KELP/2.0 (Android TV; ExoPlayer)")
+                .setDefaultRequestProperties(safeHeaders)
+
+            val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
+
+            val subtitleConfigs = validExternalSubs.map { sub ->
+                val mimeType = when (SubtitleFormat.fromFilenameOrFormat(sub.format)) {
+                    SubtitleFormat.VTT -> MimeTypes.TEXT_VTT
+                    SubtitleFormat.ASS -> MimeTypes.TEXT_SSA
+                    SubtitleFormat.SRT -> MimeTypes.APPLICATION_SUBRIP
                 }
-            })
-            exoPlayer = player
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setMimeType(mimeType)
+                    .setLanguage(sub.language)
+                    .build()
+            }
+
+            val mediaItemBuilder = MediaItem.Builder()
+                .setUri(Uri.parse(url))
+
+            if (subtitleConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
+            }
+
+            val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+                .createMediaSource(mediaItemBuilder.build())
+
+            attachedPlayerView?.player = player
+            player.stop()
+            player.clearMediaItems()
+            player.setMediaSource(mediaSource)
+            player.prepare()
+            if (startPositionMs > 0L) {
+                player.seekTo(startPositionMs)
+            }
+            player.playWhenReady = true
+            mainHandler.removeCallbacks(progressRunnable)
+            mainHandler.post(progressRunnable)
+        }.onFailure { err ->
+            _state.value = _state.value.copy(
+                isPlaying = false,
+                isBuffering = false,
+                errorMessage = "Nelze otevřít stream: ${err.localizedMessage ?: "Neplatná adresa"}"
+            )
         }
     }
 
@@ -90,7 +339,17 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         isTvEpisode: Boolean
     ) {
         isTvEpisodeMode = isTvEpisode
-        val mappedSubs = externalSubtitles.mapIndexed { idx, sub ->
+        loadedCues = emptyList()
+        decoderRetryCount = 0
+
+        val validExternalSubs = externalSubtitles.filter { sub ->
+            sub.url.startsWith("http://", ignoreCase = true) ||
+                sub.url.startsWith("https://", ignoreCase = true) ||
+                sub.url.startsWith("file://", ignoreCase = true) ||
+                sub.url.startsWith("content://", ignoreCase = true)
+        }
+
+        val mappedSubs = validExternalSubs.mapIndexed { idx, sub ->
             SubtitleTrackInfo(
                 index = idx,
                 id = sub.id,
@@ -101,8 +360,24 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 externalUrl = sub.url
             )
         }
-        _state.value = _state.value.copy(
-            isPlaying = true,
+
+        val trimmedUrl = url.trim()
+        lastOpenUrl = trimmedUrl
+        lastOpenHeaders = headers
+        lastOpenSubs = validExternalSubs
+        lastOpenChapters = chapters
+
+        if (trimmedUrl.isBlank()) {
+            _state.value = PlayerState(
+                isPlaying = false,
+                isBuffering = false,
+                errorMessage = "Nepodařilo se získat adresu streamu. Zkontrolujte přihlášení k doplňku v Nastavení."
+            )
+            return
+        }
+
+        _state.value = PlayerState(
+            isPlaying = false,
             isBuffering = true,
             positionMs = startPositionMs,
             subtitleTracks = mappedSubs,
@@ -115,59 +390,60 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             errorMessage = null
         )
 
-        val player = ensurePlayerInitialized() ?: return
-        val ctx = AndroidSqlDriverContext.appContext ?: return
-
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
-        val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
-
-        val subtitleConfigs = externalSubtitles.map { sub ->
-            val mimeType = when (SubtitleFormat.fromFilenameOrFormat(sub.format)) {
-                SubtitleFormat.VTT -> MimeTypes.TEXT_VTT
-                SubtitleFormat.ASS -> MimeTypes.TEXT_SSA
-                SubtitleFormat.SRT -> MimeTypes.APPLICATION_SUBRIP
-            }
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                .setMimeType(mimeType)
-                .setLanguage(sub.language)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
+        withContext(Dispatchers.Main.immediate) {
+            prepareAndPlayOnMain(
+                url = trimmedUrl,
+                headers = headers,
+                startPositionMs = startPositionMs,
+                validExternalSubs = validExternalSubs
+            )
         }
-
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.parse(url))
-            .setSubtitleConfigurations(subtitleConfigs)
-            .build()
-
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
-        player.setMediaSource(mediaSource)
-        player.prepare()
-        if (startPositionMs > 0L) {
-            player.seekTo(startPositionMs)
-        }
-        player.playWhenReady = true
     }
 
     override fun play() {
-        exoPlayer?.play()
-        _state.value = _state.value.copy(isPlaying = true)
+        runOnMain {
+            val player = exoPlayer ?: return@runOnMain
+            if (player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0L)
+            }
+            player.play()
+            _state.value = _state.value.copy(isPlaying = true)
+            mainHandler.removeCallbacks(progressRunnable)
+            mainHandler.post(progressRunnable)
+        }
     }
 
     override fun pause() {
-        exoPlayer?.pause()
-        _state.value = _state.value.copy(isPlaying = false)
+        runOnMain {
+            exoPlayer?.pause()
+            _state.value = _state.value.copy(isPlaying = false)
+            mainHandler.removeCallbacks(progressRunnable)
+        }
     }
 
     override fun togglePlayPause() {
-        if (_state.value.isPlaying) pause() else play()
+        runOnMain {
+            val player = exoPlayer ?: return@runOnMain
+            if (player.isPlaying) {
+                pause()
+            } else {
+                play()
+            }
+        }
     }
 
     override fun seekTo(positionMs: Long) {
-        val clamped = positionMs.coerceAtLeast(0L)
-        exoPlayer?.seekTo(clamped)
-        updatePositionEvaluations(clamped)
+        runOnMain {
+            val player = exoPlayer ?: return@runOnMain
+            val duration = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+            val clamped = if (duration > 0L) {
+                positionMs.coerceIn(0L, duration)
+            } else {
+                positionMs.coerceAtLeast(0L)
+            }
+            player.seekTo(clamped)
+            updatePositionEvaluations(clamped)
+        }
     }
 
     override fun skipIntro() {
@@ -177,33 +453,58 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     }
 
     override fun selectAudioTrack(index: Int) {
-        _state.value = _state.value.copy(selectedAudioIndex = index)
-        val player = exoPlayer ?: return
-        val audioGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        val group = audioGroups.getOrNull(index) ?: return
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-            .build()
+        runOnMain {
+            _state.value = _state.value.copy(selectedAudioIndex = index)
+            val player = exoPlayer ?: return@runOnMain
+            var currentIndex = 0
+            for (trackGroup in player.currentTracks.groups) {
+                if (trackGroup.type == C.TRACK_TYPE_AUDIO) {
+                    val group = trackGroup.mediaTrackGroup
+                    for (i in 0 until group.length) {
+                        if (currentIndex == index) {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(TrackSelectionOverride(group, i))
+                                .build()
+                            return@runOnMain
+                        }
+                        currentIndex++
+                    }
+                }
+            }
+        }
     }
 
     override fun selectSubtitleTrack(index: Int) {
-        _state.value = _state.value.copy(selectedSubtitleIndex = index)
-        val player = exoPlayer ?: return
-        if (index < 0) {
-            player.trackSelectionParameters = player.trackSelectionParameters
-                .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .build()
-            return
+        runOnMain {
+            _state.value = _state.value.copy(selectedSubtitleIndex = index)
+            val player = exoPlayer ?: return@runOnMain
+            if (index < 0) {
+                player.trackSelectionParameters = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+                return@runOnMain
+            }
+            var currentIndex = 0
+            for (trackGroup in player.currentTracks.groups) {
+                if (trackGroup.type == C.TRACK_TYPE_TEXT) {
+                    val group = trackGroup.mediaTrackGroup
+                    for (i in 0 until group.length) {
+                        if (currentIndex == index) {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(TrackSelectionOverride(group, i))
+                                .build()
+                            return@runOnMain
+                        }
+                        currentIndex++
+                    }
+                }
+            }
         }
-        val textGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        val group = textGroups.getOrNull(index) ?: return
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-            .build()
     }
 
     override fun addExternalSubtitle(track: ExternalSubtitleTrack, rawSubtitleContent: String?) {
@@ -228,8 +529,14 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     }
 
     override fun release() {
-        exoPlayer?.release()
-        exoPlayer = null
+        runOnMain {
+            mainHandler.removeCallbacks(progressRunnable)
+            attachedPlayerView?.player = null
+            exoPlayer?.stop()
+            exoPlayer?.release()
+            exoPlayer = null
+            _state.value = PlayerState()
+        }
     }
 
     private fun syncPlayerState(player: ExoPlayer) {
@@ -267,44 +574,68 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     private fun updateTrackLists(player: ExoPlayer, tracks: Tracks) {
         val audios = mutableListOf<AudioTrackInfo>()
         val subs = mutableListOf<SubtitleTrackInfo>()
+        var selectedAudio = _state.value.selectedAudioIndex
+        var selectedSub = _state.value.selectedSubtitleIndex
 
-        tracks.groups.forEach { group ->
-            val fmt = group.getTrackFormat(0)
-            when (group.type) {
+        for (trackGroup in tracks.groups) {
+            val group = trackGroup.mediaTrackGroup
+            when (trackGroup.type) {
                 C.TRACK_TYPE_VIDEO -> {
-                    if (fmt.frameRate > 0f) {
-                        applySurfaceFrameRate(fmt.frameRate)
+                    if (group.length > 0) {
+                        val fmt = group.getFormat(0)
+                        if (fmt.frameRate > 0f) {
+                            applySurfaceFrameRate(fmt.frameRate)
+                        }
                     }
                 }
                 C.TRACK_TYPE_AUDIO -> {
-                    val idx = audios.size
-                    audios.add(
-                        AudioTrackInfo(
-                            index = idx,
-                            id = fmt.id ?: "audio_$idx",
-                            title = fmt.label ?: fmt.language?.uppercase() ?: "Stopa ${idx + 1}",
-                            language = fmt.language ?: "und",
-                            codec = fmt.sampleMimeType.orEmpty(),
-                            channels = fmt.channelCount.takeIf { it > 0 } ?: 2
+                    for (i in 0 until group.length) {
+                        val fmt = group.getFormat(i)
+                        val idx = audios.size
+                        if (trackGroup.isTrackSelected(i)) {
+                            selectedAudio = idx
+                        }
+                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" } ?: "Stopa ${idx + 1}"
+                        val title = fmt.label?.takeIf { it.isNotBlank() } ?: langLabel
+                        audios.add(
+                            AudioTrackInfo(
+                                index = idx,
+                                id = fmt.id ?: "audio_$idx",
+                                title = title,
+                                language = fmt.language ?: "und",
+                                codec = fmt.sampleMimeType?.substringAfter('/')?.uppercase().orEmpty(),
+                                channels = fmt.channelCount.takeIf { it > 0 } ?: 2
+                            )
                         )
-                    )
+                    }
                 }
                 C.TRACK_TYPE_TEXT -> {
-                    val idx = subs.size
-                    subs.add(
-                        SubtitleTrackInfo(
-                            index = idx,
-                            id = fmt.id ?: "sub_$idx",
-                            title = fmt.label ?: fmt.language?.uppercase() ?: "Titulky ${idx + 1}",
-                            language = fmt.language ?: "und"
+                    for (i in 0 until group.length) {
+                        val fmt = group.getFormat(i)
+                        val idx = subs.size
+                        if (trackGroup.isTrackSelected(i)) {
+                            selectedSub = idx
+                        }
+                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" } ?: "Titulky ${idx + 1}"
+                        val title = fmt.label?.takeIf { it.isNotBlank() } ?: langLabel
+                        subs.add(
+                            SubtitleTrackInfo(
+                                index = idx,
+                                id = fmt.id ?: "sub_$idx",
+                                title = title,
+                                language = fmt.language ?: "und"
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
+
         _state.value = _state.value.copy(
             audioTracks = audios,
             subtitleTracks = if (subs.isNotEmpty()) subs else _state.value.subtitleTracks,
+            selectedAudioIndex = selectedAudio.coerceAtLeast(0),
+            selectedSubtitleIndex = selectedSub,
             durationMs = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
         )
     }
@@ -312,6 +643,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
 actual fun createPlatformPlayerBackend(): MediaPlayerBackend = ExoPlayerSurfaceBackend()
 
+@OptIn(UnstableApi::class)
 @Composable
 actual fun PlatformVideoSurface(
     backend: MediaPlayerBackend,
@@ -328,17 +660,34 @@ actual fun PlatformVideoSurface(
     val exoBackend = backend as? ExoPlayerSurfaceBackend
     if (exoBackend != null) {
         AndroidView(
-            modifier = modifier.fillMaxSize().background(Color.Black),
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black),
             factory = { ctx ->
-                SurfaceView(ctx).apply {
+                PlayerView(ctx).apply {
+                    useController = false
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    resizeMode = exoBackend.videoResizeMode
                     keepScreenOn = true
-                    exoBackend.attachedSurfaceView = this
-                    exoBackend.ensurePlayerInitialized()?.setVideoSurfaceView(this)
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    exoBackend.attachedPlayerView = this
+                    player = exoBackend.ensurePlayerInitialized()
                 }
             },
-            update = { surfaceView ->
-                exoBackend.attachedSurfaceView = surfaceView
-                exoBackend.exoPlayer?.setVideoSurfaceView(surfaceView)
+            update = { playerView ->
+                exoBackend.attachedPlayerView = playerView
+                playerView.resizeMode = exoBackend.videoResizeMode
+                val currentPlayer = exoBackend.exoPlayer
+                if (playerView.player !== currentPlayer) {
+                    playerView.player = currentPlayer
+                }
             }
         )
     } else {

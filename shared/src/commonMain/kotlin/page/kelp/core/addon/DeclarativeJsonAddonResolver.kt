@@ -140,6 +140,10 @@ class DeclarativeJsonAddonResolver(
         iconUrl = definition.manifest.iconUrl
     )
 
+    fun updateCredentials(credentials: Map<String, String>) {
+        variables.putAll(credentials)
+    }
+
     override suspend fun authenticate(credentials: Map<String, String>): Boolean {
         lastError = null
         variables.putAll(credentials)

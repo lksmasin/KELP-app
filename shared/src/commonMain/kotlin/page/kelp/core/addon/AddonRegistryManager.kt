@@ -34,7 +34,9 @@ data class InstalledAddonEntry(
  */
 class AddonRegistryManager(
     private val httpClient: HttpClient,
-    private val json: Json = StremioAddonClient.DefaultStremioJson
+    private val json: Json = StremioAddonClient.DefaultStremioJson,
+    var onAddonSaved: ((InstalledAddonEntry) -> Unit)? = null,
+    var onAddonRemoved: ((String) -> Unit)? = null
 ) {
     private val mutex = Mutex()
     private val resolversById = linkedMapOf<String, MediaSourceResolver>()
@@ -252,6 +254,26 @@ class AddonRegistryManager(
     }
 
     /**
+     * Immediately saves partial or complete credentials for an installed addon and persists them to SQLite.
+     */
+    suspend fun saveAddonCredentials(
+        addonId: String,
+        credentials: Map<String, String>
+    ): InstalledAddonEntry? = mutex.withLock {
+        (resolversById[addonId] as? DeclarativeJsonAddonResolver)?.updateCredentials(credentials)
+        var updatedEntry: InstalledAddonEntry? = null
+        _installedAddons.value = _installedAddons.value.map {
+            if (it.manifest.id == addonId) {
+                it.copy(credentials = credentials).also { u -> updatedEntry = u }
+            } else {
+                it
+            }
+        }
+        updatedEntry?.let { onAddonSaved?.invoke(it) }
+        updatedEntry
+    }
+
+    /**
      * Authenticates an installed addon with user-supplied credentials (`auth.fields`).
      */
     suspend fun authenticateAddon(
@@ -260,13 +282,15 @@ class AddonRegistryManager(
     ): Boolean = mutex.withLock {
         val resolver = resolversById[addonId] ?: return@withLock false
         val ok = resolver.authenticate(credentials)
+        var updatedEntry: InstalledAddonEntry? = null
         _installedAddons.value = _installedAddons.value.map {
             if (it.manifest.id == addonId) {
-                it.copy(credentials = credentials, isAuthenticated = ok)
+                it.copy(credentials = credentials, isAuthenticated = ok).also { u -> updatedEntry = u }
             } else {
                 it
             }
         }
+        updatedEntry?.let { onAddonSaved?.invoke(it) }
         ok
     }
 
@@ -277,13 +301,15 @@ class AddonRegistryManager(
         val resolver = resolversById[addonId]
         resolver?.logout()
         val requiresAuth = resolver?.manifest?.authFields?.isNotEmpty() == true
+        var updatedEntry: InstalledAddonEntry? = null
         _installedAddons.value = _installedAddons.value.map {
             if (it.manifest.id == addonId) {
-                it.copy(credentials = emptyMap(), isAuthenticated = !requiresAuth)
+                it.copy(credentials = emptyMap(), isAuthenticated = !requiresAuth).also { u -> updatedEntry = u }
             } else {
                 it
             }
         }
+        updatedEntry?.let { onAddonSaved?.invoke(it) }
     }
 
     suspend fun registerResolver(
@@ -293,7 +319,8 @@ class AddonRegistryManager(
         credentials: Map<String, String> = emptyMap(),
         enabled: Boolean = true,
         isAuthenticated: Boolean = false,
-        sourceUrl: String? = null
+        sourceUrl: String? = null,
+        persist: Boolean = true
     ): InstalledAddonEntry = mutex.withLock {
         resolver.initialize()
         resolversById[resolver.id] = resolver
@@ -312,24 +339,101 @@ class AddonRegistryManager(
             .plus(entry)
             .sortedByDescending { it.priority }
         _installedAddons.value = updated
+        if (persist) {
+            onAddonSaved?.invoke(entry)
+        }
         entry
     }
 
     suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = mutex.withLock {
+        var updatedEntry: InstalledAddonEntry? = null
         _installedAddons.value = _installedAddons.value.map {
-            if (it.manifest.id == addonId) it.copy(enabled = enabled) else it
+            if (it.manifest.id == addonId) {
+                it.copy(enabled = enabled).also { u -> updatedEntry = u }
+            } else {
+                it
+            }
         }
+        updatedEntry?.let { onAddonSaved?.invoke(it) }
     }
 
     suspend fun updateAddonPriority(addonId: String, newPriority: Int) = mutex.withLock {
+        var updatedEntry: InstalledAddonEntry? = null
         _installedAddons.value = _installedAddons.value.map {
-            if (it.manifest.id == addonId) it.copy(priority = newPriority) else it
+            if (it.manifest.id == addonId) {
+                it.copy(priority = newPriority).also { u -> updatedEntry = u }
+            } else {
+                it
+            }
         }.sortedByDescending { it.priority }
+        updatedEntry?.let { onAddonSaved?.invoke(it) }
     }
 
     suspend fun uninstallAddon(addonId: String) = mutex.withLock {
         resolversById.remove(addonId)?.dispose()
         _installedAddons.value = _installedAddons.value.filterNot { it.manifest.id == addonId }
+        onAddonRemoved?.invoke(addonId)
+    }
+
+    suspend fun restorePersistedAddons(entries: List<InstalledAddonEntry>) {
+        mutex.withLock {
+            resolversById.values.forEach { runCatching { it.dispose() } }
+            resolversById.clear()
+            _installedAddons.value = emptyList()
+        }
+        for (entry in entries) {
+            val raw = entry.rawConfigJson
+            if (raw.isNullOrBlank()) continue
+            runCatching {
+                val rootObj = json.parseToJsonElement(raw) as? JsonObject
+                if (rootObj != null && rootObj.containsKey("manifest") &&
+                    (rootObj.containsKey("search") || rootObj.containsKey("streamUrl"))
+                ) {
+                    val def = json.decodeFromString<DeclarativeAddonDefinition>(raw)
+                    val resolver = DeclarativeJsonAddonResolver(
+                        httpClient = httpClient,
+                        definition = def,
+                        priority = entry.priority,
+                        sourceUrl = entry.sourceUrl,
+                        json = json
+                    )
+                    val authed = if (entry.credentials.isNotEmpty()) {
+                        runCatching { resolver.authenticate(entry.credentials) }.getOrDefault(entry.isAuthenticated)
+                    } else {
+                        resolver.isAuthenticated()
+                    }
+                    registerResolver(
+                        resolver = resolver,
+                        rawConfigJson = raw,
+                        priority = entry.priority,
+                        credentials = entry.credentials,
+                        enabled = entry.enabled,
+                        isAuthenticated = authed,
+                        sourceUrl = entry.sourceUrl,
+                        persist = false
+                    )
+                } else if (!entry.sourceUrl.isNullOrBlank()) {
+                    val stremioManifest = json.decodeFromString<StremioManifest>(raw)
+                    val client = StremioAddonClient(
+                        httpClient = httpClient,
+                        baseUrl = StremioAddonClient.normalizeBaseUrl(entry.sourceUrl),
+                        stremioManifest = stremioManifest,
+                        priority = entry.priority,
+                        json = json
+                    )
+                    registerResolver(
+                        resolver = client,
+                        rawConfigJson = raw,
+                        priority = entry.priority,
+                        credentials = entry.credentials,
+                        enabled = entry.enabled,
+                        isAuthenticated = true,
+                        sourceUrl = entry.sourceUrl,
+                        persist = false
+                    )
+                }
+            }
+        }
     }
 
     /**

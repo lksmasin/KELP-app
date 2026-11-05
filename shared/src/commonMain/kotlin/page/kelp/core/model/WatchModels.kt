@@ -24,7 +24,7 @@ enum class WatchedStatus {
 object CompletionThresholds {
     const val MOVIE_THRESHOLD: Double = 0.92
     const val EPISODE_THRESHOLD: Double = 0.95
-    const val MIN_PROGRESS_THRESHOLD: Double = 0.05
+    const val MIN_PROGRESS_THRESHOLD: Double = 0.001
 
     fun isCompleted(type: WatchedType, progress: Double): Boolean = when (type) {
         WatchedType.MOVIE -> progress >= MOVIE_THRESHOLD
@@ -54,8 +54,7 @@ data class WatchedItem(
 ) {
     val isResumable: Boolean
         get() = status == WatchedStatus.IN_PROGRESS &&
-            progress >= CompletionThresholds.MIN_PROGRESS_THRESHOLD &&
-            (watchedDurationSeconds ?: 0) > 0
+            (watchedDurationSeconds ?: 0) >= 5
 
     companion object {
         fun movieId(tmdbId: Int): String = "movie_$tmdbId"

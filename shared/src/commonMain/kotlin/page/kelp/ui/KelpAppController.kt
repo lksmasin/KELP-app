@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import page.kelp.core.addon.AddonCapability
 import page.kelp.core.addon.AddonRegistryManager
 import page.kelp.core.addon.ExternalSubtitleTrack
@@ -125,7 +128,7 @@ data class SearchViewState(
     val isSearching: Boolean = false,
     val mediaResults: List<MediaSummary> = emptyList(),
     val fileResults: List<ResolvedStream> = emptyList(),
-    val history: List<String> = listOf("Duna", "Perníkový táta", "Severance", "Oppenheimer")
+    val history: List<String> = emptyList()
 )
 
 data class LiveTvViewState(
@@ -137,6 +140,7 @@ data class LiveTvViewState(
     val isLoading: Boolean = false
 )
 
+@Serializable
 data class KelpAppSettings(
     // Aplikace & Škálování
     val language: String = "cs-CZ",
@@ -282,8 +286,39 @@ class KelpAppController(
     val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
 
     init {
+        addonRegistry.onAddonSaved = { entry ->
+            storage.saveInstalledAddon(entry)
+        }
+        addonRegistry.onAddonRemoved = { addonId ->
+            storage.deleteInstalledAddon(addonId)
+        }
+
+        storage.getCachedMetadata("kelp_app_settings")?.let { rawSettings ->
+            runCatching {
+                StremioAddonClient.DefaultStremioJson.decodeFromString(KelpAppSettings.serializer(), rawSettings)
+            }.getOrNull()?.let { savedSettings ->
+                _appSettings.value = savedSettings
+                tmdbClient.language = savedSettings.language
+            }
+        }
+
+        storage.getCachedMetadata("kelp_search_history")?.let { rawHistory ->
+            runCatching {
+                StremioAddonClient.DefaultStremioJson.decodeFromString(
+                    ListSerializer(String.serializer()),
+                    rawHistory
+                )
+            }.getOrNull()?.let { savedHistory ->
+                _searchState.value = _searchState.value.copy(history = savedHistory)
+            }
+        }
+
         scope.launch {
-            refreshDiscoveryFeeds()
+            storage.activeProfile.collect {
+                val persistedAddons = storage.loadInstalledAddons()
+                addonRegistry.restorePersistedAddons(persistedAddons)
+                refreshDiscoveryFeeds()
+            }
         }
         scope.launch {
             storage.upNextItems.collect { upNextList ->
@@ -293,9 +328,20 @@ class KelpAppController(
     }
 
     fun updateSettings(transform: (KelpAppSettings) -> KelpAppSettings) {
-        val updated = transform(_appSettings.value)
+        val previous = _appSettings.value
+        val updated = transform(previous)
         _appSettings.value = updated
         tmdbClient.language = updated.language
+        runCatching {
+            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
+                KelpAppSettings.serializer(),
+                updated
+            )
+            storage.putCachedMetadata("kelp_app_settings", serialized, ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
+        if (previous.language != updated.language) {
+            refreshDiscoveryFeeds()
+        }
     }
 
     fun navigateToRoute(route: AppScreenRoute) {
@@ -399,25 +445,34 @@ class KelpAppController(
     fun openMediaDetail(summary: MediaSummary, season: Int = 1, episode: Int = 1, autoOpenStreamDialog: Boolean = false) {
         _selectedMedia.value = summary
         val inList = _watchlist.value.any { it.id == summary.id }
+        val targetId = summary.tmdbId ?: summary.id.hashCode()
+        val latestSeriesProgress = if (summary.type == MediaType.SERIES && season == 1 && episode == 1) {
+            storage.watchedItems.value
+                .filter { it.type == WatchedType.EPISODE && (it.showTmdbId == targetId || it.tmdbId == targetId) }
+                .maxByOrNull { it.updatedAtEpochMs }
+        } else null
+        val initialSeason = latestSeriesProgress?.seasonNumber ?: season
+        val initialEpisode = latestSeriesProgress?.episodeNumber ?: episode
+
         val watchedKey = if (summary.type == MediaType.MOVIE) {
-            "movie_${summary.tmdbId ?: summary.id.hashCode()}"
+            "movie_$targetId"
         } else {
-            "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
+            "episode_${targetId}_${initialSeason}_$initialEpisode"
         }
         val isWatched = storage.watchedItems.value.any { it.id == watchedKey }
 
         _detailState.value = ContentDetailViewState(
             summary = summary,
             isLoading = true,
-            selectedSeason = season,
-            selectedEpisode = episode,
+            selectedSeason = initialSeason,
+            selectedEpisode = initialEpisode,
             isInWatchlist = inList,
             isWatched = isWatched,
             showStreamSelectDialog = autoOpenStreamDialog
         )
 
         if (autoOpenStreamDialog) {
-            triggerParallelStreamSearch(summary, season, episode)
+            triggerParallelStreamSearch(summary, initialSeason, initialEpisode)
         }
 
         val tmdbId = summary.tmdbId ?: return
@@ -435,14 +490,20 @@ class KelpAppController(
                 )
             } else {
                 val tv = tmdbClient.fetchTvDetails(tmdbId)
-                val firstSeasonNum = tv?.seasons?.firstOrNull { it.seasonNumber > 0 }?.seasonNumber ?: season
-                val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, firstSeasonNum)
+                val validSeasons = tv?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
+                val resolvedSeasonNum = if (validSeasons.any { it.seasonNumber == initialSeason }) {
+                    initialSeason
+                } else {
+                    validSeasons.firstOrNull()?.seasonNumber ?: initialSeason
+                }
+                val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum)
                 val recs = tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() }
                 _detailState.value = _detailState.value?.copy(
                     isLoading = false,
                     tvDetail = tv,
                     clearLogoUrl = clearLogo,
-                    selectedSeason = firstSeasonNum,
+                    selectedSeason = resolvedSeasonNum,
+                    selectedEpisode = initialEpisode,
                     episodes = eps,
                     recommendations = recs.ifEmpty { _discoveryFeed.value.popularTv.take(12) },
                     summary = tv?.toSummary() ?: summary
@@ -538,7 +599,15 @@ class KelpAppController(
     fun executeSearch(query: String, isFileMode: Boolean = _searchState.value.isFileMode) {
         val trimmed = query.trim()
         val updatedHistory = if (trimmed.isNotEmpty()) {
-            (listOf(trimmed) + _searchState.value.history.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
+            val next = (listOf(trimmed) + _searchState.value.history.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
+            runCatching {
+                storage.putCachedMetadata(
+                    "kelp_search_history",
+                    StremioAddonClient.DefaultStremioJson.encodeToString(ListSerializer(String.serializer()), next),
+                    ttlMillis = 3650L * 24 * 3600 * 1000
+                )
+            }
+            next
         } else {
             _searchState.value.history
         }
@@ -656,7 +725,12 @@ class KelpAppController(
         season: Int = _detailState.value?.selectedSeason ?: 1,
         episode: Int = _detailState.value?.selectedEpisode ?: 1
     ) {
-        _detailState.value = _detailState.value?.copy(showStreamSelectDialog = false)
+        _selectedMedia.value = summary
+        _detailState.value = _detailState.value?.copy(
+            selectedSeason = season,
+            selectedEpisode = episode,
+            showStreamSelectDialog = false
+        )
         _activeStream.value = stream
         val itemId = if (summary.type == MediaType.MOVIE) {
             "movie_${summary.tmdbId ?: summary.id.hashCode()}"
@@ -664,27 +738,35 @@ class KelpAppController(
             "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
         }
         val resumeSec = storage.getResumePositionSeconds(itemId)
-        val demoChapters = listOf(
-            VideoChapter(title = "Úvodní znělka (Intro)", startSeconds = 0.0, endSeconds = 85.0),
-            VideoChapter(title = "Hlavní část", startSeconds = 85.0, endSeconds = 3420.0),
-            VideoChapter(title = "Závěrečné titulky (Outro)", startSeconds = 3420.0, endSeconds = 3600.0)
-        )
 
         scope.launch {
+            val resolver = addonRegistry.getResolverById(stream.sourceAddonId)
+            val resolvedUrl = if (resolver != null) {
+                runCatching { resolver.resolvePlayableUrl(stream.url) }.getOrNull()
+            } else {
+                stream.url
+            }
+            val addonHeaders = if (resolver != null) {
+                runCatching { resolver.getPlaybackHeaders() }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            val finalUrl = resolvedUrl?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true) ||
+                    it.startsWith("file://", ignoreCase = true) ||
+                    it.startsWith("content://", ignoreCase = true)
+            }.orEmpty()
+
             playerBackend.open(
-                url = stream.url,
-                headers = stream.headers,
+                url = finalUrl,
+                headers = addonHeaders + stream.headers,
                 startPositionMs = resumeSec * 1000L,
-                externalSubtitles = stream.externalSubtitles.ifEmpty {
-                    listOf(
-                        ExternalSubtitleTrack("ext_cs", "memory://default_cs.srt", "cs", "srt"),
-                        ExternalSubtitleTrack("ext_en", "memory://default_en.vtt", "en", "vtt")
-                    )
-                },
-                chapters = demoChapters,
+                externalSubtitles = stream.externalSubtitles,
+                chapters = emptyList(),
                 isTvEpisode = summary.type == MediaType.SERIES
             )
-            if (_appSettings.value.discordRpcEnabled) {
+            if (finalUrl.isNotBlank() && _appSettings.value.discordRpcEnabled) {
                 discordRpc.updateActivity(
                     DiscordActivityPayload(
                         details = summary.title,
@@ -702,18 +784,18 @@ class KelpAppController(
         }
     }
 
-    fun stopPlaybackAndSaveProgress(
+    fun saveCurrentPlaybackProgress(
         season: Int = _detailState.value?.selectedSeason ?: 1,
         episode: Int = _detailState.value?.selectedEpisode ?: 1
     ) {
-        val summary = _selectedMedia.value
+        val summary = _selectedMedia.value ?: return
         val pState = playerBackend.state.value
-        if (summary != null && !summary.id.startsWith("livetv:") && pState.durationSeconds > 0) {
+        if (!summary.id.startsWith("livetv:") && pState.durationSeconds > 0 && pState.positionSeconds > 5) {
             storage.updatePlaybackProgress(
                 type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
                 tmdbId = summary.tmdbId ?: summary.id.hashCode(),
                 title = summary.title,
-                positionSeconds = pState.positionSeconds.coerceAtLeast(180),
+                positionSeconds = pState.positionSeconds,
                 durationSeconds = pState.durationSeconds,
                 posterPath = summary.posterUrl,
                 showTmdbId = if (summary.type == MediaType.SERIES) (summary.tmdbId ?: summary.id.hashCode()) else null,
@@ -722,6 +804,13 @@ class KelpAppController(
                 showTitle = if (summary.type == MediaType.SERIES) summary.title else null
             )
         }
+    }
+
+    fun stopPlaybackAndSaveProgress(
+        season: Int = _detailState.value?.selectedSeason ?: 1,
+        episode: Int = _detailState.value?.selectedEpisode ?: 1
+    ) {
+        saveCurrentPlaybackProgress(season, episode)
         playerBackend.pause()
         discordRpc.clearActivity()
         _activeStream.value = null
@@ -795,6 +884,9 @@ class KelpAppController(
 
     fun clearSearchHistory() {
         _searchState.value = _searchState.value.copy(history = emptyList())
+        runCatching {
+            storage.putCachedMetadata("kelp_search_history", "[]", ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
     }
 
     fun clearWatchedHistory() {
