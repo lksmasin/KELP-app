@@ -131,6 +131,7 @@ fun TvPlayerScreen(
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detail by controller.detailState.collectAsState()
     val watchedItems by controller.storage.watchedItems.collectAsState()
+    val nextEpisodeTarget by controller.nextEpisodeTarget.collectAsState()
 
     val mpvBackend = controller.playerBackend as? LibMpvJnaBackend
     val isTvEpisode = selectedMedia?.type == MediaType.SERIES
@@ -171,6 +172,49 @@ fun TvPlayerScreen(
     val audioBtnFocusRequester = remember { FocusRequester() }
     val seekBarFocusRequester = remember { FocusRequester() }
     val errorExitFocusRequester = remember { FocusRequester() }
+    val skipIntroFocusRequester = remember { FocusRequester() }
+    val upNextPlayFocusRequester = remember { FocusRequester() }
+    val upNextStreamFocusRequester = remember { FocusRequester() }
+    val upNextCancelFocusRequester = remember { FocusRequester() }
+
+    var dismissedIntroStartSec by remember(stream.id) { mutableStateOf<Double?>(null) }
+    var upNextAutoPlayCancelled by remember(stream.id) { mutableStateOf(false) }
+
+    val activeIntro = playerState.activeIntroChapter
+    val showSkipIntroButton = settings.skipIntroEnabled &&
+        activeIntro != null &&
+        activeIntro.endSeconds != null &&
+        dismissedIntroStartSec != activeIntro.startSeconds &&
+        playerState.errorMessage == null &&
+        activeModal == TvPlayerModal.NONE
+
+    val showUpNextCard = settings.upNextPopupEnabled &&
+        isTvEpisode &&
+        nextEpisodeTarget != null &&
+        (playerState.showUpNextPrompt || playerState.isCompleted) &&
+        playerState.errorMessage == null &&
+        activeModal == TvPlayerModal.NONE
+
+    val isUpNextCountdownActive = showUpNextCard &&
+        settings.autoPlayNextEpisodeEnabled &&
+        !upNextAutoPlayCancelled
+
+    var upNextCountdownSec by remember(stream.id, showUpNextCard) { mutableIntStateOf(12) }
+
+    LaunchedEffect(isUpNextCountdownActive, playerState.isPlaying, playerState.isCompleted) {
+        if (isUpNextCountdownActive) {
+            upNextCountdownSec = 12
+            while (upNextCountdownSec > 0 && isUpNextCountdownActive) {
+                delay(1000L)
+                if (playerState.isPlaying || playerState.isCompleted) {
+                    upNextCountdownSec--
+                }
+            }
+            if (upNextCountdownSec <= 0 && !upNextAutoPlayCancelled && settings.autoPlayNextEpisodeEnabled) {
+                controller.playNextEpisodeImmediate(currentSeason, currentEpisode)
+            }
+        }
+    }
 
     var isSeekBarFocused by remember { mutableStateOf(false) }
     var focusedBottomIndex by remember { mutableIntStateOf(-1) }
@@ -180,6 +224,12 @@ fun TvPlayerScreen(
     BackHandler {
         if (activeModal != TvPlayerModal.NONE) {
             activeModal = TvPlayerModal.NONE
+        } else if (isUpNextCountdownActive) {
+            upNextAutoPlayCancelled = true
+            runCatching { upNextPlayFocusRequester.requestFocus() }
+        } else if (showSkipIntroButton && !osdVisible) {
+            dismissedIntroStartSec = activeIntro.startSeconds
+            runCatching { rootFocusRequester.requestFocus() }
         } else if (osdVisible && playerState.errorMessage == null) {
             if (isBottomRowFocused) {
                 focusedBottomIndex = -1
@@ -213,8 +263,8 @@ fun TvPlayerScreen(
         }
     }
 
-    // Focus management when switching between hidden OSD, visible OSD, error state, and modal
-    LaunchedEffect(osdVisible, activeModal, playerState.errorMessage != null) {
+    // Focus management when switching between hidden OSD, visible OSD, error state, Skip Intro, Up Next, and modal
+    LaunchedEffect(osdVisible, activeModal, playerState.errorMessage != null, showSkipIntroButton, showUpNextCard) {
         delay(40)
         when {
             playerState.errorMessage != null -> {
@@ -222,6 +272,14 @@ fun TvPlayerScreen(
             }
             activeModal != TvPlayerModal.NONE -> {
                 // Modal handles its own internal focus
+            }
+            showUpNextCard -> {
+                focusedBottomIndex = -1
+                runCatching { upNextPlayFocusRequester.requestFocus() }
+            }
+            showSkipIntroButton -> {
+                focusedBottomIndex = -1
+                runCatching { skipIntroFocusRequester.requestFocus() }
             }
             osdVisible -> {
                 focusedBottomIndex = -1
@@ -240,10 +298,20 @@ fun TvPlayerScreen(
         else -> "Přizpůsobit"
     }
 
-    // Compute chapter markers along the timeline
-    val chapters = remember(playerState.durationMs) {
+    // Compute chapter markers along the timeline (prefers real chapters from container/IntroDB)
+    val chapters = remember(playerState.durationMs, playerState.chapters) {
         val dur = playerState.durationMs
-        if (dur <= 120_000L) {
+        if (playerState.chapters.isNotEmpty() && dur > 0L) {
+            playerState.chapters.mapIndexed { idx, ch ->
+                val startMs = (ch.startSeconds * 1000.0).toLong().coerceIn(0L, dur)
+                TvPlayerChapter(
+                    index = idx + 1,
+                    title = ch.title.ifBlank { "Kapitola ${idx + 1}" },
+                    startMs = startMs,
+                    fraction = (startMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                )
+            }
+        } else if (dur <= 120_000L) {
             emptyList()
         } else {
             val targetCount = (dur / 480_000L).toInt().coerceIn(4, 10)
@@ -639,7 +707,14 @@ fun TvPlayerScreen(
                                     .onPreviewKeyEvent { event ->
                                         if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                         when (event.nativeKeyEvent.keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                if (showUpNextCard) {
+                                                    runCatching { upNextPlayFocusRequester.requestFocus() }
+                                                } else if (showSkipIntroButton) {
+                                                    runCatching { skipIntroFocusRequester.requestFocus() }
+                                                }
+                                                true
+                                            }
                                             KeyEvent.KEYCODE_DPAD_LEFT -> true
                                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                                 runCatching { audioBtnFocusRequester.requestFocus() }
@@ -663,7 +738,14 @@ fun TvPlayerScreen(
                                     .onPreviewKeyEvent { event ->
                                         if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                         when (event.nativeKeyEvent.keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                if (showUpNextCard) {
+                                                    runCatching { upNextPlayFocusRequester.requestFocus() }
+                                                } else if (showSkipIntroButton) {
+                                                    runCatching { skipIntroFocusRequester.requestFocus() }
+                                                }
+                                                true
+                                            }
                                             KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                             KeyEvent.KEYCODE_DPAD_LEFT -> {
                                                 runCatching { subtitlesBtnFocusRequester.requestFocus() }
@@ -710,7 +792,13 @@ fun TvPlayerScreen(
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_UP -> {
-                                        runCatching { subtitlesBtnFocusRequester.requestFocus() }
+                                        if (showUpNextCard) {
+                                            runCatching { upNextPlayFocusRequester.requestFocus() }
+                                        } else if (showSkipIntroButton) {
+                                            runCatching { skipIntroFocusRequester.requestFocus() }
+                                        } else {
+                                            runCatching { subtitlesBtnFocusRequester.requestFocus() }
+                                        }
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -898,6 +986,247 @@ fun TvPlayerScreen(
                                     }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // 4b. Foreground Floating "Přeskočit intro" Button & "Další díl" Card (rendered ABOVE the OSD gradient)
+        if (showSkipIntroButton && !showUpNextCard) {
+            val skipLabel = if (activeIntro.title.equals("Recap", ignoreCase = true)) {
+                "Přeskočit shrnutí"
+            } else {
+                "Přeskočit intro"
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 56.dp,
+                        bottom = if (osdVisible) 224.dp else 52.dp
+                    )
+            ) {
+                TvPlayerPillButton(
+                    label = skipLabel,
+                    icon = KelpIconType.SKIP_FORWARD,
+                    dimmed = false,
+                    onClick = {
+                        dismissedIntroStartSec = activeIntro.startSeconds
+                        controller.playerBackend.skipIntro()
+                    },
+                    modifier = Modifier
+                        .focusRequester(skipIntroFocusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                            when (event.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_BACK,
+                                KeyEvent.KEYCODE_ESCAPE -> {
+                                    dismissedIntroStartSec = activeIntro.startSeconds
+                                    if (osdVisible) {
+                                        runCatching { seekBarFocusRequester.requestFocus() }
+                                    } else {
+                                        runCatching { rootFocusRequester.requestFocus() }
+                                    }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    if (!osdVisible) {
+                                        osdVisible = true
+                                    }
+                                    runCatching { seekBarFocusRequester.requestFocus() }
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                )
+            }
+        }
+
+        val currentNextTarget = nextEpisodeTarget
+        if (showUpNextCard && currentNextTarget != null) {
+            val matched = currentNextTarget.matchedStream
+            val streamSubline = when {
+                matched != null -> listOfNotNull(
+                    matched.resolution.takeIf { it != "?" && it.isNotBlank() },
+                    matched.language.takeIf { it != "?" && it.isNotBlank() },
+                    matched.sizeLabel.takeIf { it.isNotBlank() },
+                    matched.sourceAddonName.takeIf { it.isNotBlank() }
+                ).joinToString("  •  ")
+                currentNextTarget.isSearchingStream -> "Hledám nejvhodnější stream (podle velikosti a kvality)…"
+                else -> "Vyberte stream ručně"
+            }
+
+            val playButtonLabel = if (isUpNextCountdownActive) {
+                "Přehrát (${upNextCountdownSec} s)"
+            } else {
+                "Přehrát další díl"
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 56.dp,
+                        bottom = if (osdVisible) 224.dp else 48.dp
+                    )
+                    .widthIn(min = 380.dp, max = 520.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF141414).copy(alpha = 0.96f))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "DALŠÍ DÍL  •  S${currentNextTarget.seasonNumber}, E${currentNextTarget.episodeNumber}",
+                    color = Color.White.copy(alpha = 0.76f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = currentNextTarget.episodeTitle?.takeIf { it.isNotBlank() }
+                        ?: "Epizoda ${currentNextTarget.episodeNumber}",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = streamSubline,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvPlayerPillButton(
+                        label = playButtonLabel,
+                        icon = KelpIconType.PLAY,
+                        dimmed = false,
+                        onClick = {
+                            controller.playNextEpisodeImmediate(currentSeason, currentEpisode)
+                        },
+                        modifier = Modifier
+                            .focusRequester(upNextPlayFocusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        runCatching { upNextStreamFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> true
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (!osdVisible) {
+                                            osdVisible = true
+                                        }
+                                        runCatching { seekBarFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_BACK,
+                                    KeyEvent.KEYCODE_ESCAPE -> {
+                                        if (isUpNextCountdownActive) {
+                                            upNextAutoPlayCancelled = true
+                                        } else if (osdVisible) {
+                                            runCatching { seekBarFocusRequester.requestFocus() }
+                                        } else {
+                                            runCatching { rootFocusRequester.requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                    )
+
+                    TvPlayerPillButton(
+                        label = "Jiný stream",
+                        icon = KelpIconType.SLIDERS,
+                        dimmed = false,
+                        onClick = {
+                            controller.openNextEpisodeStreamSelection(currentSeason, currentEpisode)
+                        },
+                        modifier = Modifier
+                            .focusRequester(upNextStreamFocusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        runCatching { upNextPlayFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        if (isUpNextCountdownActive) {
+                                            runCatching { upNextCancelFocusRequester.requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (!osdVisible) {
+                                            osdVisible = true
+                                        }
+                                        runCatching { seekBarFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_BACK,
+                                    KeyEvent.KEYCODE_ESCAPE -> {
+                                        if (isUpNextCountdownActive) {
+                                            upNextAutoPlayCancelled = true
+                                            runCatching { upNextPlayFocusRequester.requestFocus() }
+                                        } else if (osdVisible) {
+                                            runCatching { seekBarFocusRequester.requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                    )
+
+                    if (isUpNextCountdownActive) {
+                        TvPlayerPillButton(
+                            label = "Zrušit",
+                            icon = KelpIconType.CLOSE,
+                            dimmed = false,
+                            onClick = {
+                                // Stops the automatic countdown while keeping the popup on screen so the user
+                                // can finish the scene and click "Přehrát další díl" manually whenever ready.
+                                upNextAutoPlayCancelled = true
+                                runCatching { upNextPlayFocusRequester.requestFocus() }
+                            },
+                            modifier = Modifier
+                                .focusRequester(upNextCancelFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { upNextStreamFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (!osdVisible) {
+                                                osdVisible = true
+                                            }
+                                            runCatching { seekBarFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_BACK,
+                                        KeyEvent.KEYCODE_ESCAPE -> {
+                                            upNextAutoPlayCancelled = true
+                                            runCatching { upNextPlayFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
                     }
                 }
             }

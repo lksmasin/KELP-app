@@ -235,7 +235,7 @@ object QueryNormalizer {
             if (!episodeTitle.isNullOrBlank()) {
                 fallbackSet.add("$clean S${sPadded}E$ePadded ${episodeTitle.trim()}")
             }
-            fallbackSet.add("$clean S$sPadded")
+            fallbackSet.add("$clean S$sPadded E$ePadded")
         }
 
         registerShowEpisodeVariants(showTitle)

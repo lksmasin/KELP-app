@@ -7,6 +7,8 @@ import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -44,12 +46,16 @@ class TmdbApiClient(
         val cacheKey = "${mediaType.name}:$tmdbId"
         aliasCache[cacheKey]?.let { return it }
 
-        val altTitles = fetchAlternativeTitles(mediaType, tmdbId).map { it.title }
-        val translations = fetchTranslationTitles(mediaType, tmdbId)
+        val (altTitles, translations) = coroutineScope {
+            val altDef = async { fetchAlternativeTitles(mediaType, tmdbId).map { it.title } }
+            val transDef = async { fetchTranslationTitles(mediaType, tmdbId) }
+            altDef.await() to transDef.await()
+        }
         val merged = (altTitles + translations)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+            .take(4)
 
         aliasCache[cacheKey] = merged
         return merged
@@ -329,7 +335,7 @@ class TmdbApiClient(
         const val DEFAULT_READ_BEARER_TOKEN =
             "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzMzUxNDI3NDJjNThkODQ5YmE0NGM4YTQyM2QxNGM4YyIsIm5iZiI6MTc0NzUwMDU0Mi43ODQ5OTk4LCJzdWIiOiI2ODI4YmRmZWVmNjg4Mzc3OWJmNTUzOGMiLCJzY29wZXMiOlsiYXBpX3JlYWQiXSwidmVyc2lvbiI6MX0._mK2ZeSJHqJ302yQdKOkNXe7mFdwJjlx3EsiNsb8mRI"
 
-        private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB", "DE", "PL")
+        private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB")
         private val PREFERRED_ALIAS_LANGUAGES = setOf("cs", "sk", "en")
 
         private val GENRE_NAMES_CS = mapOf(

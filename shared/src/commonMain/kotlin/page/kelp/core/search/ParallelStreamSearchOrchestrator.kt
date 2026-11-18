@@ -119,10 +119,20 @@ class ParallelStreamSearchOrchestrator(
                             request = request.copy(alternativeTitles = allAliases),
                             normalizedQueries = searchPlan.priorityQueries
                         )
-                        if (priorityHits.isNotEmpty() || searchPlan.fallbackQueries.isEmpty()) {
+                        val validPriority = StreamProcessor.filterAndScore(
+                            candidates = priorityHits,
+                            mediaType = request.mediaType,
+                            candidateTitles = searchPlan.candidateTitles,
+                            year = request.year,
+                            seasonNumber = request.seasonNumber ?: 0,
+                            episodeNumber = request.episodeNumber ?: 0,
+                            preferences = filterPreferences,
+                            trustedIdResolvedSources = trustedStremioIds
+                        )
+                        if (validPriority.isNotEmpty() || searchPlan.fallbackQueries.isEmpty()) {
                             priorityHits
                         } else {
-                            resolver.resolveStreams(
+                            priorityHits + resolver.resolveStreams(
                                 request = request.copy(alternativeTitles = allAliases),
                                 normalizedQueries = searchPlan.fallbackQueries
                             )

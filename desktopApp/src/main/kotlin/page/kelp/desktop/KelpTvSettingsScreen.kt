@@ -132,7 +132,7 @@ fun TvSettingsScreen(
                 1 + addons.size
             }
         }
-        TvWorkingCategory.PLAYER -> 1
+        TvWorkingCategory.PLAYER -> 4
         TvWorkingCategory.SUBTITLES -> 5
         TvWorkingCategory.APP -> 3
     }
@@ -419,6 +419,51 @@ fun TvSettingsScreen(
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 0,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = "Tlačítko „Přeskočit intro“ (Skip Intro)",
+                                    subtitle = "Zobrazí tlačítko pro rychlé přeskočení úvodní znělky a rekapitulace u seriálů",
+                                    checked = settings.skipIntroEnabled,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(skipIntroEnabled = !it.skipIntroEnabled) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 1,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = "Nabídka „Další díl“ (Up Next)",
+                                    subtitle = "Zobrazí v závěru epizody kartu pro přechod na následující díl seriálu",
+                                    checked = settings.upNextPopupEnabled,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(upNextPopupEnabled = !it.upNextPopupEnabled) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 2,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = "Automatické přehrání dalšího dílu",
+                                    subtitle = "Spustí odpočet a automaticky přepne na další díl (při vypnutí čeká karta na ruční potvrzení)",
+                                    checked = settings.autoPlayNextEpisodeEnabled,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(autoPlayNextEpisodeEnabled = !it.autoPlayNextEpisodeEnabled) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 3,
                                         requesters = rightRequesters,
                                         onLeft = returnToLeftColumn
                                     )

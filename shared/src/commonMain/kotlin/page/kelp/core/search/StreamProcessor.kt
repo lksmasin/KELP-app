@@ -48,20 +48,41 @@ object StreamProcessor {
         "aac", "ac3", "dts", "dtshd", "truehd", "atmos", "flac", "mp3", "ddp", "dd", "eac3",
         "10bit", "8bit", "12bit", "hdr", "hdr10", "dv", "dolby", "vision", "hlg", "sdr",
         "20", "51", "71",
-        "cz", "sk", "en", "eng", "cze", "de", "pl", "es", "it", "fr", "multi", "hun", "ru", "nl",
-        "sub", "subs", "dub", "dubbed", "dabing", "titulky",
+        "cz", "sk", "en", "eng", "cze", "cesky", "slovak", "de", "pl", "es", "it", "fr", "multi", "hun", "ru", "nl",
+        "sub", "subs", "dub", "dubbed", "dab", "dabing", "titulky",
         "czdab", "czsub", "cztitulky", "czdubb", "skdab", "sksub", "ensub", "engsub",
         "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "mpg", "mpeg", "m4v",
         "proper", "repack", "internal", "extended", "unrated", "directors", "cut",
         "imax", "remastered", "limited", "complete", "theatrical", "uncut"
     )
 
-    private val EPISODE_TAG_REGEX = Regex(
-        """(?:s\d{1,2}e\d{1,2}|\b\d{1,2}x\d{1,2}\b|season\s*\d+\s*episode\s*\d+)""",
+    // Strict episode marker regexes with non-digit lookbehind/lookahead so S01E01 never matches S01E10..S01E19
+    private val SXX_EYY_MARKER_REGEX = Regex(
+        """(?<![a-z0-9])s0*(\d{1,2})\s*[._-]?\s*e0*(\d{1,3})(?:(?:\s*[-~]\s*(?:s0*\d{1,2}\s*[._-]?\s*)?e?|\s*[._-]?\s*e)0*(\d{1,3}))?(?![0-9])""",
         RegexOption.IGNORE_CASE
     )
 
-    private val SEASON_START_REGEX = Regex("""(?:s\d{1,2}|season\s*\d{1,2}|\d{1,2}x\d{1,2})""", RegexOption.IGNORE_CASE)
+    private val NX_M_MARKER_REGEX = Regex(
+        """(?<![a-z0-9])0*(\d{1,2})x0*(\d{1,3})(?:\s*[-~]\s*(?:0*\d{1,2}x)?0*(\d{1,3}))?(?![0-9])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val VERBOSE_SE_MARKER_REGEX = Regex(
+        """(?<![a-z0-9])(?:season|serie|série|rada|řada)\s*0*(\d{1,2})\b[^\d\n]{0,16}?\b(?:episode|epizoda|ep|dil|díl)\s*0*(\d{1,3})(?![0-9])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Movie rejection regex: rejects any file containing TV episode or season-pack markers
+    private val MOVIE_TV_TAG_REGEX = Regex(
+        """(?:\bs\d{1,2}\s*[._-]?\s*e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b|\b(?:season|serie|série|rada|řada)\s*\d{1,2}\b|\bs0\d\b|\b(?:ep|epizoda|dil|díl)\s*0*\d{1,3}\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SEASON_START_NORMALIZED_REGEX = Regex(
+        """\b(?:s\d{1,2}\s*e\d{1,3}|s\d{1,2}|\d{1,2}x\d{1,3}|(?:season|serie|rada)\s+\d{1,2})\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val YEAR_REGEX = Regex("""\b((?:19|20)\d{2})\b""")
 
     fun filterAndScore(
@@ -89,10 +110,9 @@ object StreamProcessor {
             if (!trustedById && hasExplicitNonVideoExtension(nameLower)) continue
 
             val matchQuality = if (mediaType == MediaType.SERIES) {
-                val epMatches = matchesEpisodeNumbers(nameLower, seasonNumber, episodeNumber)
+                val epMatches = matchesEpisodeNumbers(raw.name, seasonNumber, episodeNumber)
                 if (!epMatches && !trustedById) continue
-                val titleOk = candidateTitles.any { checkEpisodeTitleMatchStrict(raw.name, it) } ||
-                    Regex("""^\s*(?:s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})\b""", RegexOption.IGNORE_CASE).containsMatchIn(raw.name)
+                val titleOk = checkEpisodeTitleMatchesAny(raw.name, candidateTitles)
                 if (!titleOk && !trustedById) continue
                 if (titleOk && epMatches) 5 else 3
             } else {
@@ -145,53 +165,124 @@ object StreamProcessor {
         return ext !in VALID_VIDEO_EXTENSIONS
     }
 
-    internal fun matchesEpisodeNumbers(nameLower: String, season: Int, episode: Int): Boolean {
+    /**
+     * Strictly verifies that the filename refers to the exact `(season, episode)` requested,
+     * rejecting `S01E10` when looking for `S01E01`, rejecting other episodes (`S01E02`),
+     * and rejecting multi-episode season packs (`S01E01-E10`).
+     */
+    internal fun matchesEpisodeNumbers(rawName: String, season: Int, episode: Int): Boolean {
         if (season <= 0 || episode <= 0) return false
-        val sPadded = season.toString().padStart(2, '0')
-        val ePadded = episode.toString().padStart(2, '0')
-        val patterns = listOf(
-            "s${sPadded}e$ePadded",
-            "s${season}e$episode",
-            "s${sPadded}e$episode",
-            "${sPadded}x$ePadded",
-            "${season}x$ePadded",
-            "${season}x$episode",
-            "season $season episode $episode"
-        )
-        return patterns.any { nameLower.contains(it) }
-    }
+        val text = QueryNormalizer.stripDiacritics(rawName).lowercase()
 
-    internal fun checkEpisodeTitleMatchStrict(filename: String, queryTitle: String): Boolean {
-        if (!fuzzyWordMatch(filename, queryTitle, 0.8)) return false
-        val normName = QueryNormalizer.normalizeText(filename)
-        val normQuery = QueryNormalizer.normalizeText(queryTitle)
-        val queryIndex = normName.indexOf(normQuery)
+        data class EpSpan(val s: Int, val eStart: Int, val eEnd: Int)
 
-        if (queryIndex > 0) {
-            val prefixWords = normName.substring(0, queryIndex).trim().split(' ').filter { it.length > 1 }
-            val hasUnexpectedPrefix = prefixWords.any { w -> w !in TECH_WORDS && w.toDoubleOrNull() == null }
-            if (hasUnexpectedPrefix) return false
+        val spans = mutableListOf<EpSpan>()
+
+        for (m in SXX_EYY_MARKER_REGEX.findAll(text)) {
+            val s = m.groupValues[1].toIntOrNull() ?: continue
+            val e1 = m.groupValues[2].toIntOrNull() ?: continue
+            val e2 = m.groupValues.getOrNull(3)?.takeIf { it.isNotBlank() }?.toIntOrNull() ?: e1
+            spans.add(EpSpan(s, e1, e2))
         }
 
-        val seasonMatch = SEASON_START_REGEX.find(normName)
-        if (seasonMatch != null && queryIndex >= 0) {
-            val titleEnd = queryIndex + normQuery.length
-            if (seasonMatch.range.first > titleEnd) {
-                val gapWords = normName.substring(titleEnd, seasonMatch.range.first).trim()
-                    .split(' ')
-                    .filter { it.length > 1 }
-                val hasUnexpectedGap = gapWords.any { w -> w !in TECH_WORDS && w.toDoubleOrNull() == null }
-                if (hasUnexpectedGap) return false
+        if (spans.isEmpty()) {
+            for (m in NX_M_MARKER_REGEX.findAll(text)) {
+                val s = m.groupValues[1].toIntOrNull() ?: continue
+                val e1 = m.groupValues[2].toIntOrNull() ?: continue
+                // Guard against resolution strings like 1920x1080 or 720x576
+                if (s > 40 || e1 > 250) continue
+                val e2 = m.groupValues.getOrNull(3)?.takeIf { it.isNotBlank() }?.toIntOrNull() ?: e1
+                spans.add(EpSpan(s, e1, e2))
             }
         }
+
+        if (spans.isEmpty()) {
+            for (m in VERBOSE_SE_MARKER_REGEX.findAll(text)) {
+                val s = m.groupValues[1].toIntOrNull() ?: continue
+                val e1 = m.groupValues[2].toIntOrNull() ?: continue
+                spans.add(EpSpan(s, e1, e1))
+            }
+        }
+
+        if (spans.isEmpty()) return false
+
+        // Reject season packs spanning more than 2 episodes (e.g., S01E01-E10)
+        if (spans.any { it.eEnd - it.eStart > 1 || it.eEnd < it.eStart }) {
+            return false
+        }
+
+        // Every extracted season/episode marker in the filename must match the target season and episode
+        return spans.all { span ->
+            span.s == season && episode in span.eStart..span.eEnd
+        }
+    }
+
+    internal fun checkEpisodeTitleMatchesAny(filename: String, candidateTitles: Set<String>): Boolean {
+        if (candidateTitles.isEmpty()) return false
+        val allAllowedWords = buildAllowedTitleWords(candidateTitles)
+        return candidateTitles.any { candidate ->
+            checkEpisodeTitleMatchStrict(filename, candidate, allAllowedWords)
+        }
+    }
+
+    internal fun checkEpisodeTitleMatchStrict(
+        filename: String,
+        queryTitle: String,
+        allowedTitleWords: Set<String> = buildAllowedTitleWords(setOf(queryTitle))
+    ): Boolean {
+        val normName = QueryNormalizer.normalizeText(filename)
+        val normQuery = QueryNormalizer.normalizeText(queryTitle)
+        if (normName.isBlank() || normQuery.isBlank()) return false
+
+        val seasonMatch = SEASON_START_NORMALIZED_REGEX.find(normName)
+        val showPortion = if (seasonMatch != null && seasonMatch.range.first > 0) {
+            normName.substring(0, seasonMatch.range.first).trim()
+        } else {
+            normName
+        }
+
+        // Require exact word boundary match for 1-2 word titles, or strict word match for longer titles
+        val qWords = normQuery.split(' ').filter { it.isNotBlank() }
+        if (qWords.isEmpty()) return false
+
+        val matchesCandidate = if (qWords.size <= 2) {
+            wordBoundaryContains(showPortion, normQuery)
+        } else {
+            wordBoundaryContains(showPortion, normQuery) || fuzzyWordMatch(showPortion, normQuery, 0.85)
+        }
+        if (!matchesCandidate) return false
+
+        // Verify that the show title portion before SxxEyy does not contain extra words from a different show
+        // (e.g., reject "Fear the Walking Dead S01E01" when searching for "The Walking Dead",
+        // or "From Dusk Till Dawn S01E01" when searching for "From").
+        val showWords = showPortion.split(' ').filter { it.isNotBlank() }
+        for (sw in showWords) {
+            if (sw.length < 2) continue
+            if (sw in STOP_WORDS || sw in VERSION_WORDS || sw in TECH_WORDS) continue
+            val asNum = sw.toIntOrNull()
+            if (asNum != null && asNum in 1900..2099) continue
+
+            if (asNum != null && asNum in 2..20 && sw !in allowedTitleWords) {
+                return false
+            }
+            if (sw in ROMAN_NUMERALS && sw !in allowedTitleWords) {
+                return false
+            }
+
+            val wordAllowed = allowedTitleWords.any { aw ->
+                sw == aw || (sw.length >= 5 && aw.length >= 5 && levenshteinDistance(sw, aw) <= 1)
+            }
+            if (!wordAllowed) return false
+        }
+
         return true
     }
 
     internal fun matchMovieStrict(filename: String, titleCandidates: Set<String>, year: String): Int {
-        val nameLower = filename.lowercase()
         val normName = QueryNormalizer.normalizeText(filename)
+        val asciiLower = QueryNormalizer.stripDiacritics(filename).lowercase()
 
-        if (EPISODE_TAG_REGEX.containsMatchIn(nameLower)) return 0
+        if (MOVIE_TV_TAG_REGEX.containsMatchIn(asciiLower)) return 0
 
         val fileYears = YEAR_REGEX.findAll(normName).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
         val queryYear = year.trim().take(4).toIntOrNull()
@@ -202,16 +293,31 @@ object StreamProcessor {
         }
 
         val yearMatches = queryYear != null && fileYears.any { fy -> abs(fy - queryYear) <= 1 }
+        val allAllowedWords = buildAllowedTitleWords(titleCandidates)
 
         var bestQuality = 0
         for (candidate in titleCandidates) {
-            val q = evaluateMovieTitleCandidate(normName, candidate, yearMatches)
+            val q = evaluateMovieTitleCandidate(normName, candidate, yearMatches, allAllowedWords)
             if (q > bestQuality) bestQuality = q
         }
         return bestQuality
     }
 
-    private fun evaluateMovieTitleCandidate(normName: String, candidate: String, yearMatches: Boolean): Int {
+    private fun buildAllowedTitleWords(candidates: Set<String>): Set<String> = buildSet {
+        for (c in candidates) {
+            val norm = QueryNormalizer.normalizeText(c)
+            for (w in norm.split(' ')) {
+                if (w.isNotBlank()) add(w)
+            }
+        }
+    }
+
+    private fun evaluateMovieTitleCandidate(
+        normName: String,
+        candidate: String,
+        yearMatches: Boolean,
+        allAllowedWords: Set<String>
+    ): Int {
         val normQuery = QueryNormalizer.normalizeText(candidate)
         val queryWords = normQuery.split(' ').filter { it.length >= 2 }
         if (queryWords.isEmpty()) return 0
@@ -224,23 +330,28 @@ object StreamProcessor {
 
         val isExactBoundary = wordBoundaryContains(normName, normQuery)
         if (isExactBoundary) {
-            if (hasMovieTitleMismatch(normName, normQuery)) return 0
+            if (hasMovieTitleMismatch(normName, normQuery, allAllowedWords)) return 0
             return if (yearMatches) 5 else 3
         }
 
-        if (fuzzyWordMatch(normName, normQuery, threshold)) {
-            if (hasMovieTitleMismatch(normName, normQuery)) return 0
+        if (queryWords.size >= 3 && fuzzyWordMatch(normName, normQuery, threshold)) {
+            if (hasMovieTitleMismatch(normName, normQuery, allAllowedWords)) return 0
             return if (yearMatches) 4 else 2
         }
 
         return 0
     }
 
-    private fun hasMovieTitleMismatch(normName: String, normQuery: String): Boolean {
+    private fun hasMovieTitleMismatch(
+        normName: String,
+        normQuery: String,
+        allAllowedWords: Set<String>
+    ): Boolean {
         val extractedTitle = extractMovieTitlePortion(normName)
         if (extractedTitle.isBlank()) return false
 
-        val queryWords = normQuery.split(' ').filter { it.length >= 2 }.toSet()
+        val queryWords = normQuery.split(' ').filter { it.isNotBlank() }.toSet()
+        val allowedWords = if (allAllowedWords.isNotEmpty()) allAllowedWords + queryWords else queryWords
         val titleWords = extractedTitle.split(' ').filter { it.isNotBlank() }
 
         for (tw in titleWords) {
@@ -254,10 +365,10 @@ object StreamProcessor {
             }
             if (tw in ROMAN_NUMERALS && tw !in queryWords) return true
 
-            val matchesAnyQueryWord = queryWords.any { qw ->
-                tw == qw || (tw.length > 2 && qw.length > 2 && levenshteinDistance(tw, qw) <= 1)
+            val matchesAnyAllowedWord = allowedWords.any { qw ->
+                tw == qw || (tw.length >= 5 && qw.length >= 5 && levenshteinDistance(tw, qw) <= 1)
             }
-            if (!matchesAnyQueryWord) return true
+            if (!matchesAnyAllowedWord) return true
         }
         return false
     }
@@ -266,12 +377,12 @@ object StreamProcessor {
         val words = normName.split(' ').filter { it.isNotBlank() }
         for (i in words.indices) {
             val num = words[i].toIntOrNull()
-            if (num != null && num in 1900..2099) {
+            if (num != null && num in 1900..2099 && i > 0) {
                 return words.subList(0, i).joinToString(" ")
             }
         }
         for (i in words.indices) {
-            if (words[i] in setOf("1080p", "720p", "480p", "2160p", "4k", "uhd", "fhd")) {
+            if (words[i] in setOf("1080p", "720p", "480p", "2160p", "4k", "uhd", "fhd", "webrip", "webdl", "bluray", "bdrip", "dvdrip") && i > 0) {
                 return words.subList(0, i).joinToString(" ")
             }
         }
@@ -297,7 +408,8 @@ object StreamProcessor {
 
         var matched = 0
         for (qw in qWords) {
-            val maxDist = if (qw.length >= 4) 1 else 0
+            // Only allow 1-char typo tolerance on words of 5+ characters so 4-letter words like "Dark" never match "Park"
+            val maxDist = if (qw.length >= 5) 1 else 0
             val found = tWords.any { tw -> levenshteinDistance(qw, tw) <= maxDist }
             if (found) matched++
         }

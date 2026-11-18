@@ -400,6 +400,22 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         }
     }
 
+    override fun setExternalChapters(chapters: List<VideoChapter>) {
+        lastOpenChapters = chapters
+        val cur = _state.value
+        val merged = ChapterDetector.mergeChapters(chapters, cur.chapters)
+        val sec = cur.positionMs / 1000.0
+        val durSec = cur.durationMs / 1000.0
+        val intro = ChapterDetector.findActiveIntroChapter(merged, sec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(merged, durSec, isTvEpisodeMode)
+        val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
+        _state.value = cur.copy(
+            chapters = merged,
+            activeIntroChapter = intro,
+            showUpNextPrompt = showUpNext
+        )
+    }
+
     override fun play() {
         runOnMain {
             val player = exoPlayer ?: return@runOnMain
@@ -556,8 +572,8 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         val sec = positionMs / 1000.0
         val durSec = _state.value.durationMs / 1000.0
         val intro = ChapterDetector.findActiveIntroChapter(_state.value.chapters, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(_state.value.chapters, durSec)
-        val showUpNext = isTvEpisodeMode && outroStart != null && sec >= outroStart
+        val outroStart = ChapterDetector.findOutroStartSeconds(_state.value.chapters, durSec, isTvEpisodeMode)
+        val showUpNext = isTvEpisodeMode && (_state.value.isCompleted || (outroStart != null && sec >= outroStart))
         val activeCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
             SubtitleParser.findActiveSubtitleText(loadedCues, positionMs)
         } else {

@@ -51,7 +51,9 @@ import page.kelp.core.platform.currentTimeMillis
 import page.kelp.core.platform.readTextFileOrNull
 import page.kelp.core.player.DiscordActivityPayload
 import page.kelp.core.player.DiscordRichPresenceService
+import page.kelp.core.player.IntroSkipClient
 import page.kelp.core.player.MediaPlayerBackend
+import page.kelp.core.player.NextEpisodeStreamMatcher
 import page.kelp.core.player.VideoChapter
 import page.kelp.core.player.createDiscordRichPresenceService
 import page.kelp.core.player.createPlatformPlayerBackend
@@ -143,6 +145,16 @@ data class LiveTvViewState(
     val errorMessage: String? = null
 )
 
+data class NextEpisodeTarget(
+    val summary: MediaSummary,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val episodeTitle: String? = null,
+    val stillUrl: String? = null,
+    val matchedStream: ResolvedStream? = null,
+    val isSearchingStream: Boolean = false
+)
+
 @Serializable
 data class KelpAppSettings(
     // Aplikace & Škálování
@@ -168,9 +180,12 @@ data class KelpAppSettings(
     val audioExclusiveEnabled: Boolean = false,
     val hdrToneMappingEnabled: Boolean = true,
     val hdrToneMappingMode: String = "auto",
-    // Přehrávač - AFR (Automatická obnovovací frekvence)
+    // Přehrávač - AFR (Automatická obnovovací frekvence) & Epizody
     val autoFrameRateEnabled: Boolean = false,
     val afrTargetMode: String = "auto",
+    val skipIntroEnabled: Boolean = true,
+    val upNextPopupEnabled: Boolean = true,
+    val autoPlayNextEpisodeEnabled: Boolean = true,
     // Přehrávač - Hardware & Rendering
     val gpuContext: String = "auto",
     val gpuApi: String = "auto",
@@ -275,6 +290,9 @@ class KelpAppController(
 
     private val _activeStream = MutableStateFlow<ResolvedStream?>(null)
     val activeStream: StateFlow<ResolvedStream?> = _activeStream.asStateFlow()
+
+    private val _nextEpisodeTarget = MutableStateFlow<NextEpisodeTarget?>(null)
+    val nextEpisodeTarget: StateFlow<NextEpisodeTarget?> = _nextEpisodeTarget.asStateFlow()
 
     private val _qrSession = MutableStateFlow(QrOnboardingSession.generate())
     val qrSession: StateFlow<QrOnboardingSession> = _qrSession.asStateFlow()
@@ -953,12 +971,28 @@ class KelpAppController(
             showStreamSelectDialog = false
         )
         _activeStream.value = stream
+        _nextEpisodeTarget.value = null
         val itemId = if (summary.type == MediaType.MOVIE) {
             "movie_${summary.tmdbId ?: summary.id.hashCode()}"
         } else {
             "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
         }
         val resumeSec = storage.getResumePositionSeconds(itemId)
+
+        // Cached Intro/Outro segments if already fetched previously
+        val introCacheKey = "kelp_segments_${summary.tmdbId ?: summary.id}_${season}_$episode"
+        val cachedChapters = if (summary.type == MediaType.SERIES) {
+            storage.getCachedMetadata(introCacheKey)?.let { raw ->
+                runCatching {
+                    StremioAddonClient.DefaultStremioJson.decodeFromString(
+                        ListSerializer(VideoChapter.serializer()),
+                        raw
+                    )
+                }.getOrNull()
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
 
         scope.launch {
             val resolver = addonRegistry.getResolverById(stream.sourceAddonId)
@@ -989,9 +1023,44 @@ class KelpAppController(
                 headers = addonHeaders + stream.headers,
                 startPositionMs = resumeSec * 1000L,
                 externalSubtitles = stream.externalSubtitles,
-                chapters = emptyList(),
+                chapters = cachedChapters,
                 isTvEpisode = summary.type == MediaType.SERIES
             )
+
+            // Fetch online Intro/Outro segments & prepare Next Episode in the background for series
+            if (summary.type == MediaType.SERIES) {
+                val imdbId = summary.imdbId
+                    ?: _detailState.value?.tvDetail?.externalIds?.imdbId
+                if (cachedChapters.isEmpty()) {
+                    launch {
+                        val fetchedSegments = IntroSkipClient.fetchEpisodeSegments(
+                            httpClient = httpClient,
+                            tmdbId = summary.tmdbId,
+                            imdbId = imdbId,
+                            seasonNumber = season,
+                            episodeNumber = episode
+                        )
+                        if (fetchedSegments.isNotEmpty() && _activeStream.value?.id == stream.id) {
+                            playerBackend.setExternalChapters(fetchedSegments)
+                            runCatching {
+                                storage.putCachedMetadata(
+                                    introCacheKey,
+                                    StremioAddonClient.DefaultStremioJson.encodeToString(
+                                        ListSerializer(VideoChapter.serializer()),
+                                        fetchedSegments
+                                    ),
+                                    ttlMillis = 30L * 24 * 3600 * 1000
+                                )
+                            }
+                        }
+                    }
+                }
+
+                launch {
+                    prepareNextEpisodeTarget(summary, stream, season, episode, imdbId)
+                }
+            }
+
             if (finalUrl.isNotBlank() && _appSettings.value.discordRpcEnabled) {
                 discordRpc.updateActivity(
                     DiscordActivityPayload(
@@ -1008,6 +1077,132 @@ class KelpAppController(
                 )
             }
         }
+    }
+
+    private suspend fun prepareNextEpisodeTarget(
+        summary: MediaSummary,
+        currentStream: ResolvedStream,
+        currentSeason: Int,
+        currentEpisode: Int,
+        imdbId: String?
+    ) {
+        val tmdbId = summary.tmdbId ?: return
+        val detail = _detailState.value
+        val currentSeasonEpisodes = if (detail?.selectedSeason == currentSeason && detail.episodes.isNotEmpty()) {
+            detail.episodes
+        } else {
+            runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason) }.getOrDefault(emptyList())
+        }
+
+        val nextInSameSeason = currentSeasonEpisodes.firstOrNull { it.episodeNumber == currentEpisode + 1 }
+        val (targetSeason, targetEpisode, targetEpObj) = if (nextInSameSeason != null) {
+            Triple(currentSeason, currentEpisode + 1, nextInSameSeason)
+        } else {
+            val tvDetail = detail?.tvDetail ?: runCatching { tmdbClient.fetchTvDetails(tmdbId) }.getOrNull()
+            val hasNextSeason = tvDetail?.seasons?.any { it.seasonNumber == currentSeason + 1 && it.episodeCount > 0 } == true
+            if (hasNextSeason) {
+                val nextSeasonEps = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason + 1) }.getOrDefault(emptyList())
+                val firstEp = nextSeasonEps.firstOrNull { it.episodeNumber == 1 } ?: nextSeasonEps.firstOrNull()
+                if (firstEp != null) {
+                    Triple(currentSeason + 1, firstEp.episodeNumber, firstEp)
+                } else {
+                    return
+                }
+            } else if (currentSeasonEpisodes.isEmpty()) {
+                Triple(currentSeason, currentEpisode + 1, null)
+            } else {
+                return
+            }
+        }
+
+        val initialTarget = NextEpisodeTarget(
+            summary = summary,
+            seasonNumber = targetSeason,
+            episodeNumber = targetEpisode,
+            episodeTitle = targetEpObj?.name,
+            stillUrl = targetEpObj?.fullStillUrl ?: summary.backdropUrl ?: summary.posterUrl,
+            matchedStream = null,
+            isSearchingStream = true
+        )
+        _nextEpisodeTarget.value = initialTarget
+
+        val req = StreamResolveRequest(
+            mediaType = MediaType.SERIES,
+            title = summary.title,
+            originalTitle = summary.originalTitle,
+            year = summary.year,
+            tmdbId = tmdbId,
+            imdbId = imdbId,
+            seasonNumber = targetSeason,
+            episodeNumber = targetEpisode
+        )
+
+        searchOrchestrator.searchStreamsFlow(req).collect { update ->
+            if (_activeStream.value?.id != currentStream.id) return@collect
+            val bestMatch = NextEpisodeStreamMatcher.selectBestNextEpisodeStream(
+                currentStream = currentStream,
+                candidates = update.streams
+            )
+            _nextEpisodeTarget.value = initialTarget.copy(
+                matchedStream = bestMatch,
+                isSearchingStream = !update.isFinished
+            )
+        }
+    }
+
+    fun markEpisodeCompleted(season: Int, episode: Int) {
+        val summary = _selectedMedia.value ?: return
+        if (summary.type != MediaType.SERIES) return
+        val tmdbId = summary.tmdbId ?: summary.id.hashCode()
+        val durSec = playerBackend.state.value.durationSeconds.takeIf { it > 60 } ?: 2700
+        storage.updatePlaybackProgress(
+            type = WatchedType.EPISODE,
+            tmdbId = tmdbId,
+            title = summary.title,
+            positionSeconds = durSec,
+            durationSeconds = durSec,
+            posterPath = summary.posterUrl,
+            showTmdbId = tmdbId,
+            seasonNumber = season,
+            episodeNumber = episode,
+            showTitle = summary.title
+        )
+    }
+
+    fun playNextEpisodeImmediate(currentSeason: Int, currentEpisode: Int) {
+        val target = _nextEpisodeTarget.value ?: return
+        markEpisodeCompleted(currentSeason, currentEpisode)
+        if (_detailState.value?.selectedSeason != target.seasonNumber) {
+            selectSeasonInDetail(target.seasonNumber)
+        }
+        val matched = target.matchedStream
+        if (matched != null) {
+            startPlayback(
+                summary = target.summary,
+                stream = matched,
+                season = target.seasonNumber,
+                episode = target.episodeNumber
+            )
+        } else {
+            playerBackend.pause()
+            discordRpc.clearActivity()
+            _activeStream.value = null
+            _nextEpisodeTarget.value = null
+            openStreamSelectModal(target.seasonNumber, target.episodeNumber)
+        }
+    }
+
+    fun openNextEpisodeStreamSelection(currentSeason: Int, currentEpisode: Int) {
+        val target = _nextEpisodeTarget.value ?: return
+        markEpisodeCompleted(currentSeason, currentEpisode)
+        if (_detailState.value?.selectedSeason != target.seasonNumber) {
+            selectSeasonInDetail(target.seasonNumber)
+        }
+        playerBackend.pause()
+        discordRpc.clearActivity()
+        _activeStream.value = null
+        _nextEpisodeTarget.value = null
+        openStreamSelectModal(target.seasonNumber, target.episodeNumber)
     }
 
     fun saveCurrentPlaybackProgress(
@@ -1040,6 +1235,7 @@ class KelpAppController(
         playerBackend.pause()
         discordRpc.clearActivity()
         _activeStream.value = null
+        _nextEpisodeTarget.value = null
     }
 
     fun startTraktDeviceAuth() {

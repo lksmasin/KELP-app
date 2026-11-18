@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import page.kelp.core.addon.AddonProtocolType
 import page.kelp.core.addon.AddonRegistryManager
+import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.addon.StreamResolveRequest
 import page.kelp.core.addon.StremioAddonClient
 import page.kelp.core.addon.WebDavMediaSourceResolver
@@ -27,6 +28,8 @@ import page.kelp.core.onboarding.InMemoryBlindRelayStore
 import page.kelp.core.onboarding.OnboardingSyncBundle
 import page.kelp.core.onboarding.QrOnboardingSession
 import page.kelp.core.player.ChapterDetector
+import page.kelp.core.player.IntroSkipClient
+import page.kelp.core.player.NextEpisodeStreamMatcher
 import page.kelp.core.player.SubtitleFormat
 import page.kelp.core.player.SubtitleParser
 import page.kelp.core.player.VideoChapter
@@ -100,9 +103,32 @@ class KelpArchitectureTest {
         // Sequel and wrong year must be rejected for "Dune" (2021)
         val candidates = setOf("Duna", "Dune")
         assertEquals(5, StreamProcessor.matchMovieStrict("Dune.2021.1080p.WEB-DL.x265.CZ.mkv", candidates, "2021"))
+        assertEquals(5, StreamProcessor.matchMovieStrict("Duna - Dune (2021) 1080p CZ.mkv", candidates, "2021"))
         assertEquals(0, StreamProcessor.matchMovieStrict("Dune.2.2024.1080p.WEB-DL.mkv", candidates, "2021"))
         assertEquals(0, StreamProcessor.matchMovieStrict("Dune.Part.II.2021.1080p.mkv", candidates, "2021"))
         assertEquals(0, StreamProcessor.matchMovieStrict("Dune.S01E01.1080p.mkv", candidates, "2021"))
+
+        // Bilingual movie title must be accepted while sequels/spin-offs are rejected
+        val alienCandidates = setOf("Vetřelec", "Alien")
+        assertEquals(5, StreamProcessor.matchMovieStrict("Vetřelec - Alien (1979) 1080p BluRay CZ.mkv", alienCandidates, "1979"))
+        assertEquals(0, StreamProcessor.matchMovieStrict("Vetřelec Romulus - Alien Romulus (1979).mkv", alienCandidates, "1979"))
+
+        // Strict episode number matching: S01E01 must NEVER match S01E10..S01E19, S01E02, 11x01, or season packs
+        assertTrue(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.S01E01.1080p.mkv", 1, 1))
+        assertTrue(StreamProcessor.matchesEpisodeNumbers("Breaking Bad 1x01 CZ.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.S01E10.1080p.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.S01E11.1080p.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.S01E02.1080p.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.11x01.1080p.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.1x10.1080p.mkv", 1, 1))
+        assertFalse(StreamProcessor.matchesEpisodeNumbers("Breaking.Bad.S01E01-E10.Complete.mkv", 1, 1))
+
+        // Strict episode show title matching: reject unrelated shows or spin-offs
+        assertTrue(StreamProcessor.checkEpisodeTitleMatchesAny("Rod Draka - House of the Dragon S01E01 1080p CZ.mkv", setOf("Rod Draka", "House of the Dragon")))
+        assertFalse(StreamProcessor.checkEpisodeTitleMatchesAny("South.Park.S01E01.1080p.mkv", setOf("Dark")))
+        assertFalse(StreamProcessor.checkEpisodeTitleMatchesAny("From.Dusk.Till.Dawn.S01E01.1080p.mkv", setOf("From", "Cesta ven")))
+        assertFalse(StreamProcessor.checkEpisodeTitleMatchesAny("Fear.the.Walking.Dead.S01E01.1080p.mkv", setOf("The Walking Dead", "Walking Dead")))
+        assertFalse(StreamProcessor.checkEpisodeTitleMatchesAny("S01E01 - Pilot.mkv", setOf("Breaking Bad")))
     }
 
     @Test
@@ -313,6 +339,99 @@ class KelpArchitectureTest {
         assertEquals(90.0, activeIntro.endSeconds)
         assertNull(ChapterDetector.findActiveIntroChapter(chapters, 120.0, isTvEpisode = true))
         assertEquals(1400.0, ChapterDetector.findOutroStartSeconds(chapters, 1500.0))
+
+        // Cold-open + unnamed 2nd MKV chapter Intro heuristic
+        val coldOpenChapters = listOf(
+            VideoChapter("Chapter 01", 0.0, 115.0),
+            VideoChapter("Chapter 02", 115.0, 190.0),
+            VideoChapter("Chapter 03", 190.0, 2600.0),
+            VideoChapter("Chapter 04", 2600.0, 2700.0)
+        )
+        val coldOpenIntro = ChapterDetector.findActiveIntroChapter(coldOpenChapters, 130.0, isTvEpisode = true)
+        assertNotNull(coldOpenIntro)
+        assertEquals(190.0, coldOpenIntro.endSeconds)
+
+        // Online IntroDB JSON segment parsing
+        val sampleIntroDbJson = """
+            {
+              "intro": {"start_ms": 42000, "end_ms": 112000},
+              "outro": {"start_ms": 2580000, "end_ms": 2700000}
+            }
+        """.trimIndent()
+        val parsedSegments = IntroSkipClient.parseSegmentsJson(sampleIntroDbJson)
+        assertEquals(2, parsedSegments.size)
+        assertEquals("Intro", parsedSegments[0].title)
+        assertEquals(42.0, parsedSegments[0].startSeconds)
+        assertEquals(112.0, parsedSegments[0].endSeconds)
+        assertEquals("Outro", parsedSegments[1].title)
+        assertEquals(2580.0, parsedSegments[1].startSeconds)
+
+        // NextEpisodeStreamMatcher: prioritizes candidate with similar file size (~1.45 GB)
+        val currentEpStream = ResolvedStream(
+            id = "s1",
+            url = "ws://1",
+            title = "Breaking.Bad.S01E01.1080p.WEB-DL.x265.CZ.mkv",
+            sourceAddonId = "kelp_addon",
+            sourceAddonName = "KELP",
+            quality = "1080p WEB-DL x265",
+            resolution = "1080p",
+            codecs = "x265",
+            language = "CZ",
+            sizeBytes = 1_450_000_000L,
+            sizeLabel = "1.35 GB",
+            isMkv = true,
+            score = 8000
+        )
+        val nextEpCandidates = listOf(
+            ResolvedStream(
+                id = "s2_huge",
+                url = "ws://2a",
+                title = "Breaking.Bad.S01E02.1080p.BluRay.Remux.x265.CZ.mkv",
+                sourceAddonId = "kelp_addon",
+                sourceAddonName = "KELP",
+                quality = "1080p Remux x265",
+                resolution = "1080p",
+                codecs = "x265",
+                language = "CZ",
+                sizeBytes = 8_900_000_000L,
+                sizeLabel = "8.29 GB",
+                isMkv = true,
+                score = 8500
+            ),
+            ResolvedStream(
+                id = "s2_matching_size",
+                url = "ws://2b",
+                title = "Breaking.Bad.S01E02.1080p.WEB-DL.x265.CZ.mkv",
+                sourceAddonId = "kelp_addon",
+                sourceAddonName = "KELP",
+                quality = "1080p WEB-DL x265",
+                resolution = "1080p",
+                codecs = "x265",
+                language = "CZ",
+                sizeBytes = 1_420_000_000L,
+                sizeLabel = "1.32 GB",
+                isMkv = true,
+                score = 8000
+            ),
+            ResolvedStream(
+                id = "s2_tiny",
+                url = "ws://2c",
+                title = "Breaking.Bad.S01E02.720p.WEB-DL.CZ.avi",
+                sourceAddonId = "kelp_addon",
+                sourceAddonName = "KELP",
+                quality = "720p WEB-DL xvid",
+                resolution = "720p",
+                codecs = "xvid",
+                language = "CZ",
+                sizeBytes = 420_000_000L,
+                sizeLabel = "400 MB",
+                isMkv = false,
+                score = 7200
+            )
+        )
+        val bestNext = NextEpisodeStreamMatcher.selectBestNextEpisodeStream(currentEpStream, nextEpCandidates)
+        assertNotNull(bestNext)
+        assertEquals("s2_matching_size", bestNext.id)
 
         // SQLite persistence & Up Next progression
         val repo = KelpStorageRepository(driver = createKelpSqlDriver(inMemory = true))
