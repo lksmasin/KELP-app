@@ -66,9 +66,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import page.kelp.core.model.LiveTvSourceType
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -708,10 +708,12 @@ private data class TvLiveTvTextInputRequest(
     val onConfirm: (String) -> Unit
 )
 
+private val EPG_CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 private fun formatEpgClock(epochSeconds: Long): String {
     if (epochSeconds <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochSeconds * 1000L))
+        EPG_CLOCK_FORMATTER.format(Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
 }
 

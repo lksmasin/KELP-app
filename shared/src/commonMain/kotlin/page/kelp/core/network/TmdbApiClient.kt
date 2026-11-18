@@ -38,13 +38,32 @@ class TmdbApiClient(
     private val json: Json = StremioAddonClient.DefaultStremioJson
 ) : TmdbAliasProvider {
 
-    private val aliasCache = mutableMapOf<String, List<String>>()
-    private val clearLogoCache = mutableMapOf<String, String?>()
-    private val seasonCountCache = mutableMapOf<Int, Int?>()
+    private val cacheLock = Any()
+    private val aliasCache = LinkedHashMap<String, List<String>>(64, 0.75f, true)
+    private val clearLogoCache = LinkedHashMap<String, String?>(128, 0.75f, true)
+    private val seasonCountCache = LinkedHashMap<Int, Int?>(128, 0.75f, true)
+
+    fun hasCachedClearLogo(mediaType: MediaType, tmdbId: Int): Boolean = synchronized(cacheLock) {
+        clearLogoCache.containsKey("${mediaType.name}:$tmdbId")
+    }
+
+    fun getCachedClearLogoUrl(mediaType: MediaType, tmdbId: Int): String? = synchronized(cacheLock) {
+        clearLogoCache["${mediaType.name}:$tmdbId"]
+    }
+
+    fun hasCachedSeasonCount(tmdbId: Int): Boolean = synchronized(cacheLock) {
+        seasonCountCache.containsKey(tmdbId)
+    }
+
+    fun getCachedSeasonCount(tmdbId: Int): Int? = synchronized(cacheLock) {
+        seasonCountCache[tmdbId]
+    }
 
     override suspend fun fetchAliases(mediaType: MediaType, tmdbId: Int): List<String> {
         val cacheKey = "${mediaType.name}:$tmdbId"
-        aliasCache[cacheKey]?.let { return it }
+        synchronized(cacheLock) {
+            aliasCache[cacheKey]?.let { return it }
+        }
 
         val (altTitles, translations) = coroutineScope {
             val altDef = async { fetchAlternativeTitles(mediaType, tmdbId).map { it.title } }
@@ -57,14 +76,19 @@ class TmdbApiClient(
             .distinct()
             .take(4)
 
-        aliasCache[cacheKey] = merged
+        synchronized(cacheLock) {
+            if (aliasCache.size > 256) {
+                aliasCache.keys.firstOrNull()?.let { aliasCache.remove(it) }
+            }
+            aliasCache[cacheKey] = merged
+        }
         return merged
     }
 
-    suspend fun fetchTrendingAll(page: Int = 1): List<MediaSummary> {
-        val movies = fetchTrendingMovies(page).map { it.toSummary() }
-        val shows = fetchTrendingTv(page).map { it.toSummary() }
-        return (movies + shows).sortedByDescending { it.voteAverage }
+    suspend fun fetchTrendingAll(page: Int = 1): List<MediaSummary> = coroutineScope {
+        val moviesDef = async { fetchTrendingMovies(page).map { it.toSummary() } }
+        val showsDef = async { fetchTrendingTv(page).map { it.toSummary() } }
+        (moviesDef.await() + showsDef.await()).sortedByDescending { it.voteAverage }
     }
 
     suspend fun fetchTrendingMovies(page: Int = 1): List<Movie> =
@@ -99,8 +123,10 @@ class TmdbApiClient(
 
     suspend fun fetchClearLogoUrl(mediaType: MediaType, tmdbId: Int): String? {
         val cacheKey = "${mediaType.name}:$tmdbId"
-        if (clearLogoCache.containsKey(cacheKey)) {
-            return clearLogoCache[cacheKey]
+        synchronized(cacheLock) {
+            if (clearLogoCache.containsKey(cacheKey)) {
+                return clearLogoCache[cacheKey]
+            }
         }
         val fetched = runCatching {
             val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
@@ -119,13 +145,20 @@ class TmdbApiClient(
             val path = chosen?.get("file_path")?.jsonPrimitive?.contentOrNull ?: return@runCatching null
             "https://image.tmdb.org/t/p/w500$path"
         }.getOrNull()
-        clearLogoCache[cacheKey] = fetched
+        synchronized(cacheLock) {
+            if (clearLogoCache.size > 300) {
+                clearLogoCache.keys.firstOrNull()?.let { clearLogoCache.remove(it) }
+            }
+            clearLogoCache[cacheKey] = fetched
+        }
         return fetched
     }
 
     suspend fun fetchSeasonCount(tmdbId: Int): Int? {
-        if (seasonCountCache.containsKey(tmdbId)) {
-            return seasonCountCache[tmdbId]
+        synchronized(cacheLock) {
+            if (seasonCountCache.containsKey(tmdbId)) {
+                return seasonCountCache[tmdbId]
+            }
         }
         val count = runCatching {
             val response = httpClient.get("$BASE_URL/tv/$tmdbId") {
@@ -139,7 +172,12 @@ class TmdbApiClient(
                     ((el as? JsonObject)?.get("season_number")?.jsonPrimitive?.intOrNull ?: 0) > 0
                 }
         }.getOrNull()
-        seasonCountCache[tmdbId] = count
+        synchronized(cacheLock) {
+            if (seasonCountCache.size > 300) {
+                seasonCountCache.keys.firstOrNull()?.let { seasonCountCache.remove(it) }
+            }
+            seasonCountCache[tmdbId] = count
+        }
         return count
     }
 
@@ -306,6 +344,16 @@ class TmdbApiClient(
         val seasons = (obj["seasons"] as? JsonArray)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(TvSeason.serializer(), it) }.getOrNull()
         }.orEmpty()
+        val parsedSeasonCount = obj["number_of_seasons"]?.jsonPrimitive?.intOrNull
+            ?: seasons.count { it.seasonNumber > 0 }.takeIf { it > 0 }
+        if (id > 0 && parsedSeasonCount != null) {
+            synchronized(cacheLock) {
+                if (seasonCountCache.size > 300) {
+                    seasonCountCache.keys.firstOrNull()?.let { seasonCountCache.remove(it) }
+                }
+                seasonCountCache[id] = parsedSeasonCount
+            }
+        }
         val externalIds = (obj["external_ids"] as? JsonObject)?.let {
             runCatching { json.decodeFromJsonElement(MediaExternalIds.serializer(), it) }.getOrNull()
         }

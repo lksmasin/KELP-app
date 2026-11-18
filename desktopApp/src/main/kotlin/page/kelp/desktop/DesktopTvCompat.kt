@@ -40,12 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -360,9 +360,10 @@ fun Surface(
 
     // Desktop: mouse hover never moves focus; focus highlight is only shown while navigating with the keyboard.
     val isActive = isHovered || (isFocused && DesktopInputMode.isKeyboard)
-    val animScale by animateFloatAsState(
+    val hasScale = scale.scale != 1.0f || scale.focusedScale != 1.0f
+    val animScaleState = animateFloatAsState(
         targetValue = if (isActive) scale.focusedScale else scale.scale,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = 120),
         label = "desktopSurfaceScale"
     )
     val activeBorder = if (isActive) border.focusedBorder else border.border
@@ -373,7 +374,17 @@ fun Surface(
         modifier = modifier
             .hoverable(interactionSource)
             .pointerHoverIcon(PointerIcon.Hand)
-            .scale(animScale)
+            .then(
+                if (hasScale) {
+                    Modifier.graphicsLayer {
+                        val s = animScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clip(shape)
             .background(bgColor, shape)
             .then(
@@ -493,7 +504,8 @@ fun ListItem(
     val selfFocusRequester = remember { FocusRequester() }
 
     val isActive = isHovered || (isFocused && DesktopInputMode.isKeyboard)
-    val animScale by animateFloatAsState(
+    val hasScale = scale.scale != 1.0f || scale.focusedScale != 1.0f
+    val animScaleState = animateFloatAsState(
         targetValue = if (isActive) scale.focusedScale else scale.scale,
         animationSpec = tween(durationMillis = 120),
         label = "desktopListItemScale"
@@ -516,7 +528,17 @@ fun ListItem(
         modifier = modifier
             .hoverable(interactionSource)
             .pointerHoverIcon(PointerIcon.Hand)
-            .scale(animScale)
+            .then(
+                if (hasScale) {
+                    Modifier.graphicsLayer {
+                        val s = animScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clip(RoundedCornerShape(8.dp))
             .background(bgColor, RoundedCornerShape(8.dp))
             .focusRequester(selfFocusRequester)
@@ -780,86 +802,6 @@ fun Button(
             horizontalArrangement = Arrangement.Center,
             content = content
         )
-    }
-}
-
-@Composable
-fun OutlinedButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable RowScope.() -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            contentColor = Color.White,
-            focusedContainerColor = Color.White,
-            focusedContentColor = Color.Black
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), RoundedCornerShape(8.dp)),
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), RoundedCornerShape(8.dp))
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            content = content
-        )
-    }
-}
-
-object FilterChipDefaults {
-    fun colors(
-        containerColor: Color = Color(0xFF181818),
-        focusedContainerColor: Color = Color.White,
-        selectedContainerColor: Color = Color(0xFF282828),
-        focusedSelectedContainerColor: Color = Color.White,
-        contentColor: Color = Color(0xFFB3B3B3),
-        focusedContentColor: Color = Color.Black,
-        selectedContentColor: Color = Color.White,
-        focusedSelectedContentColor: Color = Color.Black
-    ) = TvListItemColors(
-        containerColor = containerColor,
-        focusedContainerColor = focusedContainerColor,
-        selectedContainerColor = selectedContainerColor,
-        focusedSelectedContainerColor = focusedSelectedContainerColor,
-        contentColor = contentColor,
-        focusedContentColor = focusedContentColor,
-        selectedContentColor = selectedContentColor,
-        focusedSelectedContentColor = focusedSelectedContentColor
-    )
-}
-
-@Composable
-fun FilterChip(
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    colors: TvListItemColors = FilterChipDefaults.colors(),
-    content: @Composable () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(50),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) colors.selectedContainerColor else colors.containerColor,
-            contentColor = if (selected) colors.selectedContentColor else colors.contentColor,
-            focusedContainerColor = if (selected) colors.focusedSelectedContainerColor else colors.focusedContainerColor,
-            focusedContentColor = if (selected) colors.focusedSelectedContentColor else colors.focusedContentColor
-        )
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            content()
-        }
     }
 }
 

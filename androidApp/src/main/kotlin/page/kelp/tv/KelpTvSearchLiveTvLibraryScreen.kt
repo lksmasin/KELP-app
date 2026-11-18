@@ -48,6 +48,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -71,9 +72,10 @@ import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 import page.kelp.core.model.EpgProgram
 import page.kelp.core.model.LiveChannel
 import page.kelp.core.model.LiveTvSourceType
@@ -122,9 +124,25 @@ fun TvSearchScreen(
 ) {
     val searchState by controller.searchState.collectAsState()
     val feed by controller.discoveryFeed.collectAsState()
-    val query = searchState.query
+    var query by remember { mutableStateOf(searchState.query) }
     val history = searchState.history
     val isLoading = searchState.isSearching
+
+    LaunchedEffect(searchState.query) {
+        if (searchState.query != query) {
+            query = searchState.query
+        }
+    }
+
+    LaunchedEffect(query) {
+        if (query == searchState.query) return@LaunchedEffect
+        if (query.isBlank()) {
+            controller.executeSearch("")
+        } else {
+            delay(260L)
+            controller.executeSearch(query)
+        }
+    }
 
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
@@ -179,7 +197,7 @@ fun TvSearchScreen(
                                 up = topBarActiveTabFocusRequester
                             }
                         },
-                    onClick = { controller.executeSearch("$query ") }
+                    onClick = { query += " " }
                 )
                 TvMinimalKeyButton(
                     label = "⌫",
@@ -196,7 +214,7 @@ fun TvSearchScreen(
                         },
                     onClick = {
                         if (query.isNotEmpty()) {
-                            controller.executeSearch(query.dropLast(1))
+                            query = query.dropLast(1)
                         }
                     }
                 )
@@ -232,7 +250,7 @@ fun TvSearchScreen(
                             TvMinimalKeyButton(
                                 label = keyChar,
                                 modifier = keyModifier,
-                                onClick = { controller.executeSearch(query + keyChar) }
+                                onClick = { query += keyChar }
                             )
                         }
                     }
@@ -267,7 +285,10 @@ fun TvSearchScreen(
 
                     history.take(5).forEach { term ->
                         Surface(
-                            onClick = { controller.executeSearch(term) },
+                            onClick = {
+                                query = term
+                                controller.executeSearch(term)
+                            },
                             shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
                             colors = ClickableSurfaceDefaults.colors(
                                 containerColor = Color.Transparent,
@@ -441,7 +462,7 @@ private fun TvSearchVerticalPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardAlpha by animateFloatAsState(
+    val cardAlphaState = animateFloatAsState(
         targetValue = if (isFocused) 1f else SEARCH_DIMMED_POSTER_ALPHA,
         animationSpec = tween(durationMillis = 150),
         label = "searchPosterAlpha"
@@ -468,7 +489,7 @@ private fun TvSearchVerticalPosterCard(
         modifier = modifier
             .width(148.dp)
             .height(220.dp)
-            .alpha(cardAlpha)
+            .graphicsLayer { alpha = cardAlphaState.value }
             .onFocusChanged { state ->
                 onFocusChanged(state.isFocused)
             }
@@ -523,10 +544,12 @@ private data class TvLiveTvTextInputRequest(
     val onConfirm: (String) -> Unit
 )
 
+private val EPG_CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 private fun formatEpgClock(epochSeconds: Long): String {
     if (epochSeconds <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochSeconds * 1000L))
+        EPG_CLOCK_FORMATTER.format(Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
 }
 

@@ -8,7 +8,10 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -306,6 +309,15 @@ class KelpAppController(
     private val _traktStatusMessage = MutableStateFlow<String?>(null)
     val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
 
+    private var discoveryJob: Job? = null
+    private var detailJob: Job? = null
+    private var seasonJob: Job? = null
+    private var streamSearchJob: Job? = null
+    private var searchJob: Job? = null
+    private var playbackJob: Job? = null
+    private var nextEpisodeJob: Job? = null
+    private var liveTvJob: Job? = null
+
     init {
         addonRegistry.onAddonSaved = { entry ->
             storage.saveInstalledAddon(entry)
@@ -422,71 +434,86 @@ class KelpAppController(
     }
 
     fun refreshDiscoveryFeeds() {
-        scope.launch {
+        discoveryJob?.cancel()
+        discoveryJob = scope.launch {
             _discoveryFeed.value = _discoveryFeed.value.copy(isLoading = true)
 
-            val trendingMovies = runCatching { tmdbClient.fetchTrendingMovies(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-            val trendingTv = runCatching { tmdbClient.fetchTrendingTv(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-            val combinedTrending = (trendingMovies + trendingTv)
-                .sortedByDescending { it.voteAverage }
-                .ifEmpty { fallbackDiscoveryCatalog() }
+            coroutineScope {
+                val trendingMoviesDef = async {
+                    runCatching { tmdbClient.fetchTrendingMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val trendingTvDef = async {
+                    runCatching { tmdbClient.fetchTrendingTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val popMoviesDef = async {
+                    runCatching { tmdbClient.fetchPopularMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val popTvDef = async {
+                    runCatching { tmdbClient.fetchPopularTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val topMoviesDef = async {
+                    runCatching { tmdbClient.fetchTopRatedMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val topTvDef = async {
+                    runCatching { tmdbClient.fetchTopRatedTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val nowPlayingDef = async {
+                    runCatching { tmdbClient.fetchNowPlayingMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val onTheAirDef = async {
+                    runCatching { tmdbClient.fetchOnTheAirTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                }
+                val catalogAddonsDef = async {
+                    val catalogAddons = addonRegistry.getActiveResolvers().filter {
+                        AddonCapability.CATALOG in it.manifest.capabilities
+                    }
+                    catalogAddons.flatMap { provider ->
+                        runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
+                    }.take(20)
+                }
 
-            val popMovies = runCatching { tmdbClient.fetchPopularMovies(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.MOVIE } }
+                val trendingMovies = trendingMoviesDef.await()
+                val trendingTv = trendingTvDef.await()
+                val combinedTrending = (trendingMovies + trendingTv)
+                    .sortedByDescending { it.voteAverage }
+                    .ifEmpty { fallbackDiscoveryCatalog() }
 
-            val popTv = runCatching { tmdbClient.fetchPopularTv(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.SERIES } }
+                val popMovies = popMoviesDef.await()
+                    .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.MOVIE } }
+                val popTv = popTvDef.await()
+                    .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.SERIES } }
+                val topMovies = topMoviesDef.await().ifEmpty { popMovies }
+                val topTv = topTvDef.await().ifEmpty { popTv }
+                val nowPlaying = nowPlayingDef.await().ifEmpty { popMovies }
+                val onTheAir = onTheAirDef.await().ifEmpty { popTv }
+                val fromCatalogs = catalogAddonsDef.await().ifEmpty { nowPlaying.take(20) }
 
-            val topMovies = runCatching { tmdbClient.fetchTopRatedMovies(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { popMovies }
+                val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackDiscoveryCatalog() }
+                val heroCandidates = combinedTrending.filter { !it.backdropUrl.isNullOrBlank() }
+                    .ifEmpty { combinedTrending }
+                    .take(6)
 
-            val topTv = runCatching { tmdbClient.fetchTopRatedTv(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { popTv }
-
-            val nowPlaying = runCatching { tmdbClient.fetchNowPlayingMovies(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { popMovies }
-
-            val onTheAir = runCatching { tmdbClient.fetchOnTheAirTv(page = 1).map { it.toSummary() } }
-                .getOrDefault(emptyList())
-                .ifEmpty { popTv }
-
-            val catalogAddons = addonRegistry.getActiveResolvers().filter {
-                AddonCapability.CATALOG in it.manifest.capabilities
+                _discoveryFeed.value = DiscoveryFeedState(
+                    isLoading = false,
+                    heroItems = heroCandidates,
+                    upNext = storage.upNextItems.value,
+                    trending = combinedTrending.take(20),
+                    newlyAddedFromCatalogs = fromCatalogs,
+                    popularMovies = popMovies.take(20),
+                    popularTv = popTv.take(20),
+                    topRatedMovies = topMovies.take(20),
+                    topRatedTv = topTv.take(20),
+                    onTheAirTv = onTheAir.take(20),
+                    nowPlayingMovies = nowPlaying.take(20),
+                    recommended = recommended
+                )
             }
-            val fromCatalogs = catalogAddons.flatMap { provider ->
-                runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
-            }.take(20).ifEmpty { nowPlaying.take(20) }
-
-            val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackDiscoveryCatalog() }
-            val heroCandidates = combinedTrending.filter { !it.backdropUrl.isNullOrBlank() }
-                .ifEmpty { combinedTrending }
-                .take(6)
-
-            _discoveryFeed.value = DiscoveryFeedState(
-                isLoading = false,
-                heroItems = heroCandidates,
-                upNext = storage.upNextItems.value,
-                trending = combinedTrending.take(20),
-                newlyAddedFromCatalogs = fromCatalogs,
-                popularMovies = popMovies.take(20),
-                popularTv = popTv.take(20),
-                topRatedMovies = topMovies.take(20),
-                topRatedTv = topTv.take(20),
-                onTheAirTv = onTheAir.take(20),
-                nowPlayingMovies = nowPlaying.take(20),
-                recommended = recommended
-            )
         }
     }
 
     fun openMediaDetail(summary: MediaSummary, season: Int = 1, episode: Int = 1, autoOpenStreamDialog: Boolean = false) {
+        detailJob?.cancel()
+        seasonJob?.cancel()
         _selectedMedia.value = summary
         val inList = _watchlist.value.any { it.id == summary.id }
         val targetId = summary.tmdbId ?: summary.id.hashCode()
@@ -504,10 +531,12 @@ class KelpAppController(
             "episode_${targetId}_${initialSeason}_$initialEpisode"
         }
         val isWatched = storage.watchedItems.value.any { it.id == watchedKey }
+        val cachedClearLogo = summary.tmdbId?.let { tmdbClient.getCachedClearLogoUrl(summary.type, it) }
 
         _detailState.value = ContentDetailViewState(
             summary = summary,
             isLoading = true,
+            clearLogoUrl = cachedClearLogo,
             selectedSeason = initialSeason,
             selectedEpisode = initialEpisode,
             isInWatchlist = inList,
@@ -520,38 +549,46 @@ class KelpAppController(
         }
 
         val tmdbId = summary.tmdbId ?: return
-        scope.launch {
-            val clearLogo = tmdbClient.fetchClearLogoUrl(summary.type, tmdbId)
-            if (summary.type == MediaType.MOVIE) {
-                val movie = tmdbClient.fetchMovieDetails(tmdbId)
-                val recs = tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() }
-                _detailState.value = _detailState.value?.copy(
-                    isLoading = false,
-                    movieDetail = movie,
-                    clearLogoUrl = clearLogo,
-                    recommendations = recs.ifEmpty { _discoveryFeed.value.popularMovies.take(12) },
-                    summary = movie?.toSummary() ?: summary
-                )
-            } else {
-                val tv = tmdbClient.fetchTvDetails(tmdbId)
-                val validSeasons = tv?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
-                val resolvedSeasonNum = if (validSeasons.any { it.seasonNumber == initialSeason }) {
-                    initialSeason
+        detailJob = scope.launch {
+            coroutineScope {
+                val clearLogoDef = async { tmdbClient.fetchClearLogoUrl(summary.type, tmdbId) }
+                if (summary.type == MediaType.MOVIE) {
+                    val movieDef = async { tmdbClient.fetchMovieDetails(tmdbId) }
+                    val recsDef = async { tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() } }
+                    val clearLogo = clearLogoDef.await()
+                    val movie = movieDef.await()
+                    val recs = recsDef.await()
+                    _detailState.value = _detailState.value?.copy(
+                        isLoading = false,
+                        movieDetail = movie,
+                        clearLogoUrl = clearLogo,
+                        recommendations = recs.ifEmpty { _discoveryFeed.value.popularMovies.take(12) },
+                        summary = movie?.toSummary() ?: summary
+                    )
                 } else {
-                    validSeasons.firstOrNull()?.seasonNumber ?: initialSeason
+                    val tvDef = async { tmdbClient.fetchTvDetails(tmdbId) }
+                    val recsDef = async { tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() } }
+                    val tv = tvDef.await()
+                    val validSeasons = tv?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
+                    val resolvedSeasonNum = if (validSeasons.any { it.seasonNumber == initialSeason }) {
+                        initialSeason
+                    } else {
+                        validSeasons.firstOrNull()?.seasonNumber ?: initialSeason
+                    }
+                    val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum)
+                    val clearLogo = clearLogoDef.await()
+                    val recs = recsDef.await()
+                    _detailState.value = _detailState.value?.copy(
+                        isLoading = false,
+                        tvDetail = tv,
+                        clearLogoUrl = clearLogo,
+                        selectedSeason = resolvedSeasonNum,
+                        selectedEpisode = initialEpisode,
+                        episodes = eps,
+                        recommendations = recs.ifEmpty { _discoveryFeed.value.popularTv.take(12) },
+                        summary = tv?.toSummary() ?: summary
+                    )
                 }
-                val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum)
-                val recs = tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() }
-                _detailState.value = _detailState.value?.copy(
-                    isLoading = false,
-                    tvDetail = tv,
-                    clearLogoUrl = clearLogo,
-                    selectedSeason = resolvedSeasonNum,
-                    selectedEpisode = initialEpisode,
-                    episodes = eps,
-                    recommendations = recs.ifEmpty { _discoveryFeed.value.popularTv.take(12) },
-                    summary = tv?.toSummary() ?: summary
-                )
             }
         }
     }
@@ -559,8 +596,9 @@ class KelpAppController(
     fun selectSeasonInDetail(seasonNumber: Int) {
         val current = _detailState.value ?: return
         val tmdbId = current.summary.tmdbId ?: return
+        seasonJob?.cancel()
         _detailState.value = current.copy(selectedSeason = seasonNumber, isLoading = true)
-        scope.launch {
+        seasonJob = scope.launch {
             val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber)
             _detailState.value = _detailState.value?.copy(
                 isLoading = false,
@@ -581,10 +619,18 @@ class KelpAppController(
     }
 
     fun closeStreamSelectModal() {
+        streamSearchJob?.cancel()
+        streamSearchJob = null
         _detailState.value = _detailState.value?.copy(showStreamSelectDialog = false)
     }
 
     fun closeMediaDetail() {
+        detailJob?.cancel()
+        seasonJob?.cancel()
+        streamSearchJob?.cancel()
+        detailJob = null
+        seasonJob = null
+        streamSearchJob = null
         _selectedMedia.value = null
         _detailState.value = null
         _streamSearchState.value = null
@@ -636,7 +682,8 @@ class KelpAppController(
     }
 
     fun triggerParallelStreamSearch(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
-        scope.launch {
+        streamSearchJob?.cancel()
+        streamSearchJob = scope.launch {
             val imdbId = summary.imdbId
                 ?: _detailState.value?.movieDetail?.imdbId
                 ?: _detailState.value?.tvDetail?.externalIds?.imdbId
@@ -657,8 +704,9 @@ class KelpAppController(
     }
 
     fun executeSearch(query: String, isFileMode: Boolean = _searchState.value.isFileMode) {
+        searchJob?.cancel()
         val trimmed = query.trim()
-        val updatedHistory = if (trimmed.isNotEmpty()) {
+        val updatedHistory = if (trimmed.length >= 2) {
             val next = (listOf(trimmed) + _searchState.value.history.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
             runCatching {
                 storage.putCachedMetadata(
@@ -686,11 +734,17 @@ class KelpAppController(
             return
         }
 
-        scope.launch {
+        searchJob = scope.launch {
             if (!isFileMode) {
-                val movies = runCatching { tmdbClient.searchMovies(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
-                val shows = runCatching { tmdbClient.searchTv(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
-                val merged = (movies + shows).sortedByDescending { it.voteAverage }
+                val merged = coroutineScope {
+                    val moviesDef = async {
+                        runCatching { tmdbClient.searchMovies(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                    }
+                    val showsDef = async {
+                        runCatching { tmdbClient.searchTv(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                    }
+                    (moviesDef.await() + showsDef.await()).sortedByDescending { it.voteAverage }
+                }
                 _searchState.value = _searchState.value.copy(
                     isSearching = false,
                     mediaResults = merged
@@ -800,6 +854,7 @@ class KelpAppController(
     }
 
     fun refreshAllLiveTvSources() {
+        liveTvJob?.cancel()
         val currentSources = _liveTvState.value.sources
         if (currentSources.isEmpty()) {
             _liveTvState.value = _liveTvState.value.copy(
@@ -810,7 +865,7 @@ class KelpAppController(
             return
         }
         _liveTvState.value = _liveTvState.value.copy(isLoading = true, errorMessage = null)
-        scope.launch {
+        liveTvJob = scope.launch {
             val loadedChannels = mutableListOf<LiveChannel>()
             val discoveredEpgUrls = mutableSetOf<String>()
             var lastError: String? = null
@@ -964,6 +1019,9 @@ class KelpAppController(
         season: Int = _detailState.value?.selectedSeason ?: 1,
         episode: Int = _detailState.value?.selectedEpisode ?: 1
     ) {
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        streamSearchJob?.cancel()
         _selectedMedia.value = summary
         _detailState.value = _detailState.value?.copy(
             selectedSeason = season,
@@ -994,7 +1052,7 @@ class KelpAppController(
             emptyList()
         }
 
-        scope.launch {
+        playbackJob = scope.launch {
             val resolver = addonRegistry.getResolverById(stream.sourceAddonId)
             val resolvedUrl = if (resolver != null) {
                 runCatching { resolver.resolvePlayableUrl(stream.url) }.getOrNull()
@@ -1056,7 +1114,7 @@ class KelpAppController(
                     }
                 }
 
-                launch {
+                nextEpisodeJob = scope.launch {
                     prepareNextEpisodeTarget(summary, stream, season, episode, imdbId)
                 }
             }
@@ -1184,7 +1242,9 @@ class KelpAppController(
                 episode = target.episodeNumber
             )
         } else {
-            playerBackend.pause()
+            playbackJob?.cancel()
+            nextEpisodeJob?.cancel()
+            playerBackend.stop()
             discordRpc.clearActivity()
             _activeStream.value = null
             _nextEpisodeTarget.value = null
@@ -1198,7 +1258,9 @@ class KelpAppController(
         if (_detailState.value?.selectedSeason != target.seasonNumber) {
             selectSeasonInDetail(target.seasonNumber)
         }
-        playerBackend.pause()
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        playerBackend.stop()
         discordRpc.clearActivity()
         _activeStream.value = null
         _nextEpisodeTarget.value = null
@@ -1207,7 +1269,8 @@ class KelpAppController(
 
     fun saveCurrentPlaybackProgress(
         season: Int = _detailState.value?.selectedSeason ?: 1,
-        episode: Int = _detailState.value?.selectedEpisode ?: 1
+        episode: Int = _detailState.value?.selectedEpisode ?: 1,
+        periodic: Boolean = false
     ) {
         val summary = _selectedMedia.value ?: return
         val pState = playerBackend.state.value
@@ -1222,7 +1285,8 @@ class KelpAppController(
                 showTmdbId = if (summary.type == MediaType.SERIES) (summary.tmdbId ?: summary.id.hashCode()) else null,
                 seasonNumber = if (summary.type == MediaType.SERIES) season else null,
                 episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
-                showTitle = if (summary.type == MediaType.SERIES) summary.title else null
+                showTitle = if (summary.type == MediaType.SERIES) summary.title else null,
+                periodicSave = periodic
             )
         }
     }
@@ -1231,11 +1295,29 @@ class KelpAppController(
         season: Int = _detailState.value?.selectedSeason ?: 1,
         episode: Int = _detailState.value?.selectedEpisode ?: 1
     ) {
-        saveCurrentPlaybackProgress(season, episode)
-        playerBackend.pause()
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        playbackJob = null
+        nextEpisodeJob = null
+        saveCurrentPlaybackProgress(season, episode, periodic = false)
+        playerBackend.stop()
         discordRpc.clearActivity()
         _activeStream.value = null
         _nextEpisodeTarget.value = null
+    }
+
+    fun dispose() {
+        discoveryJob?.cancel()
+        detailJob?.cancel()
+        seasonJob?.cancel()
+        streamSearchJob?.cancel()
+        searchJob?.cancel()
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        liveTvJob?.cancel()
+        runCatching { playerBackend.release() }
+        runCatching { discordRpc.clearActivity() }
+        runCatching { httpClient.close() }
     }
 
     fun startTraktDeviceAuth() {
@@ -1344,77 +1426,6 @@ class KelpAppController(
             HomeWidgetConfig(id = "popular_tv", title = "Populární seriály", dataSource = DataSourceType.TMDB_POPULAR_SHOWS, visualType = WidgetVisualType.POSTER_LIST),
             HomeWidgetConfig(id = "recommended", title = "Doporučené pro vás", dataSource = DataSourceType.TRAKT_RECOMMENDATIONS_MOVIES, visualType = WidgetVisualType.LANDSCAPE_LIST)
         )
-
-        fun defaultDemoLiveChannels(): List<LiveChannel> = listOf(
-            LiveChannel(
-                id = "ct1",
-                name = "ČT1 HD",
-                group = "Všeobecné",
-                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-                catchupType = "append",
-                catchupDays = 7
-            ),
-            LiveChannel(
-                id = "ct2",
-                name = "ČT2 HD",
-                group = "Dokumenty",
-                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
-                catchupType = "append",
-                catchupDays = 7
-            ),
-            LiveChannel(
-                id = "ct24",
-                name = "ČT24 HD",
-                group = "Zprávy",
-                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-                catchupType = "append",
-                catchupDays = 3
-            ),
-            LiveChannel(
-                id = "ctsport",
-                name = "ČT sport HD",
-                group = "Sport",
-                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-                catchupType = "append",
-                catchupDays = 7
-            ),
-            LiveChannel(
-                id = "ctdecko",
-                name = "ČT :D / art",
-                group = "Děti",
-                url = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4",
-                catchupType = "append",
-                catchupDays = 7
-            )
-        )
-
-        fun defaultDemoEpg(): Map<String, List<EpgProgram>> {
-            val nowSec = currentTimeMillis() / 1000L
-            val startOfHour = nowSec - (nowSec % 3600L)
-            return mapOf(
-                "ct1" to listOf(
-                    EpgProgram("ct1", "Události v regionech", "Zpravodajský souhrn", startOfHour - 1800L, startOfHour + 900L),
-                    EpgProgram("ct1", "Hlavní večerní film", "Premiéra českého dramatického filmu", startOfHour + 900L, startOfHour + 6300L),
-                    EpgProgram("ct1", "Na plovárně", "Rozhovor s osobností kultury", startOfHour + 6300L, startOfHour + 8100L)
-                ),
-                "ct2" to listOf(
-                    EpgProgram("ct2", "Planeta Země III (4K)", "Přírodopisný dokumentární cyklus BBC", startOfHour - 900L, startOfHour + 2700L),
-                    EpgProgram("ct2", "Historie.cs", "Diskusní pořad o moderních dějinách", startOfHour + 2700L, startOfHour + 6000L)
-                ),
-                "ct24" to listOf(
-                    EpgProgram("ct24", "Studio ČT24 – Živě", "Kontinuální zpravodajské vysílání", startOfHour - 1200L, startOfHour + 2400L),
-                    EpgProgram("ct24", "Interview ČT24", "Hlavní politický rozhovor dne", startOfHour + 2400L, startOfHour + 4200L)
-                ),
-                "ctsport" to listOf(
-                    EpgProgram("ctsport", "Sportovní přenos – Přímý přenos", "Živý přenos utkání", startOfHour - 600L, startOfHour + 4800L),
-                    EpgProgram("ctsport", "Branky, body, vteřiny", "Přehled sportovních výsledků", startOfHour + 4800L, startOfHour + 6600L)
-                ),
-                "ctdecko" to listOf(
-                    EpgProgram("ctdecko", "Večerníček", "Tradiční pohádka na dobrou noc", startOfHour - 300L, startOfHour + 1500L),
-                    EpgProgram("ctdecko", "Kulturní magazín ČT art", "Přehled kulturních událostí", startOfHour + 1500L, startOfHour + 5100L)
-                )
-            )
-        }
 
         fun fallbackDiscoveryCatalog(): List<MediaSummary> = listOf(
             MediaSummary(

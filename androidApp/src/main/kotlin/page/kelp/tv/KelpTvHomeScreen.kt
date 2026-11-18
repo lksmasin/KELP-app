@@ -31,7 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -107,8 +108,6 @@ fun TvHomeDiscoveryScreen(
     onPlayUpNext: (UpNextItem) -> Unit
 ) {
     val feed by controller.discoveryFeed.collectAsState()
-    val clearLogoMap = remember { mutableStateMapOf<String, String?>() }
-    val seasonCountMap = remember { mutableStateMapOf<Int, Int?>() }
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
     val isTopBarFocused = LocalTvIsTopBarFocused.current
@@ -296,22 +295,7 @@ fun TvHomeDiscoveryScreen(
                 isRowFocused = isRowFocused,
                 isTopRowWhenNoneFocused = focusedSectionIndex == -1 && sectionIndex == lastRememberedSectionIndex.coerceIn(0, sections.lastIndex),
                 topBarActiveTabFocusRequester = topBarActiveTabFocusRequester,
-                httpClient = controller.httpClient,
-                clearLogoMap = clearLogoMap,
-                seasonCountMap = seasonCountMap,
-                onRequestClearLogo = { item ->
-                    val tmdbId = item.tmdbId ?: return@TvLeftPinnedPosterRow
-                    val key = "${item.type.name}:$tmdbId"
-                    if (!clearLogoMap.containsKey(key)) {
-                        clearLogoMap[key] = controller.tmdbClient.fetchClearLogoUrl(item.type, tmdbId)
-                    }
-                },
-                onRequestSeasonCount = { item ->
-                    val tmdbId = item.tmdbId ?: return@TvLeftPinnedPosterRow
-                    if (item.type == MediaType.SERIES && !seasonCountMap.containsKey(tmdbId)) {
-                        seasonCountMap[tmdbId] = controller.tmdbClient.fetchSeasonCount(tmdbId)
-                    }
-                },
+                controller = controller,
                 onRowFocusChanged = { hasFocus ->
                     if (hasFocus) {
                         focusedSectionIndex = sectionIndex
@@ -359,11 +343,7 @@ internal fun TvLeftPinnedPosterRow(
     isRowFocused: Boolean,
     isTopRowWhenNoneFocused: Boolean,
     topBarActiveTabFocusRequester: FocusRequester?,
-    httpClient: HttpClient,
-    clearLogoMap: Map<String, String?>,
-    seasonCountMap: Map<Int, Int?>,
-    onRequestClearLogo: suspend (MediaSummary) -> Unit,
-    onRequestSeasonCount: suspend (MediaSummary) -> Unit,
+    controller: KelpAppController,
     onRowFocusChanged: (Boolean) -> Unit,
     onItemClick: (MediaSummary) -> Unit,
     leftAnchorMargin: Dp = 56.dp,
@@ -374,6 +354,8 @@ internal fun TvLeftPinnedPosterRow(
 ) {
     if (items.isEmpty()) return
 
+    val httpClient = controller.httpClient
+    val tmdbClient = controller.tmdbClient
     var selectedIndex by remember(items) { mutableIntStateOf(0) }
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
     val activeItem = items[safeIndex]
@@ -385,10 +367,32 @@ internal fun TvLeftPinnedPosterRow(
 
     val isExpandedPreview = isRowFocused || isTopRowWhenNoneFocused
 
+    var clearLogoUrl by remember(activeItem.id) {
+        mutableStateOf(activeItem.tmdbId?.let { tmdbClient.getCachedClearLogoUrl(activeItem.type, it) })
+    }
+    var seasonCount by remember(activeItem.id) {
+        mutableStateOf(activeItem.tmdbId?.let { tmdbClient.getCachedSeasonCount(it) })
+    }
+
     LaunchedEffect(activeItem.id, isExpandedPreview) {
+        val tmdbId = activeItem.tmdbId ?: return@LaunchedEffect
         if (isExpandedPreview) {
-            onRequestClearLogo(activeItem)
-            onRequestSeasonCount(activeItem)
+            if (!tmdbClient.hasCachedClearLogo(activeItem.type, tmdbId)) {
+                launch {
+                    val fetched = tmdbClient.fetchClearLogoUrl(activeItem.type, tmdbId)
+                    if (fetched != null) {
+                        clearLogoUrl = fetched
+                    }
+                }
+            }
+            if (activeItem.type == MediaType.SERIES && !tmdbClient.hasCachedSeasonCount(tmdbId)) {
+                launch {
+                    val fetched = tmdbClient.fetchSeasonCount(tmdbId)
+                    if (fetched != null) {
+                        seasonCount = fetched
+                    }
+                }
+            }
         }
     }
 
@@ -397,9 +401,6 @@ internal fun TvLeftPinnedPosterRow(
         rightRailListState.animateScrollToItem(index = targetRightIndex, scrollOffset = 0)
     }
 
-    val clearLogoKey = activeItem.tmdbId?.let { "${activeItem.type.name}:$it" }
-    val clearLogoUrl = clearLogoKey?.let { clearLogoMap[it] }
-
     val leftCardWidth by animateDpAsState(
         targetValue = if (isExpandedPreview) 398.dp else 150.dp,
         animationSpec = tween(durationMillis = 180),
@@ -407,12 +408,12 @@ internal fun TvLeftPinnedPosterRow(
     )
 
     // Spotlight brightness: 1.0f ONLY when this row actually has D-pad focus; dimmed otherwise
-    val focusedCardAlpha by animateFloatAsState(
+    val focusedCardAlphaState = animateFloatAsState(
         targetValue = if (isRowFocused) 1f else DIMMED_WIDGET_ALPHA,
         animationSpec = tween(durationMillis = 160),
         label = "focusedCardAlpha"
     )
-    val metadataTextAlpha by animateFloatAsState(
+    val metadataTextAlphaState = animateFloatAsState(
         targetValue = if (isRowFocused) 1f else DIMMED_TEXT_ALPHA,
         animationSpec = tween(durationMillis = 160),
         label = "metadataTextAlpha"
@@ -490,7 +491,7 @@ internal fun TvLeftPinnedPosterRow(
                 modifier = baseCardModifier
                     .width(leftCardWidth)
                     .height(224.dp)
-                    .alpha(focusedCardAlpha)
+                    .graphicsLayer { alpha = focusedCardAlphaState.value }
                     .focusProperties {
                         if (isFirstRow && topBarActiveTabFocusRequester != null) {
                             up = topBarActiveTabFocusRequester
@@ -555,8 +556,9 @@ internal fun TvLeftPinnedPosterRow(
                         animationSpec = tween(durationMillis = 160),
                         label = "focusedBackdropCrossfade"
                     ) { currentItem ->
-                        val itemLogoKey = currentItem.tmdbId?.let { "${currentItem.type.name}:$it" }
-                        val itemLogoUrl = itemLogoKey?.let { clearLogoMap[it] } ?: clearLogoUrl
+                        val itemLogoUrl = currentItem.tmdbId?.let {
+                            tmdbClient.getCachedClearLogoUrl(currentItem.type, it)
+                        } ?: clearLogoUrl
 
                         Box(modifier = Modifier.fillMaxSize()) {
                             TvAsyncPoster(
@@ -675,13 +677,12 @@ internal fun TvLeftPinnedPosterRow(
         // Metadata Tags + Short Synopsis directly under the left-pinned expanded card
         // Dimmed when focus is in the top bar / keyboard, lights up to 1.0f when this row is focused
         if (isExpandedPreview) {
-            val seasonCount = activeItem.tmdbId?.let { seasonCountMap[it] }
             TvFocusedMediaMetadataBlock(
                 item = activeItem,
                 seasonCount = seasonCount,
                 modifier = Modifier
                     .padding(start = leftAnchorMargin, end = 48.dp, top = 14.dp)
-                    .alpha(metadataTextAlpha)
+                    .graphicsLayer { alpha = metadataTextAlphaState.value }
             )
         }
     }
@@ -768,20 +769,4 @@ internal fun TvFocusedMediaMetadataBlock(
             )
         }
     }
-}
-
-@Composable
-fun TvMediaCenterScreen(
-    controller: KelpAppController,
-    onOpenMedia: (MediaSummary) -> Unit,
-    onNavigateTab: (TvSectionTab) -> Unit,
-    onOpenProfiles: () -> Unit
-) {
-    TvHomeDiscoveryScreen(
-        controller = controller,
-        filterType = null,
-        onOpenMedia = onOpenMedia,
-        onPlayMediaDirect = onOpenMedia,
-        onPlayUpNext = {}
-    )
 }

@@ -26,7 +26,20 @@ actual fun currentClockHmString(offsetSeconds: Long): String {
 }
 
 actual fun decodeImageBitmapOrNull(bytes: ByteArray): ImageBitmap? = runCatching {
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    if (bytes.isEmpty()) return null
+    val boundsOpts = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+    }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+    val maxDim = 1280
+    var sampleSize = 1
+    while (boundsOpts.outWidth / (sampleSize * 2) >= maxDim || boundsOpts.outHeight / (sampleSize * 2) >= maxDim) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+    }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
 }.getOrNull()
 
 actual fun getAppDataDirectoryPath(): String {

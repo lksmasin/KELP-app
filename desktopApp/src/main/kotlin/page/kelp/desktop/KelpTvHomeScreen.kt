@@ -45,13 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -101,8 +101,6 @@ fun TvHomeDiscoveryScreen(
     onPlayUpNext: (UpNextItem) -> Unit
 ) {
     val feed by controller.discoveryFeed.collectAsState()
-    val clearLogoMap = remember { mutableStateMapOf<String, String?>() }
-    val seasonCountMap = remember { mutableStateMapOf<Int, Int?>() }
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
     val fallbackFirstWidgetFocusRequester = remember { FocusRequester() }
@@ -276,25 +274,8 @@ fun TvHomeDiscoveryScreen(
                 title = section.title,
                 items = section.items,
                 isFirstRow = sectionIndex == 0,
-                isRowFocused = isRowFocused,
-                isTopRowWhenNoneFocused = sectionIndex == 0,
                 topBarActiveTabFocusRequester = topBarActiveTabFocusRequester,
-                httpClient = controller.httpClient,
-                clearLogoMap = clearLogoMap,
-                seasonCountMap = seasonCountMap,
-                onRequestClearLogo = { item ->
-                    val tmdbId = item.tmdbId ?: return@TvLeftPinnedPosterRow
-                    val key = "${item.type.name}:$tmdbId"
-                    if (!clearLogoMap.containsKey(key)) {
-                        clearLogoMap[key] = controller.tmdbClient.fetchClearLogoUrl(item.type, tmdbId)
-                    }
-                },
-                onRequestSeasonCount = { item ->
-                    val tmdbId = item.tmdbId ?: return@TvLeftPinnedPosterRow
-                    if (item.type == MediaType.SERIES && !seasonCountMap.containsKey(tmdbId)) {
-                        seasonCountMap[tmdbId] = controller.tmdbClient.fetchSeasonCount(tmdbId)
-                    }
-                },
+                controller = controller,
                 onRowFocusChanged = { hasFocus ->
                     if (hasFocus) {
                         focusedSectionIndex = sectionIndex
@@ -336,14 +317,8 @@ internal fun TvLeftPinnedPosterRow(
     title: String,
     items: List<MediaSummary>,
     isFirstRow: Boolean,
-    isRowFocused: Boolean,
-    isTopRowWhenNoneFocused: Boolean,
     topBarActiveTabFocusRequester: FocusRequester?,
-    httpClient: HttpClient,
-    clearLogoMap: Map<String, String?>,
-    seasonCountMap: Map<Int, Int?>,
-    onRequestClearLogo: suspend (MediaSummary) -> Unit,
-    onRequestSeasonCount: suspend (MediaSummary) -> Unit,
+    controller: KelpAppController,
     onRowFocusChanged: (Boolean) -> Unit,
     onItemClick: (MediaSummary) -> Unit,
     leftAnchorMargin: Dp = 48.dp,
@@ -434,14 +409,31 @@ internal fun TvLeftPinnedPosterRow(
                 items = items,
                 key = { _, item -> "${title}_horiz_${item.id}" }
             ) { itemIndex, item ->
-                val clearLogoKey = item.tmdbId?.let { "${item.type.name}:$it" }
-                val clearLogoUrl = clearLogoKey?.let { clearLogoMap[it] }
-                val seasonCount = item.tmdbId?.let { seasonCountMap[it] }
+                val tmdbClient = controller.tmdbClient
+                var clearLogoUrl by remember(item.id) {
+                    mutableStateOf(item.tmdbId?.let { tmdbClient.getCachedClearLogoUrl(item.type, it) })
+                }
+                var seasonCount by remember(item.id) {
+                    mutableStateOf(item.tmdbId?.let { tmdbClient.getCachedSeasonCount(it) })
+                }
 
                 LaunchedEffect(item.id) {
-                    onRequestClearLogo(item)
-                    if (item.type == MediaType.SERIES) {
-                        onRequestSeasonCount(item)
+                    val tmdbId = item.tmdbId ?: return@LaunchedEffect
+                    if (!tmdbClient.hasCachedClearLogo(item.type, tmdbId)) {
+                        launch {
+                            val fetched = tmdbClient.fetchClearLogoUrl(item.type, tmdbId)
+                            if (fetched != null) {
+                                clearLogoUrl = fetched
+                            }
+                        }
+                    }
+                    if (item.type == MediaType.SERIES && !tmdbClient.hasCachedSeasonCount(tmdbId)) {
+                        launch {
+                            val fetched = tmdbClient.fetchSeasonCount(tmdbId)
+                            if (fetched != null) {
+                                seasonCount = fetched
+                            }
+                        }
                     }
                 }
 
@@ -449,7 +441,7 @@ internal fun TvLeftPinnedPosterRow(
                     item = item,
                     clearLogoUrl = clearLogoUrl,
                     seasonCount = seasonCount,
-                    httpClient = httpClient,
+                    httpClient = controller.httpClient,
                     focusRequester = itemFocusRequesters.getOrNull(itemIndex),
                     onFocusChanged = { focused ->
                         onRowFocusChanged(focused)
@@ -533,7 +525,7 @@ internal fun DesktopHorizontalMediaCard(
     var isFocused by remember { mutableStateOf(false) }
     val isActive = isHovered || (DesktopInputMode.isKeyboard && isFocused)
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isActive) 1.03f else 1.0f,
         animationSpec = tween(durationMillis = 140),
         label = "desktopHorizontalCardScale"
@@ -616,7 +608,11 @@ internal fun DesktopHorizontalMediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(180.dp)
-                .scale(scale)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
                 .clip(cardShape)
                 .background(TvPalette.SurfaceCard, cardShape)
                 .border(borderStroke, cardShape)
@@ -802,116 +798,4 @@ private fun DesktopRowScrollButton(
             size = 13.dp
         )
     }
-}
-
-/**
- * Metadata tags row (`Drama • 2024 • 2 řady • 84 %`) + 2–3 line synopsis.
- */
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-internal fun TvFocusedMediaMetadataBlock(
-    item: MediaSummary,
-    seasonCount: Int?,
-    modifier: Modifier = Modifier
-) {
-    val tags = remember(item, seasonCount) {
-        buildList {
-            val primaryGenres = item.genres.take(2)
-            if (primaryGenres.isNotEmpty()) {
-                add(primaryGenres.joinToString(" / "))
-            } else {
-                add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
-            }
-
-            if (item.year.isNotBlank()) {
-                add(item.year)
-            }
-
-            if (item.type == MediaType.SERIES) {
-                if (seasonCount != null && seasonCount > 0) {
-                    val label = when {
-                        seasonCount == 1 -> "1 řada"
-                        seasonCount in 2..4 -> "$seasonCount řady"
-                        else -> "$seasonCount řad"
-                    }
-                    add(label)
-                } else {
-                    add("Seriál")
-                }
-            }
-
-            if (item.voteAverage > 0.0) {
-                val pct = (item.voteAverage * 10.0).roundToInt().coerceIn(10, 99)
-                add("$pct %")
-            }
-        }
-    }
-
-    Column(
-        modifier = modifier.widthIn(max = 520.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = item.title,
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "•",
-                color = TvPalette.TextMuted,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
-            )
-            tags.forEachIndexed { index, tag ->
-                if (index > 0) {
-                    Text(
-                        text = "•",
-                        color = TvPalette.TextMuted,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    text = tag,
-                    color = Color.White.copy(alpha = 0.90f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        if (item.overview.isNotBlank()) {
-            Text(
-                text = item.overview,
-                color = TvPalette.TextSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-fun TvMediaCenterScreen(
-    controller: KelpAppController,
-    onOpenMedia: (MediaSummary) -> Unit,
-    onNavigateTab: (TvSectionTab) -> Unit,
-    onOpenProfiles: () -> Unit
-) {
-    TvHomeDiscoveryScreen(
-        controller = controller,
-        filterType = null,
-        onOpenMedia = onOpenMedia,
-        onPlayMediaDirect = onOpenMedia,
-        onPlayUpNext = {}
-    )
 }

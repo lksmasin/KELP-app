@@ -617,6 +617,9 @@ interface MediaPlayerBackend {
     fun setExternalChapters(chapters: List<VideoChapter>) {}
     fun play()
     fun pause()
+    fun stop() {
+        pause()
+    }
     fun togglePlayPause()
     fun seekTo(positionMs: Long)
     fun skipIntro()

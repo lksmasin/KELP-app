@@ -437,6 +437,20 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         }
     }
 
+    override fun stop() {
+        runOnMain {
+            mainHandler.removeCallbacks(progressRunnable)
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+            loadedCues = emptyList()
+            lastOpenUrl = ""
+            lastOpenHeaders = emptyMap()
+            lastOpenSubs = emptyList()
+            lastOpenChapters = emptyList()
+            _state.value = PlayerState()
+        }
+    }
+
     override fun togglePlayPause() {
         runOnMain {
             val player = exoPlayer ?: return@runOnMain
@@ -548,38 +562,55 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         runOnMain {
             mainHandler.removeCallbacks(progressRunnable)
             attachedPlayerView?.player = null
+            attachedPlayerView = null
             exoPlayer?.stop()
             exoPlayer?.release()
             exoPlayer = null
+            loadedCues = emptyList()
             _state.value = PlayerState()
         }
     }
 
     private fun syncPlayerState(player: ExoPlayer) {
+        val cur = _state.value
         val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
-        _state.value = _state.value.copy(
+        val dur = player.duration.takeIf { it > 0L } ?: cur.durationMs
+        val isCompleted = player.playbackState == Player.STATE_ENDED
+        val sec = pos / 1000.0
+        val durSec = dur / 1000.0
+        val intro = ChapterDetector.findActiveIntroChapter(cur.chapters, sec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(cur.chapters, durSec, isTvEpisodeMode)
+        val showUpNext = isTvEpisodeMode && (isCompleted || (outroStart != null && sec >= outroStart))
+        val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
+            SubtitleParser.findActiveSubtitleText(loadedCues, pos)
+        } else {
+            null
+        }
+        _state.value = cur.copy(
             isPlaying = player.isPlaying,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            isCompleted = player.playbackState == Player.STATE_ENDED,
+            isCompleted = isCompleted,
             positionMs = pos,
-            durationMs = dur
+            durationMs = dur,
+            activeIntroChapter = intro,
+            showUpNextPrompt = showUpNext,
+            activeSubtitleText = activeCue
         )
-        updatePositionEvaluations(pos)
     }
 
     private fun updatePositionEvaluations(positionMs: Long) {
+        val cur = _state.value
         val sec = positionMs / 1000.0
-        val durSec = _state.value.durationMs / 1000.0
-        val intro = ChapterDetector.findActiveIntroChapter(_state.value.chapters, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(_state.value.chapters, durSec, isTvEpisodeMode)
-        val showUpNext = isTvEpisodeMode && (_state.value.isCompleted || (outroStart != null && sec >= outroStart))
-        val activeCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
+        val durSec = cur.durationMs / 1000.0
+        val intro = ChapterDetector.findActiveIntroChapter(cur.chapters, sec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(cur.chapters, durSec, isTvEpisodeMode)
+        val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
+        val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
             SubtitleParser.findActiveSubtitleText(loadedCues, positionMs)
         } else {
             null
         }
-        _state.value = _state.value.copy(
+        _state.value = cur.copy(
             positionMs = positionMs,
             activeIntroChapter = intro,
             showUpNextPrompt = showUpNext,
@@ -666,14 +697,17 @@ actual fun PlatformVideoSurface(
     modifier: Modifier
 ) {
     val context = LocalContext.current
-    DisposableEffect(context) {
+    val exoBackend = backend as? ExoPlayerSurfaceBackend
+    DisposableEffect(context, exoBackend) {
         if (AndroidSqlDriverContext.appContext == null) {
             AndroidSqlDriverContext.appContext = context.applicationContext
         }
-        onDispose {}
+        onDispose {
+            exoBackend?.attachedPlayerView?.player = null
+            exoBackend?.attachedPlayerView = null
+        }
     }
 
-    val exoBackend = backend as? ExoPlayerSurfaceBackend
     if (exoBackend != null) {
         AndroidView(
             modifier = modifier

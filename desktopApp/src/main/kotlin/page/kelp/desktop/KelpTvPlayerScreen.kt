@@ -65,7 +65,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedStatus
@@ -130,7 +132,6 @@ fun TvPlayerScreen(
     val settings by controller.appSettings.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detail by controller.detailState.collectAsState()
-    val watchedItems by controller.storage.watchedItems.collectAsState()
     val nextEpisodeTarget by controller.nextEpisodeTarget.collectAsState()
 
     val mpvBackend = controller.playerBackend as? LibMpvJnaBackend
@@ -153,7 +154,7 @@ fun TvPlayerScreen(
             }
         } else {
             listOfNotNull(
-                selectedMedia?.year?.toString()?.takeIf { it.isNotBlank() },
+                selectedMedia?.year?.takeIf { it.isNotBlank() },
                 stream.resolution.takeIf { it.isNotBlank() },
                 stream.codecs.takeIf { it.isNotBlank() }
             ).joinToString("  •  ")
@@ -246,11 +247,13 @@ fun TvPlayerScreen(
         mpvBackend?.autoFrameRateEnabled = settings.autoFrameRateEnabled
     }
 
-    // Periodically save playback progress every 10 seconds while playing
+    // Periodically save playback progress every 10 seconds while playing (off UI thread, lightweight periodic update)
     LaunchedEffect(playerState.isPlaying, currentSeason, currentEpisode) {
         while (playerState.isPlaying) {
             delay(10_000L)
-            controller.saveCurrentPlaybackProgress(currentSeason, currentEpisode)
+            withContext(Dispatchers.IO) {
+                controller.saveCurrentPlaybackProgress(currentSeason, currentEpisode, periodic = true)
+            }
         }
     }
 
@@ -1234,6 +1237,7 @@ fun TvPlayerScreen(
 
         // 5. Modal Overlay for Audio, Subtitles, Episodes, and Player Options
         if (activeModal != TvPlayerModal.NONE) {
+            val watchedItems by controller.storage.watchedItems.collectAsState()
             val modalTitle = when (activeModal) {
                 TvPlayerModal.AUDIO -> "Zvuková stopa"
                 TvPlayerModal.SUBTITLES -> "Titulky"

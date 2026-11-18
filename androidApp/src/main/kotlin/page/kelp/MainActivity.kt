@@ -6,6 +6,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowInsetsCompat
@@ -26,9 +27,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            val controller = remember {
-                KelpAppController().also { ctrl ->
-                    ctrl.updateSettings { it.copy(tvModeEnabled = true) }
+            val controller = remember { KelpAppController() }
+            DisposableEffect(controller) {
+                onDispose {
+                    controller.dispose()
                 }
             }
 

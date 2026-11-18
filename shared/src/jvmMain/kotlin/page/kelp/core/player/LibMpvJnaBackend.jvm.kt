@@ -287,6 +287,11 @@ class LibMpvJnaBackend(
     private var blockTargetTimeMemory: Memory? = null
     private var renderParamsMemory: Memory? = null
 
+    // Double-buffered reusable Skia bitmaps so 60 FPS video rendering allocates 0 native/JVM bitmaps per frame
+    private var skiaFrameBitmaps: Array<Bitmap>? = null
+    private var composeFrameBitmaps: Array<ImageBitmap>? = null
+    private var activeFrameBufferIndex: Int = 0
+
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var externalSubTracks: List<SubtitleTrackInfo> = emptyList()
     private var externalChapters: List<VideoChapter> = emptyList()
@@ -311,15 +316,19 @@ class LibMpvJnaBackend(
         mem.setPointer(baseOffset + ptrSize, data)
     }
 
-    private fun readPropertyString(handle: Pointer, name: String): String? {
-        val lib = nativeLib ?: return null
-        val ptr = synchronized(mpvCoreLock) {
-            lib.mpv_get_property_string(handle, name)
-        } ?: return null
+    private fun readPropertyStringUnlocked(lib: LibMpvNative, handle: Pointer, name: String): String? {
+        val ptr = lib.mpv_get_property_string(handle, name) ?: return null
         return try {
             ptr.getString(0L, "UTF-8")
         } finally {
             lib.mpv_free(ptr)
+        }
+    }
+
+    private fun readPropertyString(handle: Pointer, name: String): String? {
+        val lib = nativeLib ?: return null
+        return synchronized(mpvCoreLock) {
+            readPropertyStringUnlocked(lib, handle, name)
         }
     }
 
@@ -373,6 +382,13 @@ class LibMpvJnaBackend(
         swStrideMemory = strideMem
         blockTargetTimeMemory = blockMem
         renderParamsMemory = paramsMem
+
+        runCatching {
+            val bmp0 = Bitmap().apply { allocPixels(skiaImageInfo) }
+            val bmp1 = Bitmap().apply { allocPixels(skiaImageInfo) }
+            skiaFrameBitmaps = arrayOf(bmp0, bmp1)
+            composeFrameBitmaps = arrayOf(bmp0.asComposeImageBitmap(), bmp1.asComposeImageBitmap())
+        }
     }
 
     init {
@@ -477,7 +493,7 @@ class LibMpvJnaBackend(
             return false
         }
 
-        synchronized(renderLock) {
+        val bitmap: ImageBitmap? = synchronized(renderLock) {
             val activeCtx = renderContext ?: return false
             lib.mpv_render_context_update(activeCtx)
             val rc = lib.mpv_render_context_render(activeCtx, params)
@@ -486,16 +502,27 @@ class LibMpvJnaBackend(
                 return false
             }
             pixelPtr.read(0L, pixelByteArray, 0, pixelByteArray.size)
-        }
 
-        val bitmap: ImageBitmap? = runCatching {
-            val skiaBitmap = Bitmap()
-            skiaBitmap.allocPixels(skiaImageInfo)
-            skiaBitmap.installPixels(skiaImageInfo, pixelByteArray, renderStrideBytes.toInt())
-            skiaBitmap.asComposeImageBitmap()
-        }.onFailure { e ->
-            lastDiagnostic = "skia bitmap failed: ${e::class.simpleName}: ${e.message}"
-        }.getOrNull()
+            runCatching {
+                val skiaBuffers = skiaFrameBitmaps
+                val composeBuffers = composeFrameBitmaps
+                if (skiaBuffers != null && composeBuffers != null) {
+                    val nextIdx = (activeFrameBufferIndex + 1) and 1
+                    activeFrameBufferIndex = nextIdx
+                    val targetSkia = skiaBuffers[nextIdx]
+                    targetSkia.installPixels(skiaImageInfo, pixelByteArray, renderStrideBytes.toInt())
+                    targetSkia.notifyPixelsChanged()
+                    composeBuffers[nextIdx]
+                } else {
+                    val skiaBitmap = Bitmap()
+                    skiaBitmap.allocPixels(skiaImageInfo)
+                    skiaBitmap.installPixels(skiaImageInfo, pixelByteArray, renderStrideBytes.toInt())
+                    skiaBitmap.asComposeImageBitmap()
+                }
+            }.onFailure { e ->
+                lastDiagnostic = "skia bitmap failed: ${e::class.simpleName}: ${e.message}"
+            }.getOrNull()
+        }
 
         if (bitmap != null) {
             _videoFrame.value = bitmap
@@ -542,8 +569,9 @@ class LibMpvJnaBackend(
     }
 
     private fun refreshMpvTracksIfNeeded(handle: Pointer) {
+        if (lastLoadedTrackCount >= 0) return
         val trackCount = readPropertyString(handle, "track-list/count")?.toIntOrNull() ?: return
-        if (trackCount <= 0 || trackCount == lastLoadedTrackCount) return
+        if (trackCount <= 0) return
         lastLoadedTrackCount = trackCount
 
         val discoveredAudio = mutableListOf<AudioTrackInfo>()
@@ -635,9 +663,10 @@ class LibMpvJnaBackend(
     }
 
     private fun refreshMpvChaptersIfNeeded(handle: Pointer, durationSec: Double?) {
+        if (lastLoadedChapterCount >= 0) return
         val chapterCount = readPropertyString(handle, "chapter-list/count")?.toIntOrNull() ?: return
-        if (chapterCount <= 0 || chapterCount == lastLoadedChapterCount) return
         lastLoadedChapterCount = chapterCount
+        if (chapterCount <= 0) return
 
         val rawChapters = mutableListOf<Pair<String, Double>>()
         for (i in 0 until chapterCount) {
@@ -685,19 +714,32 @@ class LibMpvJnaBackend(
         if (handle != null && lib != null) {
             drainMpvEvents(handle)
 
-            val timePosSec = readPropertyString(handle, "time-pos")?.toDoubleOrNull()
-            val durationSec = readPropertyString(handle, "duration")?.toDoubleOrNull()
-            val pausedForCache = readPropertyString(handle, "paused-for-cache") == "yes"
-            val eofReached = readPropertyString(handle, "eof-reached") == "yes"
-            val subText = readPropertyString(handle, "sub-text")?.takeIf { it.isNotBlank() }
+            var timePosSec: Double? = null
+            var durationSec: Double? = null
+            var pausedForCache = false
+            var eofReached = false
+            var subText: String? = null
+            val needMpvSubText = current.selectedSubtitleIndex >= 0 && loadedCues.isEmpty()
 
-            refreshMpvTracksIfNeeded(handle)
-            refreshMpvChaptersIfNeeded(handle, durationSec)
+            synchronized(mpvCoreLock) {
+                timePosSec = readPropertyStringUnlocked(lib, handle, "time-pos")?.toDoubleOrNull()
+                durationSec = readPropertyStringUnlocked(lib, handle, "duration")?.toDoubleOrNull()
+                pausedForCache = readPropertyStringUnlocked(lib, handle, "paused-for-cache") == "yes"
+                eofReached = readPropertyStringUnlocked(lib, handle, "eof-reached") == "yes"
+                if (needMpvSubText) {
+                    subText = readPropertyStringUnlocked(lib, handle, "sub-text")?.takeIf { it.isNotBlank() }
+                }
+            }
 
             if (timePosSec != null) {
-                val posMs = (timePosSec * 1000.0).toLong().coerceAtLeast(0L)
-                val durMs = if (durationSec != null && durationSec > 0.0) {
-                    (durationSec * 1000.0).toLong()
+                refreshMpvTracksIfNeeded(handle)
+                refreshMpvChaptersIfNeeded(handle, durationSec)
+
+                val posSecVal = timePosSec!!
+                val durSecVal = durationSec
+                val posMs = (posSecVal * 1000.0).toLong().coerceAtLeast(0L)
+                val durMs = if (durSecVal != null && durSecVal > 0.0) {
+                    (durSecVal * 1000.0).toLong()
                 } else {
                     current.durationMs
                 }
@@ -705,7 +747,7 @@ class LibMpvJnaBackend(
 
                 val activeIntro = ChapterDetector.findActiveIntroChapter(
                     chapters = latestChapters,
-                    currentPositionSeconds = timePosSec,
+                    currentPositionSeconds = posSecVal,
                     isTvEpisode = isTvEpisodeMode
                 )
                 val outroStart = ChapterDetector.findOutroStartSeconds(
@@ -713,7 +755,7 @@ class LibMpvJnaBackend(
                     totalDurationSeconds = durMs / 1000.0,
                     isTvEpisode = isTvEpisodeMode
                 )
-                val showUpNext = isTvEpisodeMode && (eofReached || (outroStart != null && timePosSec >= outroStart))
+                val showUpNext = isTvEpisodeMode && (eofReached || (outroStart != null && posSecVal >= outroStart))
                 val parsedCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
                     SubtitleParser.findActiveSubtitleText(loadedCues, posMs)
                 } else {
@@ -855,6 +897,23 @@ class LibMpvJnaBackend(
         frameUpdatePending.set(true)
     }
 
+    override fun stop() {
+        frameUpdatePending.set(false)
+        mpvHandle?.let { handle ->
+            execMpvCommand(handle, "stop")
+        }
+        loadedCues = emptyList()
+        externalSubTracks = emptyList()
+        externalChapters = emptyList()
+        containerChapters = emptyList()
+        mpvAudioTrackIds = emptyList()
+        mpvSubtitleTrackIds = emptyList()
+        lastLoadedTrackCount = -1
+        lastLoadedChapterCount = -1
+        _videoFrame.value = null
+        _state.value = PlayerState()
+    }
+
     override fun togglePlayPause() {
         if (_state.value.isPlaying) pause() else play()
     }
@@ -872,7 +931,8 @@ class LibMpvJnaBackend(
         )
         val outroStart = ChapterDetector.findOutroStartSeconds(
             chapters = _state.value.chapters,
-            totalDurationSeconds = _state.value.durationMs / 1000.0
+            totalDurationSeconds = _state.value.durationMs / 1000.0,
+            isTvEpisode = isTvEpisodeMode
         )
         val showUpNext = isTvEpisodeMode && outroStart != null && seconds >= outroStart
         val activeCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
@@ -961,18 +1021,25 @@ class LibMpvJnaBackend(
 
     override fun release() {
         val lib = nativeLib
+        frameUpdatePending.set(false)
+        _videoFrame.value = null
         synchronized(renderLock) {
             renderContext?.let { ctx ->
                 lib?.mpv_render_context_set_update_callback(ctx, null, null)
                 lib?.mpv_render_context_free(ctx)
             }
             renderContext = null
+            composeFrameBitmaps = null
+            skiaFrameBitmaps?.forEach { bmp ->
+                runCatching { bmp.close() }
+            }
+            skiaFrameBitmaps = null
         }
         synchronized(mpvCoreLock) {
             mpvHandle?.let { lib?.mpv_terminate_destroy(it) }
             mpvHandle = null
         }
-        _videoFrame.value = null
+        _state.value = PlayerState()
     }
 }
 
@@ -983,7 +1050,6 @@ actual fun PlatformVideoSurface(
     backend: MediaPlayerBackend,
     modifier: Modifier
 ) {
-    val state by backend.state.collectAsState()
     val mpvBackend = backend as? LibMpvJnaBackend
     val videoFrame = if (mpvBackend != null) {
         val frame by mpvBackend.videoFrame.collectAsState()
@@ -1004,7 +1070,7 @@ actual fun PlatformVideoSurface(
     }
 
     // Separate property & track polling loop (300ms)
-    LaunchedEffect(mpvBackend, state.isPlaying) {
+    LaunchedEffect(mpvBackend) {
         if (mpvBackend == null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             var lastPollMs = System.currentTimeMillis()
@@ -1037,12 +1103,15 @@ actual fun PlatformVideoSurface(
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (state.isBuffering || state.isPlaying) {
-            Text(
-                text = "Načítání obrazu…",
-                color = Color(0xFF6E6E6E),
-                fontSize = 14.sp
-            )
+        } else {
+            val state by backend.state.collectAsState()
+            if (state.isBuffering || state.isPlaying) {
+                Text(
+                    text = "Načítání obrazu…",
+                    color = Color(0xFF6E6E6E),
+                    fontSize = 14.sp
+                )
+            }
         }
     }
 }

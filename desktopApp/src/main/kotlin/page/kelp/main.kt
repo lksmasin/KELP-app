@@ -1,5 +1,6 @@
 package page.kelp
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -37,6 +38,11 @@ fun main() = application {
         }
     ) {
         val controller = remember { KelpAppController() }
+        DisposableEffect(controller) {
+            onDispose {
+                controller.dispose()
+            }
+        }
         KelpTvRootApp(controller = controller)
     }
 }

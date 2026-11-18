@@ -21,7 +21,10 @@ actual fun currentClockHmString(offsetSeconds: Long): String {
 }
 
 actual fun decodeImageBitmapOrNull(bytes: ByteArray): ImageBitmap? = runCatching {
-    Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    if (bytes.isEmpty()) return null
+    Image.makeFromEncoded(bytes).use { skiaImage ->
+        skiaImage.toComposeImageBitmap()
+    }
 }.getOrNull()
 
 actual fun getAppDataDirectoryPath(): String {

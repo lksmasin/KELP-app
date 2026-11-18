@@ -28,6 +28,15 @@ compose.desktop {
             packageName = "page.kelp"
             packageVersion = "2.0.0"
             description = "KELP - Neutral Open-Source Media Center"
+            modules(
+                "java.sql",
+                "java.naming",
+                "java.management",
+                "java.logging",
+                "java.net.http",
+                "jdk.unsupported",
+                "jdk.crypto.ec"
+            )
         }
     }
 }

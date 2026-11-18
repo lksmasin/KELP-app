@@ -68,7 +68,9 @@ import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedStatus
@@ -130,7 +132,6 @@ fun TvPlayerScreen(
     val settings by controller.appSettings.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detail by controller.detailState.collectAsState()
-    val watchedItems by controller.storage.watchedItems.collectAsState()
     val nextEpisodeTarget by controller.nextEpisodeTarget.collectAsState()
 
     val exoBackend = controller.playerBackend as? ExoPlayerSurfaceBackend
@@ -153,7 +154,7 @@ fun TvPlayerScreen(
             }
         } else {
             listOfNotNull(
-                selectedMedia?.year?.toString(),
+                selectedMedia?.year?.takeIf { it.isNotBlank() },
                 stream.resolution.takeIf { it.isNotBlank() },
                 stream.codecs.takeIf { it.isNotBlank() }
             ).joinToString("  •  ")
@@ -225,11 +226,13 @@ fun TvPlayerScreen(
         exoBackend?.autoFrameRateEnabled = settings.autoFrameRateEnabled
     }
 
-    // Periodically save playback progress every 10 seconds while playing
+    // Periodically save playback progress every 10 seconds while playing (off UI thread, lightweight periodic update)
     LaunchedEffect(playerState.isPlaying, currentSeason, currentEpisode) {
         while (playerState.isPlaying) {
             delay(10_000L)
-            controller.saveCurrentPlaybackProgress(currentSeason, currentEpisode)
+            withContext(Dispatchers.IO) {
+                controller.saveCurrentPlaybackProgress(currentSeason, currentEpisode, periodic = true)
+            }
         }
     }
 
@@ -414,7 +417,7 @@ fun TvPlayerScreen(
                             upNextAutoPlayCancelled = true
                             true
                         } else if (showSkipIntroButton && playerState.errorMessage == null) {
-                            dismissedIntroStartSec = activeIntro?.startSeconds
+                            dismissedIntroStartSec = activeIntro.startSeconds
                             true
                         } else if (osdVisible && playerState.errorMessage == null) {
                             if (isBottomRowFocused) {
@@ -946,7 +949,7 @@ fun TvPlayerScreen(
 
         // 4b. Foreground Floating "Přeskočit intro" Button & "Další díl" Card (rendered ABOVE OSD shadow)
         if (showSkipIntroButton && !showUpNextCard) {
-            val skipLabel = if (activeIntro?.title.equals("Recap", ignoreCase = true)) {
+            val skipLabel = if (activeIntro.title.equals("Recap", ignoreCase = true)) {
                 "Přeskočit shrnutí"
             } else {
                 "Přeskočit intro"
@@ -964,7 +967,7 @@ fun TvPlayerScreen(
                     icon = KelpIconType.SKIP_FORWARD,
                     dimmed = false,
                     onClick = {
-                        dismissedIntroStartSec = activeIntro?.startSeconds
+                        dismissedIntroStartSec = activeIntro.startSeconds
                         controller.playerBackend.skipIntro()
                     },
                     modifier = Modifier
@@ -974,7 +977,7 @@ fun TvPlayerScreen(
                             when (event.nativeKeyEvent.keyCode) {
                                 KeyEvent.KEYCODE_BACK,
                                 KeyEvent.KEYCODE_ESCAPE -> {
-                                    dismissedIntroStartSec = activeIntro?.startSeconds
+                                    dismissedIntroStartSec = activeIntro.startSeconds
                                     runCatching { rootFocusRequester.requestFocus() }
                                     true
                                 }
@@ -1175,6 +1178,7 @@ fun TvPlayerScreen(
 
         // 5. Modal Overlay for Audio, Subtitles, Episodes, and Player Options
         if (activeModal != TvPlayerModal.NONE) {
+            val watchedItems by controller.storage.watchedItems.collectAsState()
             val modalTitle = when (activeModal) {
                 TvPlayerModal.AUDIO -> "Zvuková stopa"
                 TvPlayerModal.SUBTITLES -> "Titulky"

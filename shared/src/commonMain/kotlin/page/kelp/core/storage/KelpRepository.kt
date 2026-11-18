@@ -118,6 +118,22 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
             0
         )
 
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_watched_profile_updated ON watched_items (profile_id, updated_at_ms DESC);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_sync_queue_profile_created ON sync_queue (profile_id, created_at_ms ASC);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_metadata_cache_expires ON metadata_cache (expires_at_ms);",
+            0
+        )
+
         return QueryResult.Unit
     }
 
@@ -157,8 +173,18 @@ class KelpStorageRepository(
 
     init {
         KelpDatabaseSchema.create(driver)
+        purgeExpiredMetadataCache()
         ensureDefaultProfile()
         reloadProfileState()
+    }
+
+    fun purgeExpiredMetadataCache() {
+        val now = currentTimeMillis()
+        runCatching {
+            driver.execute(null, "DELETE FROM metadata_cache WHERE expires_at_ms <= ?;", 1) {
+                bindLong(0, now)
+            }
+        }
     }
 
     private fun ensureDefaultProfile() {
@@ -266,7 +292,8 @@ class KelpStorageRepository(
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
         showTitle: String? = null,
-        externalSync: Boolean = false
+        externalSync: Boolean = false,
+        periodicSave: Boolean = false
     ): WatchedItem? {
         if (durationSeconds <= 0 || positionSeconds < 0) return null
         val progress = (positionSeconds.toDouble() / durationSeconds.toDouble()).coerceIn(0.0, 1.0)
@@ -309,6 +336,19 @@ class KelpStorageRepository(
         )
 
         upsertWatchedItem(profileId, item)
+
+        // During 10s periodic ticks while playing, avoid full SQLite table scan, sync_queue JSON churn,
+        // and background Home/Player recompositions unless the item is new or just transitioned to WATCHED.
+        if (periodicSave && existing != null && existing.status == status) {
+            val currentList = _watchedItems.value
+            val idx = currentList.indexOfFirst { it.id == itemId }
+            if (idx >= 0) {
+                val mutable = currentList.toMutableList()
+                mutable[idx] = item
+                _watchedItems.value = mutable
+            }
+            return item
+        }
 
         if (!externalSync) {
             val op = if (isCompleted) SyncOperation.WATCHED else SyncOperation.PROGRESS

@@ -16,28 +16,103 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import page.kelp.core.platform.decodeImageBitmapOrNull
 
+/**
+ * Byte-bounded LRU memory cache with in-flight download deduplication.
+ * Capped at 56 MiB / 90 decoded bitmaps to prevent OutOfMemoryError and GC stalls on Android TV and Desktop.
+ */
 object KelpImageMemoryCache {
-    private val cache = object : LinkedHashMap<String, ImageBitmap>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
-            return size > 180
+    private const val MAX_ENTRIES = 90
+    private const val MAX_BYTES = 56L * 1024L * 1024L
+
+    private val lock = Any()
+    private val cache = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+    private val byteSizes = HashMap<String, Long>(64)
+    private val inFlight = HashMap<String, CompletableDeferred<ImageBitmap?>>()
+    private var currentTotalBytes: Long = 0L
+
+    private fun estimateBytes(bitmap: ImageBitmap): Long =
+        (bitmap.width.toLong().coerceAtLeast(1L)) * (bitmap.height.toLong().coerceAtLeast(1L)) * 4L
+
+    fun get(url: String): ImageBitmap? = synchronized(lock) {
+        cache[url]
+    }
+
+    fun put(url: String, bitmap: ImageBitmap) = synchronized(lock) {
+        val bytes = estimateBytes(bitmap)
+        val prevBytes = byteSizes.put(url, bytes)
+        if (prevBytes != null) {
+            currentTotalBytes = (currentTotalBytes - prevBytes).coerceAtLeast(0L)
+        }
+        cache[url] = bitmap
+        currentTotalBytes += bytes
+        trimToBudgetLocked()
+    }
+
+    private fun trimToBudgetLocked() {
+        val iterator = cache.entries.iterator()
+        while (iterator.hasNext() && (cache.size > MAX_ENTRIES || currentTotalBytes > MAX_BYTES)) {
+            val eldest = iterator.next()
+            iterator.remove()
+            val removedBytes = byteSizes.remove(eldest.key) ?: 0L
+            currentTotalBytes = (currentTotalBytes - removedBytes).coerceAtLeast(0L)
         }
     }
 
-    @Synchronized
-    fun get(url: String): ImageBitmap? = cache[url]
+    suspend fun getOrFetch(url: String, httpClient: HttpClient): ImageBitmap? {
+        get(url)?.let { return it }
 
-    @Synchronized
-    fun put(url: String, bitmap: ImageBitmap) {
-        cache[url] = bitmap
+        var existingDeferred: CompletableDeferred<ImageBitmap?>? = null
+        var ownedDeferred: CompletableDeferred<ImageBitmap?>? = null
+
+        synchronized(lock) {
+            cache[url]?.let { return it }
+            val currentInFlight = inFlight[url]
+            if (currentInFlight != null) {
+                existingDeferred = currentInFlight
+            } else {
+                val created = CompletableDeferred<ImageBitmap?>()
+                inFlight[url] = created
+                ownedDeferred = created
+            }
+        }
+
+        existingDeferred?.let { return it.await() }
+        val deferred = ownedDeferred ?: return null
+
+        return try {
+            val loaded = withContext(Dispatchers.Default) {
+                runCatching {
+                    val response = httpClient.get(url)
+                    if (response.status.isSuccess()) {
+                        val bytes = response.readRawBytes()
+                        decodeImageBitmapOrNull(bytes)
+                    } else null
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                put(url, loaded)
+            }
+            deferred.complete(loaded)
+            loaded
+        } catch (t: Throwable) {
+            deferred.complete(null)
+            null
+        } finally {
+            synchronized(lock) {
+                inFlight.remove(url)
+            }
+        }
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear() = synchronized(lock) {
         cache.clear()
+        byteSizes.clear()
+        currentTotalBytes = 0L
     }
 }
 
@@ -56,17 +131,8 @@ fun KelpAsyncImage(
 
     LaunchedEffect(url) {
         if (!url.isNullOrBlank() && bitmap == null) {
-            val loaded = withContext(Dispatchers.Default) {
-                runCatching {
-                    val response = httpClient.get(url)
-                    if (response.status.isSuccess()) {
-                        val bytes = response.readRawBytes()
-                        decodeImageBitmapOrNull(bytes)
-                    } else null
-                }.getOrNull()
-            }
+            val loaded = KelpImageMemoryCache.getOrFetch(url, httpClient)
             if (loaded != null) {
-                KelpImageMemoryCache.put(url, loaded)
                 bitmap = loaded
             }
         }

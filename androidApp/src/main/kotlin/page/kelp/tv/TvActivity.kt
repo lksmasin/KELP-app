@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -33,9 +34,10 @@ class TvActivity : ComponentActivity() {
         }
 
         setContent {
-            val controller = remember {
-                KelpAppController().also { ctrl ->
-                    ctrl.updateSettings { it.copy(tvModeEnabled = true) }
+            val controller = remember { KelpAppController() }
+            DisposableEffect(controller) {
+                onDispose {
+                    controller.dispose()
                 }
             }
             KelpTvRootApp(controller = controller)
