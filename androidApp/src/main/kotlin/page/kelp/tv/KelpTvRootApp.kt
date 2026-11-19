@@ -4,8 +4,10 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,10 +17,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import page.kelp.core.model.MediaType
 import page.kelp.ui.AppScreenRoute
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.LocalUiScaleDiagnostics
+import page.kelp.ui.UiScaleCalculator
 
 /**
  * Root Composable for the Native Android TV UI.
@@ -38,24 +44,63 @@ fun KelpTvRootApp(
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
+    val settings by controller.appSettings.collectAsState()
 
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isMainChromeActive = activeStream == null && detailState == null
 
-    BackHandler(
-        enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
+    // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvPalette.Background)
     ) {
-        when {
-            activeStream != null -> controller.stopPlaybackAndSaveProgress()
-            isStreamDialogOpen -> controller.closeStreamSelectModal()
-            detailState != null -> controller.closeMediaDetail()
-            activeTvTab != TvSectionTab.HOME -> activeTvTab = TvSectionTab.HOME
+        val outerDensity = LocalDensity.current
+        val scaleDiag = remember(
+            maxWidth,
+            maxHeight,
+            outerDensity.density,
+            outerDensity.fontScale,
+            settings.autoUiScale,
+            settings.uiScalePercent,
+            settings.fontScalePercent
+        ) {
+            UiScaleCalculator.computeAndroidTvScale(
+                viewportWidthDp = maxWidth.value,
+                viewportHeightDp = maxHeight.value,
+                systemDensity = outerDensity.density,
+                systemFontScale = outerDensity.fontScale,
+                autoUiScale = settings.autoUiScale,
+                uiScalePercent = settings.uiScalePercent,
+                fontScalePercent = settings.fontScalePercent
+            )
         }
-    }
 
-    KelpTvTheme {
+        val overriddenDensity = remember(scaleDiag.effectiveDensity, scaleDiag.effectiveFontScale) {
+            Density(
+                density = scaleDiag.effectiveDensity,
+                fontScale = scaleDiag.effectiveFontScale
+            )
+        }
+
+        CompositionLocalProvider(
+            LocalUiScaleDiagnostics provides scaleDiag,
+            LocalDensity provides overriddenDensity
+        ) {
+            BackHandler(
+                enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
+            ) {
+                when {
+                    activeStream != null -> controller.stopPlaybackAndSaveProgress()
+                    isStreamDialogOpen -> controller.closeStreamSelectModal()
+                    detailState != null -> controller.closeMediaDetail()
+                    activeTvTab != TvSectionTab.HOME -> activeTvTab = TvSectionTab.HOME
+                }
+            }
+
+            KelpTvTheme {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -172,13 +217,15 @@ fun KelpTvRootApp(
                 }
             }
 
-            // 3. Full-screen Video Player Overlay
-            if (activeStream != null) {
-                TvPlayerScreen(
-                    controller = controller,
-                    stream = activeStream!!
-                )
+                // 3. Full-screen Video Player Overlay
+                if (activeStream != null) {
+                    TvPlayerScreen(
+                        controller = controller,
+                        stream = activeStream!!
+                    )
+                }
             }
+        }
         }
     }
 }

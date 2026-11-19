@@ -60,6 +60,7 @@ import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.SettingsCategory
 
 private data class TvPendingTextInputRequest(
@@ -79,7 +80,7 @@ private enum class TvWorkingCategory(
     PLAYER(SettingsCategory.PLAYER, "Přehrávač", KelpIconType.PLAY),
     SUBTITLES(SettingsCategory.SUBTITLES, "Titulky", KelpIconType.SUBTITLES),
     OFFLINE(SettingsCategory.DATA, "Offline a záloha", KelpIconType.HARD_DRIVE),
-    APP(SettingsCategory.APP, "Aplikace a data", KelpIconType.SETTINGS)
+    APP(SettingsCategory.APP, "Vzhled a aplikace", KelpIconType.SETTINGS)
 }
 
 /**
@@ -139,7 +140,7 @@ fun TvSettingsScreen(
         TvWorkingCategory.PLAYER -> 4
         TvWorkingCategory.SUBTITLES -> 5
         TvWorkingCategory.OFFLINE -> 8
-        TvWorkingCategory.APP -> 3
+        TvWorkingCategory.APP -> 5
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -754,6 +755,32 @@ fun TvSettingsScreen(
                     }
 
                     TvWorkingCategory.APP -> {
+                        val scaleDiag = LocalUiScaleDiagnostics.current
+                        val uiScaleOptions = listOf(
+                            "auto" to "Automaticky",
+                            "85" to "85 %",
+                            "100" to "100 %",
+                            "115" to "115 %",
+                            "125" to "125 %",
+                            "150" to "150 %",
+                            "175" to "175 %",
+                            "200" to "200 %",
+                            "225" to "225 %",
+                            "250" to "250 %"
+                        )
+                        val selectedScaleKey = if (settings.autoUiScale) "auto" else settings.uiScalePercent.toString()
+                        val customScaleLabel = if (!settings.autoUiScale && uiScaleOptions.none { it.first == selectedScaleKey }) {
+                            "${settings.uiScalePercent} %"
+                        } else null
+
+                        val fontScaleOptions = listOf(
+                            "85" to "85 %",
+                            "95" to "95 %",
+                            "100" to "100 % (Výchozí)",
+                            "110" to "110 %",
+                            "120" to "120 %",
+                            "130" to "130 %"
+                        )
                         val langOptions = listOf(
                             "cs-CZ" to "Čeština (cs-CZ)",
                             "sk-SK" to "Slovenština (sk-SK)",
@@ -766,6 +793,49 @@ fun TvSettingsScreen(
                         ) {
                             item {
                                 TvMonochromeChoiceItem(
+                                    title = "Měřítko rozhraní (UI)",
+                                    options = uiScaleOptions,
+                                    selectedValue = selectedScaleKey,
+                                    displayLabelOverride = customScaleLabel,
+                                    subtitleOverride = buildString {
+                                        if (scaleDiag != null) {
+                                            append(scaleDiag.summaryLabel)
+                                            append("  •  ")
+                                        }
+                                        append("Zkratky: Ctrl + / - / 0")
+                                    },
+                                    onSelect = { raw ->
+                                        if (raw == "auto") {
+                                            controller.updateSettings { it.copy(autoUiScale = true, uiScalePercent = 100) }
+                                            statusBanner = "Měřítko UI nastaveno na Automaticky."
+                                        } else {
+                                            val pct = raw.toIntOrNull()?.coerceIn(75, 250) ?: 100
+                                            controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = pct) }
+                                            statusBanner = "Měřítko UI nastaveno na $pct %."
+                                        }
+                                    },
+                                    index = 0,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Velikost písma v aplikaci",
+                                    options = fontScaleOptions,
+                                    selectedValue = settings.fontScalePercent.toString(),
+                                    onSelect = { raw ->
+                                        val pct = raw.toIntOrNull()?.coerceIn(85, 130) ?: 100
+                                        controller.updateSettings { it.copy(fontScalePercent = pct) }
+                                        statusBanner = "Velikost písma nastavena na $pct %."
+                                    },
+                                    index = 1,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
                                     title = "Jazyk metadat a katalogu (TMDb)",
                                     options = langOptions,
                                     selectedValue = settings.language,
@@ -773,7 +843,7 @@ fun TvSettingsScreen(
                                         controller.updateSettings { it.copy(language = lang) }
                                         statusBanner = "Jazyk katalogu změněn na $lang."
                                     },
-                                    index = 0,
+                                    index = 2,
                                     requesters = rightRequesters,
                                     onLeft = returnToLeftColumn
                                 )
@@ -789,7 +859,7 @@ fun TvSettingsScreen(
                                         statusBanner = "Historie vyhledávání byla vymazána."
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
-                                        index = 1,
+                                        index = 3,
                                         requesters = rightRequesters,
                                         onLeft = returnToLeftColumn
                                     )
@@ -806,7 +876,7 @@ fun TvSettingsScreen(
                                         statusBanner = "Historie sledování v profilu '${activeProfile.name}' byla vymazána."
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
-                                        index = 2,
+                                        index = 4,
                                         requesters = rightRequesters,
                                         onLeft = returnToLeftColumn
                                     )
@@ -1475,13 +1545,15 @@ private fun TvMonochromeChoiceItem(
     onSelect: (String) -> Unit,
     index: Int,
     requesters: List<FocusRequester>,
-    onLeft: () -> Unit
+    onLeft: () -> Unit,
+    subtitleOverride: String? = null,
+    displayLabelOverride: String? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val currentIndex = options.indexOfFirst { it.first == selectedValue }.coerceAtLeast(0)
-    val currentLabel = options.getOrNull(currentIndex)?.second ?: selectedValue
-    val allLabelsSummary = remember(options) {
-        options.joinToString("  •  ") { it.second }
+    val currentLabel = displayLabelOverride ?: options.getOrNull(currentIndex)?.second ?: selectedValue
+    val allLabelsSummary = remember(options, subtitleOverride) {
+        subtitleOverride ?: options.joinToString("  •  ") { it.second }
     }
 
     val cycleNext = {

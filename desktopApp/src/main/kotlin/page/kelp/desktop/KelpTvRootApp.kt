@@ -1,30 +1,50 @@
 package page.kelp.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import page.kelp.core.model.MediaType
 import page.kelp.ui.AppScreenRoute
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.LocalUiScaleDiagnostics
+import page.kelp.ui.UiScaleCalculator
+import kotlin.math.roundToInt
 
 /**
  * Root Composable for the Desktop TV UI (Mouse + Keyboard).
- * Opens directly into the main TV screen with `TvChromeScaffold`:
- * - Top-left profile icon (clicking with mouse or pressing Left from Search opens the side menu with Profile Switcher, Settings, About).
- * - Centered `TabRow`: Search magnifying glass, Domů, Filmy, Seriály, TV, Knihovna.
- * - Top-right app icon.
- * - Below: expandable vertical-to-16:9 clear-art poster rows with metadata tags and synopsis.
+ * Opens directly into the main TV screen with `TvChromeScaffold`, wrapped in an automatic/manual
+ * HiDPI `LocalDensity` provider (fixes tiny UI on 4K Linux tablets without affecting 4K video output).
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -37,63 +57,141 @@ fun KelpTvRootApp(
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
+    val settings by controller.appSettings.collectAsState()
 
+    val displayProbe = remember { DesktopDisplayScale.probe() }
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
+    var zoomToastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(zoomToastMessage) {
+        if (zoomToastMessage != null) {
+            delay(1800L)
+            zoomToastMessage = null
+        }
+    }
+
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isMainChromeActive = activeStream == null && detailState == null
 
-    CompositionLocalProvider(LocalDesktopBackDispatcher provides backDispatcher) {
-        BackHandler(
-            enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
+    // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(TvPalette.Background)
+    ) {
+        val outerDensity = LocalDensity.current
+        val scaleDiag = remember(
+            maxWidth,
+            maxHeight,
+            outerDensity.density,
+            outerDensity.fontScale,
+            displayProbe.detectedLinuxHiDpiFactor,
+            settings.autoUiScale,
+            settings.uiScalePercent,
+            settings.fontScalePercent
         ) {
-            when {
-                activeStream != null -> controller.stopPlaybackAndSaveProgress()
-                isStreamDialogOpen -> controller.closeStreamSelectModal()
-                detailState != null -> controller.closeMediaDetail()
-                activeTvTab != TvSectionTab.HOME -> activeTvTab = TvSectionTab.HOME
-            }
+            UiScaleCalculator.computeDesktopScale(
+                viewportWidthDp = maxWidth.value,
+                viewportHeightDp = maxHeight.value,
+                systemDensity = outerDensity.density,
+                systemFontScale = outerDensity.fontScale,
+                detectedLinuxHiDpiFactor = displayProbe.detectedLinuxHiDpiFactor,
+                autoUiScale = settings.autoUiScale,
+                uiScalePercent = settings.uiScalePercent,
+                fontScalePercent = settings.fontScalePercent
+            )
         }
 
-        KelpTvTheme {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(TvPalette.Background)
-                    .trackDesktopInputMode()
-                    .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                            when (event.nativeKeyEvent.keyCode) {
-                                KeyEvent.KEYCODE_ESCAPE -> {
-                                    if (backDispatcher.dispatchBack()) {
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                KeyEvent.KEYCODE_SEARCH -> {
-                                    if (activeStream == null) {
-                                        activeTvTab = TvSectionTab.SEARCH
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                KeyEvent.KEYCODE_TV, KeyEvent.KEYCODE_GUIDE -> {
-                                    if (activeStream == null) {
-                                        activeTvTab = TvSectionTab.LIVE_TV
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
+        val overriddenDensity = remember(scaleDiag.effectiveDensity, scaleDiag.effectiveFontScale) {
+            Density(
+                density = scaleDiag.effectiveDensity,
+                fontScale = scaleDiag.effectiveFontScale
+            )
+        }
+
+        CompositionLocalProvider(
+            LocalDesktopBackDispatcher provides backDispatcher,
+            LocalUiScaleDiagnostics provides scaleDiag,
+            LocalDensity provides overriddenDensity
+        ) {
+            BackHandler(
+                enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
             ) {
+                when {
+                    activeStream != null -> controller.stopPlaybackAndSaveProgress()
+                    isStreamDialogOpen -> controller.closeStreamSelectModal()
+                    detailState != null -> controller.closeMediaDetail()
+                    activeTvTab != TvSectionTab.HOME -> activeTvTab = TvSectionTab.HOME
+                }
+            }
+
+            KelpTvTheme {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(TvPalette.Background)
+                        .trackDesktopInputMode()
+                        .onPreviewKeyEvent { event ->
+                            // Instant UI zoom shortcuts: Ctrl + '+', Ctrl + '-', Ctrl + '0' (Auto)
+                            if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed)) {
+                                when (event.key) {
+                                    Key.Plus, Key.Equals, Key.NumPadAdd -> {
+                                        val basePct = if (settings.autoUiScale) scaleDiag.effectivePercent else settings.uiScalePercent
+                                        val next = (((basePct + 5) / 10) * 10 + 10).coerceIn(75, 250)
+                                        controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = next) }
+                                        zoomToastMessage = "Měřítko UI: $next %"
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.Minus, Key.NumPadSubtract -> {
+                                        val basePct = if (settings.autoUiScale) scaleDiag.effectivePercent else settings.uiScalePercent
+                                        val next = (((basePct + 5) / 10) * 10 - 10).coerceIn(75, 250)
+                                        controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = next) }
+                                        zoomToastMessage = "Měřítko UI: $next %"
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    Key.Zero, Key.NumPad0 -> {
+                                        controller.updateSettings { it.copy(autoUiScale = true, uiScalePercent = 100) }
+                                        val autoPct = (scaleDiag.detectedOsHiDpiFactor * 100f).roundToInt()
+                                        zoomToastMessage = "Měřítko UI: Automaticky" + if (autoPct > 105) " (~$autoPct %)" else ""
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    else -> {}
+                                }
+                            }
+
+                            if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_ESCAPE -> {
+                                        if (backDispatcher.dispatchBack()) {
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_SEARCH -> {
+                                        if (activeStream == null) {
+                                            activeTvTab = TvSectionTab.SEARCH
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    KeyEvent.KEYCODE_TV, KeyEvent.KEYCODE_GUIDE -> {
+                                        if (activeStream == null) {
+                                            activeTvTab = TvSectionTab.LIVE_TV
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            } else {
+                                false
+                            }
+                        }
+                ) {
                 // 1. Main TV Chrome & Discovery/Tabs (kept in composition so scroll & focus state are preserved)
                 Box(
                     modifier = Modifier
@@ -191,12 +289,33 @@ fun KelpTvRootApp(
                     }
                 }
 
-                // 3. Full-screen Video Player Overlay
-                if (activeStream != null) {
-                    TvPlayerScreen(
-                        controller = controller,
-                        stream = activeStream!!
-                    )
+                    // 3. Full-screen Video Player Overlay
+                    if (activeStream != null) {
+                        TvPlayerScreen(
+                            controller = controller,
+                            stream = activeStream!!
+                        )
+                    }
+
+                    // 4. Subtle non-focusable Zoom Feedback Toast (Ctrl +/-/0)
+                    zoomToastMessage?.let { msg ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 20.dp, end = 28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xE6121212))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = msg,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }

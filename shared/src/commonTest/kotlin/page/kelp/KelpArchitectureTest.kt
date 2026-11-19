@@ -1060,4 +1060,91 @@ class KelpArchitectureTest {
         assertEquals("kelp_offline", sortedAsc.first().sourceAddonId)
         assertEquals(2_000_000_000L, sortedAsc[1].sizeBytes)
     }
+
+    @Test
+    fun testDesktopAndAndroidTvUiScaleCalculations() {
+        // 1. Full HD Desktop monitor (1920x1080 @ 1.0x) stays 1.0x
+        val fhd = page.kelp.ui.UiScaleCalculator.computeDesktopScale(
+            viewportWidthDp = 1920f,
+            viewportHeightDp = 1080f,
+            systemDensity = 1f,
+            systemFontScale = 1f,
+            detectedLinuxHiDpiFactor = 1f,
+            autoUiScale = true
+        )
+        assertEquals(100, fhd.effectivePercent)
+        assertEquals(1920, fhd.logicalWidthDp)
+
+        // 2. 4K Linux tablet where XWayland reports density=1.0 and no Xft.dpi -> auto-scales to 2.0x (1920x1080 dp)
+        val linux4kTabletNoXft = page.kelp.ui.UiScaleCalculator.computeDesktopScale(
+            viewportWidthDp = 3840f,
+            viewportHeightDp = 2160f,
+            systemDensity = 1f,
+            systemFontScale = 1f,
+            detectedLinuxHiDpiFactor = 1f,
+            autoUiScale = true
+        )
+        assertEquals(200, linux4kTabletNoXft.effectivePercent)
+        assertEquals(1920, linux4kTabletNoXft.logicalWidthDp)
+        assertEquals(1080, linux4kTabletNoXft.logicalHeightDp)
+
+        // 3. 4K Linux tablet with KDE/GNOME 225% Xft.dpi (216 DPI) respects 2.25x even when windowed
+        val linux4kWindowed = page.kelp.ui.UiScaleCalculator.computeDesktopScale(
+            viewportWidthDp = 2880f,
+            viewportHeightDp = 1800f,
+            systemDensity = 1f,
+            systemFontScale = 1f,
+            detectedLinuxHiDpiFactor = 2.25f,
+            autoUiScale = true
+        )
+        assertEquals(225, linux4kWindowed.effectivePercent)
+
+        // 4. 4K monitor where OS/AWT ALREADY scales 2.0x -> ZERO double-scaling!
+        val alreadyScaled4k = page.kelp.ui.UiScaleCalculator.computeDesktopScale(
+            viewportWidthDp = 1920f,
+            viewportHeightDp = 1080f,
+            systemDensity = 2f,
+            systemFontScale = 1f,
+            detectedLinuxHiDpiFactor = 2f,
+            autoUiScale = true
+        )
+        assertEquals(100, alreadyScaled4k.effectivePercent)
+        assertEquals(2f, alreadyScaled4k.effectiveDensity)
+
+        // 5. Manual Desktop override (175% UI, 110% font)
+        val manualDesktop = page.kelp.ui.UiScaleCalculator.computeDesktopScale(
+            viewportWidthDp = 3840f,
+            viewportHeightDp = 2160f,
+            systemDensity = 1f,
+            systemFontScale = 1f,
+            autoUiScale = false,
+            uiScalePercent = 175,
+            fontScalePercent = 110
+        )
+        assertEquals(175, manualDesktop.effectivePercent)
+        assertEquals(1.1f, manualDesktop.effectiveFontScale)
+
+        // 6. Standard certified Android TV (960x540 dp at 2.0x or 4.0x) stays untouched (100%)
+        val normalTv = page.kelp.ui.UiScaleCalculator.computeAndroidTvScale(
+            viewportWidthDp = 960f,
+            viewportHeightDp = 540f,
+            systemDensity = 4f,
+            systemFontScale = 1f,
+            autoUiScale = true
+        )
+        assertEquals(100, normalTv.effectivePercent)
+        assertEquals(960, normalTv.logicalWidthDp)
+
+        // 7. Misconfigured Android TV box reporting density=1.0 on 1080p -> normalized back to 960x540 dp
+        val brokenBoxTv = page.kelp.ui.UiScaleCalculator.computeAndroidTvScale(
+            viewportWidthDp = 1920f,
+            viewportHeightDp = 1080f,
+            systemDensity = 1f,
+            systemFontScale = 1f,
+            autoUiScale = true
+        )
+        assertEquals(200, brokenBoxTv.effectivePercent)
+        assertEquals(960, brokenBoxTv.logicalWidthDp)
+        assertEquals(540, brokenBoxTv.logicalHeightDp)
+    }
 }
