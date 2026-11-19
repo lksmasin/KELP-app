@@ -41,6 +41,7 @@ import page.kelp.core.model.Movie
 import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.OfflineDownloadLiveProgress
 import page.kelp.core.model.OfflineStorageStats
+import page.kelp.core.model.StreamFilterPreferences
 import page.kelp.core.model.TvEpisode
 import page.kelp.core.model.TvSeason
 import page.kelp.core.model.TvShow
@@ -73,6 +74,7 @@ import page.kelp.core.player.createDiscordRichPresenceService
 import page.kelp.core.player.createPlatformPlayerBackend
 import page.kelp.core.search.ParallelStreamSearchOrchestrator
 import page.kelp.core.search.StreamSearchUpdate
+import page.kelp.core.search.StreamSortMode
 import page.kelp.core.storage.KelpStorageRepository
 import page.kelp.core.storage.createKelpSqlDriver
 import kotlin.math.ln
@@ -333,6 +335,13 @@ class KelpAppController(
 
     private val _streamSearchState = MutableStateFlow<StreamSearchUpdate?>(null)
     val streamSearchState: StateFlow<StreamSearchUpdate?> = _streamSearchState.asStateFlow()
+
+    private val _streamPickerSortMode = MutableStateFlow(StreamSortMode.RECOMMENDED)
+    val streamPickerSortMode: StateFlow<StreamSortMode> = _streamPickerSortMode.asStateFlow()
+
+    fun setStreamPickerSortMode(mode: StreamSortMode) {
+        _streamPickerSortMode.value = mode
+    }
 
     private val _activeStream = MutableStateFlow<ResolvedStream?>(null)
     val activeStream: StateFlow<ResolvedStream?> = _activeStream.asStateFlow()
@@ -746,6 +755,10 @@ class KelpAppController(
         mode: StreamPickerMode = StreamPickerMode.PLAY
     ) {
         val current = _detailState.value ?: return
+        // TODO(auto-select): Once an "Automatic stream selection" setting is added in the future,
+        // PLAY mode can optionally run `triggerParallelStreamSearch` in the background and directly
+        // invoke `playResolvedStream(bestStream)` using the top-ranked non-CAM result instead of
+        // opening the modal (falling back to the modal if no suitable stream matches).
         _detailState.value = current.copy(
             selectedSeason = season,
             selectedEpisode = episode,
@@ -1135,10 +1148,24 @@ class KelpAppController(
 
     fun triggerParallelStreamSearch(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
         streamSearchJob?.cancel()
+        _streamSearchState.value = null
         streamSearchJob = scope.launch {
+            val detail = _detailState.value
             val imdbId = summary.imdbId
-                ?: _detailState.value?.movieDetail?.imdbId
-                ?: _detailState.value?.tvDetail?.externalIds?.imdbId
+                ?: detail?.movieDetail?.imdbId
+                ?: detail?.tvDetail?.externalIds?.imdbId
+            val runtimeMinutes = if (summary.type == MediaType.SERIES) {
+                detail?.episodes?.firstOrNull { it.episodeNumber == episode }?.runtime
+            } else {
+                detail?.movieDetail?.runtime
+            }
+            val appLangLower = _appSettings.value.language.lowercase()
+            val preferredAudioLangs = when {
+                appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
+                appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
+                else -> listOf("CZ", "SK", "EN")
+            }
+            val filterPrefs = StreamFilterPreferences(preferredAudioLanguages = preferredAudioLangs)
             val req = StreamResolveRequest(
                 mediaType = summary.type,
                 title = summary.title,
@@ -1147,9 +1174,10 @@ class KelpAppController(
                 tmdbId = summary.tmdbId,
                 imdbId = imdbId,
                 seasonNumber = if (summary.type == MediaType.SERIES) season else null,
-                episodeNumber = if (summary.type == MediaType.SERIES) episode else null
+                episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+                runtimeMinutes = runtimeMinutes
             )
-            searchOrchestrator.searchStreamsFlow(req).collect { update ->
+            searchOrchestrator.searchStreamsFlow(req, filterPreferences = filterPrefs).collect { update ->
                 _streamSearchState.value = update
             }
         }

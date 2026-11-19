@@ -8,7 +8,9 @@ import page.kelp.core.model.MediaType
 import page.kelp.core.model.StreamFilterPreferences
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Multi-stage stream filter, fuzzy matcher, and quality scorer.
@@ -93,17 +95,24 @@ object StreamProcessor {
         seasonNumber: Int = 0,
         episodeNumber: Int = 0,
         preferences: StreamFilterPreferences? = null,
-        trustedIdResolvedSources: Set<String> = emptySet()
+        trustedIdResolvedSources: Set<String> = emptySet(),
+        runtimeMinutes: Int? = null
     ): List<ResolvedStream> {
         val seenKeys = mutableSetOf<String>()
+        val seenDirectUrls = mutableSetOf<String>()
         val results = mutableListOf<ResolvedStream>()
 
         for (raw in candidates) {
             val nameLower = raw.name.lowercase()
             if (isJunkFile(nameLower)) continue
 
-            val dedupKey = "${raw.name.trim()}|${raw.sizeBytes}|${raw.sourceId}"
+            val dedupKey = "${raw.name.trim().lowercase()}|${raw.sizeBytes}|${raw.sourceId}"
             if (!seenKeys.add(dedupKey)) continue
+
+            val directUrlNorm = raw.directUrl?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+            if (directUrlNorm != null && !seenDirectUrls.add(directUrlNorm)) continue
 
             val trustedById = raw.sourceId in trustedIdResolvedSources
 
@@ -121,12 +130,24 @@ object StreamProcessor {
                 if (mq > 0) mq else 3
             }
 
-            val tags = MediaTagParser.parse(raw.name)
+            val tags = MediaTagParser.parse(
+                filenameOrTitle = raw.name,
+                extraMetadata = raw.extraMetadata,
+                externalSubtitleLanguages = raw.externalSubtitles.map { it.language }
+            )
             if (preferences != null && !matchesUserPreferences(raw.sizeBytes, tags, preferences)) {
                 continue
             }
 
-            val score = calculateScore(raw.sizeBytes, tags, preferences, matchQuality)
+            val estimatedBitrate = MediaTagParser.estimateBitrateMbps(raw.sizeBytes, runtimeMinutes)
+            val score = calculateScore(
+                sizeBytes = raw.sizeBytes,
+                tags = tags,
+                prefs = preferences,
+                matchQuality = matchQuality,
+                estimatedBitrateMbps = estimatedBitrate,
+                externalSubtitleCount = raw.externalSubtitles.size
+            )
             val sizeLabel = raw.sizeLabel.ifBlank { StremioStream.formatByteSize(raw.sizeBytes) }
 
             results.add(
@@ -142,15 +163,20 @@ object StreamProcessor {
                     language = tags.language,
                     sizeBytes = raw.sizeBytes,
                     sizeLabel = sizeLabel,
-                    isMkv = nameLower.endsWith(".mkv") || raw.identifierOrUrl.lowercase().endsWith(".mkv"),
+                    isMkv = tags.container == "MKV" || nameLower.endsWith(".mkv") || raw.identifierOrUrl.lowercase().endsWith(".mkv"),
                     headers = raw.headers,
                     externalSubtitles = raw.externalSubtitles,
                     bingeGroup = raw.bingeGroup,
-                    score = score
+                    score = score,
+                    parsedTags = tags,
+                    estimatedBitrateMbps = estimatedBitrate
                 )
             )
         }
 
+        // TODO(auto-select): Once an "Automatic stream selection" setting is added, the top-ranked
+        // non-CAM stream from this list (sorted by intelligent score) can be picked directly without
+        // requiring manual selection in the picker dialog.
         return results.sortedByDescending { it.score }
     }
 
@@ -461,33 +487,181 @@ object StreamProcessor {
         sizeBytes: Long,
         tags: MediaTags,
         prefs: StreamFilterPreferences?,
-        matchQuality: Int
+        matchQuality: Int,
+        estimatedBitrateMbps: Double? = null,
+        externalSubtitleCount: Int = 0
     ): Int {
         var score = matchQuality * 1000
-        score += MediaTagParser.resolutionRank(tags.resolution) * 500
 
-        val codecsUpper = tags.codecs.uppercase()
-        if (codecsUpper.contains("X265") || codecsUpper.contains("HEVC") || codecsUpper.contains("H265")) {
-            score += 100
+        // 1. Strongly penalize camrips / telesyncs / 3D rips so they never rank above clean releases
+        if (tags.isLowQualityCam) {
+            score -= 8500
         }
-        if (codecsUpper.contains("AV1")) {
+        if (tags.is3D) {
+            score -= 3500
+        }
+
+        // 2. Resolution & Release Source hierarchy
+        val resRank = tags.resolutionRank
+        score += resRank * 550
+        score += tags.sourceTier.rank * 130
+
+        // 3. Video codec, bit-depth, HDR/Dolby Vision, and Audio fidelity
+        score += when (tags.videoCodec) {
+            "AV1" -> 180
+            "HEVC" -> 140
+            "VP9" -> 90
+            "H.264" -> 40
+            else -> 0
+        }
+        if (tags.bitDepth == "10bit" || tags.bitDepth == "12bit") {
+            score += 60
+        }
+        score += when {
+            tags.isDolbyVision && tags.hdrTags.size > 1 -> 260
+            tags.isDolbyVision -> 230
+            tags.hdrTags.any { it.equals("HDR10+", ignoreCase = true) } -> 200
+            tags.isHdr -> 150
+            else -> 0
+        }
+        score += when {
+            tags.audioCodec.contains("Atmos", ignoreCase = true) || tags.audioCodec == "DTS:X" -> 180
+            tags.audioCodec == "TrueHD" || tags.audioCodec == "DTS-HD" -> 140
+            tags.audioCodec == "DD+" || tags.audioCodec == "DTS" -> 95
+            tags.audioCodec == "DD" || tags.audioCodec == "FLAC" || tags.audioCodec == "Opus" -> 50
+            else -> 0
+        }
+        score += when (tags.audioChannels) {
+            "7.1" -> 70
+            "5.1" -> 50
+            else -> 0
+        }
+
+        // 4. Smart Bitrate / File Size sweet-spot scoring (avoids blind 300MB cap and avoids worshipping 90GB files)
+        if (estimatedBitrateMbps != null) {
+            score += when {
+                resRank >= 5 -> when { // 4K / 8K
+                    estimatedBitrateMbps in 10.0..42.0 -> 420
+                    estimatedBitrateMbps > 42.0 -> 280
+                    estimatedBitrateMbps >= 6.0 -> 260
+                    estimatedBitrateMbps >= 3.5 -> 100
+                    else -> -280
+                }
+                resRank == 3 || resRank == 4 -> when { // 1080p / 2K
+                    estimatedBitrateMbps in 4.0..18.0 -> 380
+                    estimatedBitrateMbps > 18.0 -> 280
+                    estimatedBitrateMbps >= 2.0 -> 210
+                    estimatedBitrateMbps >= 1.2 -> 60
+                    else -> -240
+                }
+                else -> when {
+                    estimatedBitrateMbps in 1.5..8.0 -> 240
+                    estimatedBitrateMbps > 8.0 -> 180
+                    else -> 60
+                }
+            }
+        } else if (sizeBytes > 0L) {
+            val sizeGb = sizeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+            score += (ln(1.0 + sizeGb * 4.0) * 145.0).roundToInt().coerceIn(0, 420)
+        }
+
+        // 5. Nuanced Language Priority: Native Audio > Preferred Subtitles (incl. EN+CZsub) > Multi > English
+        val preferredLangs = (prefs?.preferredAudioLanguages?.takeIf { it.isNotEmpty() } ?: listOf("CZ", "SK", "EN"))
+            .map { it.uppercase() }
+        val audioUpper = tags.audioLanguages.map { it.uppercase() }
+        val subUpper = tags.subtitleLanguages.map { it.uppercase() }
+
+        val audioMatchIdx = preferredLangs.indexOfFirst { pref -> pref in audioUpper }
+        val subMatchIdx = preferredLangs.indexOfFirst { pref -> pref in subUpper }
+
+        val audioLangScore = when {
+            audioMatchIdx == 0 -> 2600
+            audioMatchIdx == 1 -> 2200
+            audioMatchIdx >= 2 -> (1600 - (audioMatchIdx - 2) * 300).coerceAtLeast(600)
+            tags.isMultiLanguage -> 950
+            "CZ" in audioUpper || "SK" in audioUpper -> 400
+            else -> 0
+        }
+        val subLangScore = when {
+            subMatchIdx == 0 -> if (audioMatchIdx >= 0) 1950 else 1800
+            subMatchIdx == 1 -> if (audioMatchIdx >= 0) 1750 else 1600
+            subMatchIdx >= 2 -> 900
+            else -> 0
+        }
+        score += maxOf(audioLangScore, subLangScore)
+
+        // Bonus for dual-audio (e.g., CZ + EN) so user can switch tracks in player
+        if ("CZ" in audioUpper && "EN" in audioUpper) {
             score += 150
         }
 
-        val sizeMb = (sizeBytes / (1024L * 1024L)).toInt()
-        score += sizeMb.coerceIn(0, 300)
-
-        val langUpper = tags.language.uppercase()
-        val preferredLangs = prefs?.preferredAudioLanguages ?: listOf("CZ", "SK", "EN")
-        val matchedLangIdx = preferredLangs.indexOfFirst { pref ->
-            langUpper.contains(pref.uppercase())
-        }
-        if (matchedLangIdx >= 0) {
-            score += (2000 - matchedLangIdx * 300).coerceAtLeast(200)
-        } else if (langUpper.contains("CZ") || langUpper.contains("SK")) {
-            score += 200
+        if (externalSubtitleCount > 0) {
+            score += 120
         }
 
         return score
+    }
+
+    /**
+     * Sorts streams for display in the Stream Picker according to the user's chosen [StreamSortMode].
+     * Local offline copies (`kelp_offline`) are always pinned at the very top.
+     */
+    fun sortStreams(
+        streams: List<ResolvedStream>,
+        sortMode: StreamSortMode,
+        isDownloadMode: Boolean = false
+    ): List<ResolvedStream> {
+        if (streams.size <= 1) return streams
+        val (offlinePinned, onlineStreams) = streams.partition { it.sourceAddonId == "kelp_offline" }
+
+        val sortedOnline = when (sortMode) {
+            StreamSortMode.RECOMMENDED -> {
+                if (!isDownloadMode) {
+                    onlineStreams.sortedByDescending { it.score }
+                } else {
+                    // In offline download mode, mildly favor efficient HEVC & storage-friendly sizes
+                    onlineStreams.sortedByDescending { s ->
+                        val t = s.resolvedTags()
+                        var dlScore = s.score
+                        if (t.videoCodec == "HEVC" || t.videoCodec == "AV1") dlScore += 220
+                        val sizeGb = s.sizeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                        if (sizeGb > 25.0) dlScore -= 450
+                        else if (sizeGb in 0.8..12.0) dlScore += 180
+                        dlScore
+                    }
+                }
+            }
+            StreamSortMode.RESOLUTION -> onlineStreams.sortedWith(
+                compareByDescending<ResolvedStream> { it.resolvedTags().resolutionRank }
+                    .thenByDescending { it.resolvedTags().sourceTier.rank }
+                    .thenByDescending { it.score }
+            )
+            StreamSortMode.LANGUAGE -> onlineStreams.sortedWith(
+                compareByDescending<ResolvedStream> { languagePriorityTier(it.resolvedTags()) }
+                    .thenByDescending { it.score }
+            )
+            StreamSortMode.SIZE_DESC -> onlineStreams.sortedWith(
+                compareByDescending<ResolvedStream> { it.sizeBytes > 0L }
+                    .thenByDescending { it.sizeBytes }
+                    .thenByDescending { it.score }
+            )
+            StreamSortMode.SIZE_ASC -> onlineStreams.sortedWith(
+                compareByDescending<ResolvedStream> { it.sizeBytes > 0L }
+                    .thenBy { if (it.sizeBytes > 0L) it.sizeBytes else Long.MAX_VALUE }
+                    .thenByDescending { it.score }
+            )
+        }
+
+        return offlinePinned + sortedOnline
+    }
+
+    private fun languagePriorityTier(tags: MediaTags): Int = when {
+        tags.hasCzAudio -> 6
+        tags.hasSkAudio -> 5
+        tags.hasCzSubtitles -> 4
+        tags.hasSkSubtitles -> 3
+        tags.isMultiLanguage -> 2
+        "EN" in tags.audioLanguages -> 1
+        else -> 0
     }
 }

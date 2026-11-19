@@ -299,7 +299,10 @@ data class StremioStream(
             directUrl = targetUrl,
             headers = headers,
             externalSubtitles = mappedSubs,
-            bingeGroup = behaviorHints?.bingeGroup
+            bingeGroup = behaviorHints?.bingeGroup,
+            extraMetadata = listOfNotNull(name, title, description)
+                .joinToString(" ")
+                .replace('\n', ' ')
         )
     }
 

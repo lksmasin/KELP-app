@@ -3,6 +3,8 @@ package page.kelp.core.addon
 import kotlinx.serialization.Serializable
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
+import page.kelp.core.search.MediaTagParser
+import page.kelp.core.search.MediaTags
 
 @Serializable
 enum class AddonProtocolType {
@@ -68,7 +70,8 @@ data class RawStreamCandidate(
     val directUrl: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
-    val bingeGroup: String? = null
+    val bingeGroup: String? = null,
+    val extraMetadata: String = ""
 )
 
 @Serializable
@@ -88,8 +91,22 @@ data class ResolvedStream(
     val headers: Map<String, String> = emptyMap(),
     val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
     val bingeGroup: String? = null,
-    val score: Int = 0
-)
+    val score: Int = 0,
+    val parsedTags: MediaTags? = null,
+    val estimatedBitrateMbps: Double? = null
+) {
+    fun resolvedTags(): MediaTags = parsedTags ?: MediaTagParser.parse(
+        filenameOrTitle = title,
+        extraMetadata = listOf(resolution, quality, codecs, language, sourceAddonName)
+            .filter { it.isNotBlank() && it != "?" }
+            .joinToString(" "),
+        externalSubtitleLanguages = externalSubtitles.map { it.language }
+    )
+
+    val isVeryHighBitrate: Boolean
+        get() = (estimatedBitrateMbps != null && estimatedBitrateMbps >= 45.0) ||
+            sizeBytes >= 45L * 1024L * 1024L * 1024L
+}
 
 @Serializable
 data class StreamResolveRequest(
@@ -102,7 +119,8 @@ data class StreamResolveRequest(
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val episodeTitle: String? = null,
-    val alternativeTitles: List<String> = emptyList()
+    val alternativeTitles: List<String> = emptyList(),
+    val runtimeMinutes: Int? = null
 ) {
     /**
      * Builds the canonical Stremio v3 resource identifier (e.g., `tt1160419` or `tt0903747:1:1`).

@@ -48,6 +48,9 @@ import page.kelp.core.search.MediaTagParser
 import page.kelp.core.search.ParallelStreamSearchOrchestrator
 import page.kelp.core.search.QueryNormalizer
 import page.kelp.core.search.StreamProcessor
+import page.kelp.core.search.StreamQuickFilter
+import page.kelp.core.search.StreamSortMode
+import page.kelp.core.search.StreamSourceTier
 import page.kelp.core.storage.KelpStorageRepository
 import page.kelp.core.storage.createKelpSqlDriver
 import kotlin.test.Test
@@ -937,5 +940,124 @@ class KelpArchitectureTest {
 
         repo.deleteOfflineDownload(offlineEp.id)
         assertTrue(repo.offlineDownloads.value.isEmpty())
+    }
+
+    @Test
+    fun testAdvancedStreamTagDetectionIntelligentScoringAndSorting() {
+        // 1. False-positive regression checks: DVDRip != DV/HDR, HDRip != HDR, Skyfall != SK, Titanic != TIT, Ghosts != TS, .ts != Telesync
+        val skyfall = MediaTagParser.parse("Skyfall.2012.DVDRip.XviD.mp4")
+        assertFalse(skyfall.isHdr)
+        assertFalse(skyfall.isDolbyVision)
+        assertFalse(skyfall.hasCzOrSkAudio)
+        assertFalse(skyfall.hasCzOrSkSubtitles)
+        assertEquals("?", skyfall.shortResolutionLabel)
+        assertEquals(StreamSourceTier.DVDRIP, skyfall.sourceTier)
+        assertEquals("MP4", skyfall.container)
+
+        val titanic = MediaTagParser.parse("Titanic.1997.HDRip.1080p.DD5.1.mkv")
+        assertFalse(titanic.isHdr)
+        assertFalse(titanic.hasCzOrSkAudio)
+        assertFalse(titanic.hasCzOrSkSubtitles)
+        assertEquals("1080p", titanic.shortResolutionLabel)
+        assertEquals("DD", titanic.audioCodec)
+        assertEquals("5.1", titanic.audioChannels)
+
+        val ghosts = MediaTagParser.parse("Ghosts.S01E01.1080p.WEB-DL.mkv")
+        assertFalse(ghosts.isLowQualityCam)
+        assertEquals(StreamSourceTier.WEB_DL, ghosts.sourceTier)
+
+        val tsContainer = MediaTagParser.parse("LiveCapture.1080p.ts")
+        assertFalse(tsContainer.isLowQualityCam)
+        assertEquals("TS", tsContainer.container)
+
+        // 2. Underscores, MULTI+CZ preservation, DV+HDR10+, Atmos 7.1, emoji flags, and CZ dub vs CZ subtitles
+        val duneUnderscore = MediaTagParser.parse("Duna_2024_2160p_DV_HDR10+_HEVC_10bit_MULTI_CZ_EN_Atmos_7.1.mkv")
+        assertEquals("4K", duneUnderscore.shortResolutionLabel)
+        assertTrue(duneUnderscore.isDolbyVision)
+        assertEquals(listOf("DV", "HDR10+"), duneUnderscore.hdrTags)
+        assertEquals("HEVC", duneUnderscore.videoCodec)
+        assertEquals("10bit", duneUnderscore.bitDepth)
+        assertEquals("Atmos", duneUnderscore.audioCodec)
+        assertEquals("7.1", duneUnderscore.audioChannels)
+        assertTrue(duneUnderscore.hasCzAudio)
+        assertEquals("CZ+EN", duneUnderscore.primaryLanguageBadge)
+
+        val emojiFlag = MediaTagParser.parse("Oppenheimer 2023 \uD83C\uDDE8\uD83C\uDDFF 1080p WEB-DL")
+        assertTrue(emojiFlag.hasCzAudio)
+        assertEquals("CZ DAB", emojiFlag.primaryLanguageBadge)
+
+        val czSubsOnly = MediaTagParser.parse("Breaking.Bad.S01E01.1080p.EN.CZ.titulky.mkv")
+        assertFalse(czSubsOnly.hasCzAudio)
+        assertTrue(czSubsOnly.hasCzSubtitles)
+        assertEquals("EN • CZ TIT", czSubsOnly.primaryLanguageBadge)
+        assertFalse(StreamQuickFilter.CZ_DUB.matches(czSubsOnly))
+        assertTrue(StreamQuickFilter.CZ_SK.matches(czSubsOnly))
+
+        // 3. Bitrate calculation
+        val mbps = MediaTagParser.estimateBitrateMbps(sizeBytes = 9_000_000_000L, runtimeMinutes = 120)
+        assertNotNull(mbps)
+        assertEquals("10.0 Mbps", MediaTagParser.formatBitrateMbps(mbps))
+
+        // 4. Intelligent scoring & sorting: CZ DAB > EN+CZ TIT > EN > HDCAM; offline copy always pinned first
+        val rawCandidates = listOf(
+            page.kelp.core.addon.RawStreamCandidate(
+                name = "Dune.2021.1080p.HDCAM.CZ.mkv",
+                sizeBytes = 2_000_000_000L,
+                identifierOrUrl = "https://cdn.example/cam.mkv",
+                sourceId = "addon1",
+                sourceName = "Addon 1"
+            ),
+            page.kelp.core.addon.RawStreamCandidate(
+                name = "Dune.2021.2160p.WEB-DL.HEVC.EN.mkv",
+                sizeBytes = 15_000_000_000L,
+                identifierOrUrl = "https://cdn.example/4k_en.mkv",
+                sourceId = "addon1",
+                sourceName = "Addon 1"
+            ),
+            page.kelp.core.addon.RawStreamCandidate(
+                name = "Dune.2021.2160p.WEB-DL.HEVC.EN.CZsub.mkv",
+                sizeBytes = 14_000_000_000L,
+                identifierOrUrl = "https://cdn.example/4k_czsub.mkv",
+                sourceId = "addon1",
+                sourceName = "Addon 1"
+            ),
+            page.kelp.core.addon.RawStreamCandidate(
+                name = "Dune.2021.2160p.WEB-DL.DV.HEVC.CZ.EN.Atmos.mkv",
+                sizeBytes = 16_000_000_000L,
+                identifierOrUrl = "https://cdn.example/4k_czdab.mkv",
+                sourceId = "addon1",
+                sourceName = "Addon 1"
+            )
+        )
+        val scored = StreamProcessor.filterAndScore(
+            candidates = rawCandidates,
+            mediaType = MediaType.MOVIE,
+            candidateTitles = setOf("Dune", "Duna"),
+            year = "2021",
+            runtimeMinutes = 155
+        )
+        assertEquals(4, scored.size)
+        assertTrue(scored[0].title.contains("CZ.EN"))
+        assertTrue(scored[1].title.contains("CZsub"))
+        assertTrue(scored[2].title.contains("HEVC.EN"))
+        assertTrue(scored[3].title.contains("HDCAM"))
+
+        // Offline stream stays pinned at index 0 even when sorting by SIZE_ASC
+        val offlineCopy = ResolvedStream(
+            id = "offline_dune",
+            url = "file:///offline/dune.mkv",
+            title = "Dune (Offline)",
+            sourceAddonId = "kelp_offline",
+            sourceAddonName = "Offline",
+            quality = "1080p",
+            resolution = "1080p",
+            codecs = "HEVC",
+            language = "CZ",
+            sizeBytes = 50_000_000_000L,
+            sizeLabel = "46.5 GB"
+        )
+        val sortedAsc = StreamProcessor.sortStreams(listOf(offlineCopy) + scored, StreamSortMode.SIZE_ASC)
+        assertEquals("kelp_offline", sortedAsc.first().sourceAddonId)
+        assertEquals(2_000_000_000L, sortedAsc[1].sizeBytes)
     }
 }

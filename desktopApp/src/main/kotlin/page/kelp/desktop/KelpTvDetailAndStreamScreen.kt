@@ -1,5 +1,7 @@
 package page.kelp.desktop
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,6 +68,10 @@ import page.kelp.core.model.WatchedItem
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
 import page.kelp.core.model.formatOfflineBytes
+import page.kelp.core.search.MediaTagParser
+import page.kelp.core.search.StreamProcessor
+import page.kelp.core.search.StreamQuickFilter
+import page.kelp.core.search.StreamSortMode
 import page.kelp.ui.ContentDetailViewState
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpAsyncImage
@@ -77,14 +83,6 @@ private enum class DetailViewStep {
     OVERVIEW,
     SEASONS,
     EPISODES
-}
-
-private enum class StreamFilterMode(val label: String) {
-    ALL("Vše"),
-    UHD_4K("4K UHD"),
-    FHD_1080P("1080p"),
-    CZ_SK("CZ / SK"),
-    HDR("HDR")
 }
 
 /**
@@ -1602,8 +1600,11 @@ private fun formatResumeClock(totalSeconds: Int): String {
 }
 
 /**
- * High-contrast monochrome Stream Selection Dialog.
- * Clean white focus on dark background with both Mouse click/hover and Keyboard navigation.
+ * Overhauled Desktop Stream Selection Overlay:
+ * - Strictly separates Play vs Offline Download modes (zero per-row Offline download buttons in Play mode).
+ * - Live addon search progress bar, dynamic quick filters with counts, intelligent sort switcher,
+ *   optional addon source filter when 2+ addons return streams, structured high-contrast stream cards
+ *   (Resolution + CZ/SK/HDR/Codec/Audio pills + Size/Bitrate), and full-filename inspector bar on hover/focus.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -1614,11 +1615,21 @@ fun TvStreamPickerOverlay(
     val currentDetail = detailState ?: return
     val streamSearchState by controller.streamSearchState.collectAsState()
     val offlineDownloads by controller.offlineDownloads.collectAsState()
+    val sortMode by controller.streamPickerSortMode.collectAsState()
+
     val rawOnlineStreams = streamSearchState?.streams ?: emptyList()
+    val completedAddons = streamSearchState?.completedAddons ?: 0
+    val totalAddons = streamSearchState?.totalAddons ?: 0
     val isLoading = streamSearchState == null || !streamSearchState!!.isFinished
     val pickerMode = currentDetail.streamPickerMode
+    val isDownloadMode = pickerMode != StreamPickerMode.PLAY
 
-    val completedOfflineItem = remember(offlineDownloads, currentDetail.summary, currentDetail.selectedSeason, currentDetail.selectedEpisode) {
+    val completedOfflineItem = remember(
+        offlineDownloads,
+        currentDetail.summary,
+        currentDetail.selectedSeason,
+        currentDetail.selectedEpisode
+    ) {
         val tmdbId = currentDetail.summary.tmdbId ?: currentDetail.summary.id.hashCode()
         controller.getCompletedOfflineItem(
             mediaType = currentDetail.summary.type,
@@ -1628,7 +1639,7 @@ fun TvStreamPickerOverlay(
         )
     }
 
-    val streams = remember(rawOnlineStreams, completedOfflineItem, pickerMode) {
+    val allStreams = remember(rawOnlineStreams, completedOfflineItem, pickerMode) {
         if (pickerMode == StreamPickerMode.PLAY && completedOfflineItem != null) {
             listOf(completedOfflineItem.toResolvedOfflineStream()) + rawOnlineStreams
         } else {
@@ -1636,33 +1647,78 @@ fun TvStreamPickerOverlay(
         }
     }
 
-    var activeFilter by remember { mutableStateOf(StreamFilterMode.ALL) }
-    val filteredStreams = remember(streams, activeFilter) {
-        streams.filter { s ->
-            if (s.sourceAddonId == "kelp_offline") return@filter true
-            val combined = "${s.title} ${s.quality} ${s.resolution} ${s.codecs} ${s.language}".lowercase()
-            when (activeFilter) {
-                StreamFilterMode.ALL -> true
-                StreamFilterMode.UHD_4K -> combined.contains("2160") || combined.contains("4k") || combined.contains("uhd")
-                StreamFilterMode.FHD_1080P -> combined.contains("1080") || combined.contains("fhd")
-                StreamFilterMode.CZ_SK -> combined.contains("cz") || combined.contains("sk") || combined.contains("dab") || combined.contains("tit")
-                StreamFilterMode.HDR -> combined.contains("hdr") || combined.contains("dv") || combined.contains("dolby")
+    var activeFilter by remember(currentDetail.summary.id, currentDetail.selectedSeason, currentDetail.selectedEpisode, pickerMode) {
+        mutableStateOf(StreamQuickFilter.ALL)
+    }
+    var activeAddonId by remember(currentDetail.summary.id, currentDetail.selectedSeason, currentDetail.selectedEpisode, pickerMode) {
+        mutableStateOf<String?>(null)
+    }
+
+    val availableAddons = remember(allStreams) {
+        allStreams
+            .filter { it.sourceAddonId != "kelp_offline" }
+            .distinctBy { it.sourceAddonId }
+            .map { it.sourceAddonId to it.sourceAddonName.substringBefore(" (").ifBlank { it.sourceAddonId } }
+    }
+    if (activeAddonId != null && availableAddons.none { it.first == activeAddonId }) {
+        activeAddonId = null
+    }
+
+    val addonFilteredStreams = remember(allStreams, activeAddonId) {
+        if (activeAddonId == null) allStreams
+        else allStreams.filter { it.sourceAddonId == "kelp_offline" || it.sourceAddonId == activeAddonId }
+    }
+
+    val filterCounts = remember(addonFilteredStreams) {
+        StreamQuickFilter.entries.associateWith { filter ->
+            if (filter == StreamQuickFilter.ALL) {
+                addonFilteredStreams.size
+            } else {
+                addonFilteredStreams.count { s ->
+                    s.sourceAddonId != "kelp_offline" && filter.matches(s.resolvedTags(), isOfflineCopy = false)
+                }
             }
         }
     }
 
-    val closeButtonFocusRequester = remember { FocusRequester() }
-    val filterFocusRequesters = remember { List(StreamFilterMode.entries.size) { FocusRequester() } }
-    val streamItemRequesters = remember(filteredStreams.size) { List(filteredStreams.size) { FocusRequester() } }
+    val visibleFilters = remember(filterCounts, activeFilter) {
+        StreamQuickFilter.entries.filter { filter ->
+            filter == StreamQuickFilter.ALL || filter == activeFilter || (filterCounts[filter] ?: 0) > 0
+        }
+    }
 
-    LaunchedEffect(filteredStreams.size, isLoading) {
-        if (DesktopInputMode.isKeyboard) {
-            delay(50)
-            if (filteredStreams.isNotEmpty()) {
-                runCatching { streamItemRequesters[0].requestFocus() }
-            } else {
-                runCatching { filterFocusRequesters[0].requestFocus() }
-            }
+    val displayedStreams = remember(addonFilteredStreams, activeFilter, sortMode, isDownloadMode) {
+        val filtered = addonFilteredStreams.filter { s ->
+            activeFilter.matches(s.resolvedTags(), isOfflineCopy = s.sourceAddonId == "kelp_offline")
+        }
+        StreamProcessor.sortStreams(filtered, sortMode, isDownloadMode = isDownloadMode)
+    }
+
+    val topRecommendedStreamId = remember(displayedStreams, sortMode) {
+        if (sortMode == StreamSortMode.RECOMMENDED) {
+            displayedStreams.firstOrNull {
+                it.sourceAddonId != "kelp_offline" && !it.resolvedTags().isLowQualityCam
+            }?.id
+        } else null
+    }
+
+    var inspectedStream by remember(displayedStreams) { mutableStateOf(displayedStreams.firstOrNull()) }
+
+    val closeButtonFocusRequester = remember { FocusRequester() }
+    val filterFocusRequesters = remember(visibleFilters.size) { List(visibleFilters.size) { FocusRequester() } }
+    val addonFilterFocusRequester = remember { FocusRequester() }
+    val sortButtonFocusRequester = remember { FocusRequester() }
+    val firstStreamFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+
+    // Only auto-focus index 0 ONCE per filter/sort/mode change so late-arriving addons never yank keyboard focus
+    var hasAutoFocusedList by remember(pickerMode, activeFilter, sortMode, activeAddonId) { mutableStateOf(false) }
+
+    LaunchedEffect(displayedStreams.isNotEmpty(), pickerMode, activeFilter, sortMode, activeAddonId) {
+        if (DesktopInputMode.isKeyboard && displayedStreams.isNotEmpty() && !hasAutoFocusedList) {
+            delay(40)
+            runCatching { firstStreamFocusRequester.requestFocus() }
+            hasAutoFocusedList = true
         }
     }
 
@@ -1674,27 +1730,35 @@ fun TvStreamPickerOverlay(
         ""
     }
 
-    val pickerSubtitle = when (pickerMode) {
-        StreamPickerMode.PLAY -> if (isLoading) {
-            "Prohledávám aktivní doplňky..."
-        } else {
-            "Vyberte stream k přehrání (${filteredStreams.size} zdrojů)"
-        }
-        StreamPickerMode.DOWNLOAD_SINGLE -> if (isLoading) {
-            "Hledám streamy k uložení pro offline přehrávání..."
-        } else {
-            "Vyberte stream, který chcete stáhnout offline (${filteredStreams.size} zdrojů)"
-        }
-        is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> if (isLoading) {
-            "Hledám vzorový stream pro dávkové stažení (${pickerMode.episodesToDownload.size} dílů)..."
-        } else {
+    val liveProgressFraction = if (isLoading && totalAddons > 0) {
+        (completedAddons.toFloat() / totalAddons.toFloat()).coerceIn(0.12f, 0.96f)
+    } else if (isLoading) {
+        0.25f
+    } else {
+        1f
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = liveProgressFraction,
+        animationSpec = tween(220),
+        label = "desktopStreamSearchProgress"
+    )
+
+    val pickerSubtitle = when {
+        isLoading && totalAddons > 0 ->
+            "Prohledáno $completedAddons/$totalAddons doplňků  •  nalezeno ${allStreams.size} streamů"
+        isLoading -> "Prohledávám aktivní doplňky…"
+        pickerMode == StreamPickerMode.PLAY ->
+            if (activeFilter == StreamQuickFilter.ALL && activeAddonId == null) {
+                "Vyberte stream k přehrání (${displayedStreams.size} zdrojů)"
+            } else {
+                "Zobrazeno ${displayedStreams.size} z ${allStreams.size} zdrojů"
+            }
+        pickerMode == StreamPickerMode.DOWNLOAD_SINGLE ->
+            "Vyberte stream, který chcete stáhnout offline (${displayedStreams.size} zdrojů)"
+        pickerMode is StreamPickerMode.DOWNLOAD_SEASON_BATCH ->
             "Vyberte vzorový stream pro ${pickerMode.episodesToDownload.size} dílů — ostatní díly se spárují automaticky"
-        }
-        is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> if (isLoading) {
-            "Hledám alternativní zdroje pro offline stažení..."
-        } else {
-            "Vyberte zdroj pro spuštění offline stahování (${filteredStreams.size} zdrojů)"
-        }
+        else ->
+            "Vyberte zdroj pro spuštění offline stahování (${displayedStreams.size} zdrojů)"
     }
 
     val primaryActionText = when (pickerMode) {
@@ -1703,6 +1767,9 @@ fun TvStreamPickerOverlay(
         is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> "Použít vzor"
         is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> "Stáhnout"
     }
+
+    val activeFilterIdx = visibleFilters.indexOf(activeFilter).coerceAtLeast(0)
+    val showAddonCycle = availableAddons.size >= 2
 
     Box(
         modifier = Modifier
@@ -1713,20 +1780,22 @@ fun TvStreamPickerOverlay(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(max = 820.dp)
+                .widthIn(max = 920.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 40.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 40.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Header Row: Title + Status + Close Button
+            // 1. Header Row: Title + Live Addon Status + Close Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = "${currentDetail.summary.title}$episodeSubtitle",
@@ -1739,7 +1808,9 @@ fun TvStreamPickerOverlay(
                     Text(
                         text = pickerSubtitle,
                         color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -1756,7 +1827,7 @@ fun TvStreamPickerOverlay(
                                 KeyEvent.KEYCODE_DPAD_LEFT,
                                 KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                 KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    runCatching { filterFocusRequesters[activeFilter.ordinal].requestFocus() }
+                                    runCatching { filterFocusRequesters[activeFilterIdx].requestFocus() }
                                     true
                                 }
                                 else -> false
@@ -1765,32 +1836,131 @@ fun TvStreamPickerOverlay(
                 )
             }
 
-            // 2. Filter Chips Row
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(animatedProgress)
+                            .background(Color.White.copy(alpha = 0.85f))
+                    )
+                }
+            }
+
+            // 2. Dynamic Filter Chips + Addon Filter (when 2+ addons) + Sort Switcher
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StreamFilterMode.entries.forEachIndexed { idx, mode ->
-                    val isSelected = activeFilter == mode
-                    Surface(
-                        onClick = { activeFilter = mode },
-                        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = if (isSelected) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
-                            contentColor = Color.White,
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = Color.Black
-                        ),
-                        border = ClickableSurfaceDefaults.border(
-                            border = if (isSelected) {
-                                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)))
-                            } else {
-                                Border.None
-                            }
-                        ),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    visibleFilters.forEachIndexed { idx, filter ->
+                        val isSelected = activeFilter == filter
+                        val count = filterCounts[filter] ?: 0
+                        val chipLabel = if (addonFilteredStreams.isNotEmpty()) "${filter.label} ($count)" else filter.label
+                        DesktopStreamPickerPill(
+                            label = chipLabel,
+                            selected = isSelected,
+                            onClick = { activeFilter = filter },
+                            modifier = Modifier
+                                .focusRequester(filterFocusRequesters[idx])
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            runCatching { closeButtonFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (displayedStreams.isNotEmpty()) {
+                                                runCatching { firstStreamFocusRequester.requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            if (idx > 0) runCatching { filterFocusRequesters[idx - 1].requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            if (idx < visibleFilters.lastIndex) {
+                                                runCatching { filterFocusRequesters[idx + 1].requestFocus() }
+                                            } else if (showAddonCycle) {
+                                                runCatching { addonFilterFocusRequester.requestFocus() }
+                                            } else {
+                                                runCatching { sortButtonFocusRequester.requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showAddonCycle) {
+                        val activeAddonLabel = availableAddons.firstOrNull { it.first == activeAddonId }?.second ?: "Vše"
+                        DesktopStreamPickerPill(
+                            label = "Zdroj: $activeAddonLabel",
+                            selected = activeAddonId != null,
+                            icon = KelpIconType.FILTER,
+                            onClick = {
+                                val ids: List<String?> = listOf(null) + availableAddons.map { it.first }
+                                val curIdx = ids.indexOf(activeAddonId).coerceAtLeast(0)
+                                activeAddonId = ids[(curIdx + 1) % ids.size]
+                            },
+                            modifier = Modifier
+                                .focusRequester(addonFilterFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            runCatching { closeButtonFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (displayedStreams.isNotEmpty()) {
+                                                runCatching { firstStreamFocusRequester.requestFocus() }
+                                            }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { filterFocusRequesters.last().requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            runCatching { sortButtonFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                    }
+
+                    DesktopStreamPickerPill(
+                        label = "Řadit: ${sortMode.label}",
+                        selected = sortMode != StreamSortMode.RECOMMENDED,
+                        icon = KelpIconType.SORT,
+                        onClick = {
+                            val modes = StreamSortMode.entries
+                            controller.setStreamPickerSortMode(modes[(sortMode.ordinal + 1) % modes.size])
+                        },
                         modifier = Modifier
-                            .focusRequester(filterFocusRequesters[idx])
+                            .focusRequester(sortButtonFocusRequester)
                             .onPreviewKeyEvent { event ->
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                 when (event.nativeKeyEvent.keyCode) {
@@ -1799,39 +1969,29 @@ fun TvStreamPickerOverlay(
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                        if (filteredStreams.isNotEmpty()) {
-                                            runCatching { streamItemRequesters[0].requestFocus() }
+                                        if (displayedStreams.isNotEmpty()) {
+                                            runCatching { firstStreamFocusRequester.requestFocus() }
                                         }
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        if (idx > 0) {
-                                            runCatching { filterFocusRequesters[idx - 1].requestFocus() }
+                                        if (showAddonCycle) {
+                                            runCatching { addonFilterFocusRequester.requestFocus() }
+                                        } else {
+                                            runCatching { filterFocusRequesters.last().requestFocus() }
                                         }
                                         true
                                     }
-                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        if (idx < StreamFilterMode.entries.lastIndex) {
-                                            runCatching { filterFocusRequesters[idx + 1].requestFocus() }
-                                        }
-                                        true
-                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                     else -> false
                                 }
                             }
-                    ) {
-                        Text(
-                            text = mode.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+                    )
                 }
             }
 
-            // 3. Streams List
-            if (isLoading && filteredStreams.isEmpty()) {
+            // 3. Streams List (clean full-width rows — zero per-row Offline download buttons!)
+            if (isLoading && displayedStreams.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1839,12 +1999,12 @@ fun TvStreamPickerOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Hledám dostupné streamy...",
+                        text = "Hledám dostupné streamy…",
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 15.sp
                     )
                 }
-            } else if (filteredStreams.isEmpty()) {
+            } else if (displayedStreams.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1852,7 +2012,7 @@ fun TvStreamPickerOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (streams.isEmpty()) {
+                        text = if (allStreams.isEmpty()) {
                             "Žádné streamy nebyly nalezeny. Zkontrolujte nainstalované doplňky v Nastavení."
                         } else {
                             "Žádný stream neodpovídá zvolenému filtru (${activeFilter.label})."
@@ -1864,78 +2024,81 @@ fun TvStreamPickerOverlay(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    itemsIndexed(filteredStreams, key = { i, s -> "${s.id}_$i" }) { index, stream ->
+                    itemsIndexed(displayedStreams, key = { i, s -> "${s.sourceAddonId}_${s.id}_$i" }) { index, stream ->
                         val isOfflineCopy = stream.sourceAddonId == "kelp_offline"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TvMonochromeStreamListItem(
-                                stream = stream,
-                                actionLabel = if (isOfflineCopy) "Přehrát offline" else primaryActionText,
-                                isOfflinePinned = isOfflineCopy,
-                                onClick = { controller.onStreamSelectedInPicker(stream) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(streamItemRequesters[index])
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                                        when (event.nativeKeyEvent.keyCode) {
-                                            KeyEvent.KEYCODE_DPAD_UP -> {
-                                                if (index > 0) {
-                                                    runCatching { streamItemRequesters[index - 1].requestFocus() }
-                                                } else {
-                                                    runCatching { filterFocusRequesters[activeFilter.ordinal].requestFocus() }
-                                                }
+                        val isTopRecommended = !isOfflineCopy && stream.id == topRecommendedStreamId
+                        DesktopRichStreamCard(
+                            stream = stream,
+                            actionLabel = if (isOfflineCopy) "Přehrát offline" else primaryActionText,
+                            isOfflinePinned = isOfflineCopy,
+                            isTopRecommended = isTopRecommended,
+                            onInspected = { inspectedStream = stream },
+                            onClick = { controller.onStreamSelectedInPicker(stream) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (index == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            if (index == 0) {
+                                                runCatching { filterFocusRequesters[activeFilterIdx].requestFocus() }
                                                 true
-                                            }
-                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                                if (index < filteredStreams.lastIndex) {
-                                                    runCatching { streamItemRequesters[index + 1].requestFocus() }
-                                                }
-                                                true
-                                            }
-                                            else -> false
+                                            } else false
                                         }
-                                    }
-                            )
-
-                            if (pickerMode == StreamPickerMode.PLAY && !isOfflineCopy) {
-                                Surface(
-                                    onClick = {
-                                        controller.enqueueDownloadFromDetail(
-                                            stream = stream,
-                                            season = currentDetail.selectedSeason,
-                                            episode = currentDetail.selectedEpisode
-                                        )
-                                        controller.closeStreamSelectModal()
-                                    },
-                                    shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
-                                    colors = ClickableSurfaceDefaults.colors(
-                                        containerColor = Color.White.copy(alpha = 0.09f),
-                                        contentColor = Color.White,
-                                        focusedContainerColor = Color.White,
-                                        focusedContentColor = Color.Black
-                                    ),
-                                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        KelpIcon(KelpIconType.DOWNLOAD, color = LocalContentColor.current, size = 14.dp)
-                                        Text(text = "Offline", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> index == displayedStreams.lastIndex
+                                        else -> false
                                     }
                                 }
-                            }
+                        )
+                    }
+                }
+
+                // 4. Full Unwrapped Filename & Technical Inspector Footer (updates on hover or keyboard focus)
+                inspectedStream?.let { current ->
+                    val fTags = current.resolvedTags()
+                    val isOff = current.sourceAddonId == "kelp_offline"
+                    val techMeta = buildList {
+                        if (!isOff && current.sourceAddonName.isNotBlank()) add(current.sourceAddonName)
+                        if (fTags.container.isNotBlank()) add(fTags.container)
+                        if (current.externalSubtitles.isNotEmpty()) {
+                            add("${current.externalSubtitles.size} ext. titulků")
+                        }
+                        if (current.isVeryHighBitrate) add("Vysoký bitrate — vyžaduje rychlé připojení")
+                    }.joinToString("  •  ")
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF101010))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = current.title,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (techMeta.isNotBlank()) {
+                            Text(
+                                text = techMeta,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -1946,77 +2109,266 @@ fun TvStreamPickerOverlay(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvMonochromeStreamListItem(
-    stream: ResolvedStream,
-    actionLabel: String = "Přehrát",
-    isOfflinePinned: Boolean = false,
+private fun DesktopStreamPickerPill(
+    label: String,
+    selected: Boolean,
+    icon: KelpIconType? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val combined = "${stream.title} ${stream.quality} ${stream.resolution} ${stream.codecs} ${stream.language}".lowercase()
-    val is4K = combined.contains("2160") || combined.contains("4k") || combined.contains("uhd")
-    val is1080p = combined.contains("1080") || combined.contains("fhd")
-    val isHdr = combined.contains("hdr") || combined.contains("dv") || combined.contains("dolby")
-    val isHevc = combined.contains("hevc") || combined.contains("x265") || combined.contains("h265")
-    val isCz = combined.contains("cz") || combined.contains("sk") || combined.contains("dab")
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.07f),
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = if (selected) {
+                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)), shape = RoundedCornerShape(6.dp))
+            } else {
+                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)), shape = RoundedCornerShape(6.dp))
+            },
+            focusedBorder = Border.None
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                KelpIcon(icon = icon, color = LocalContentColor.current, size = 12.dp)
+            }
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
 
-    val resolutionTag = when {
-        isOfflinePinned -> "OFFLINE • ULOŽENO V APLIKACI"
-        is4K -> "4K UHD"
-        is1080p -> "1080p"
-        stream.resolution.isNotBlank() -> stream.resolution
-        else -> "AUTO"
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DesktopRichStreamCard(
+    stream: ResolvedStream,
+    actionLabel: String = "Přehrát",
+    isOfflinePinned: Boolean = false,
+    isTopRecommended: Boolean = false,
+    onInspected: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tags = remember(stream) { stream.resolvedTags() }
+    val resolutionText = if (isOfflinePinned) "OFFLINE" else tags.shortResolutionLabel
+    val sourceSubText = when {
+        isOfflinePinned -> "ULOŽENO"
+        tags.sourceBadge.isNotBlank() -> tags.sourceBadge.uppercase()
+        tags.container.isNotBlank() -> tags.container
+        else -> ""
     }
 
-    val detailsLine = buildList {
-        add(resolutionTag)
-        if (isCz) add("CZ / SK")
-        if (isHdr) add("HDR")
-        if (isHevc) add("HEVC")
-        if (stream.sizeLabel.isNotBlank()) add(stream.sizeLabel)
-        if (!isOfflinePinned && stream.sourceAddonName.isNotBlank()) add(stream.sourceAddonName)
-    }.joinToString("  •  ")
+    val badges = remember(tags, isOfflinePinned, isTopRecommended) {
+        buildList<Pair<String, Boolean>> {
+            if (isOfflinePinned) {
+                add("V ZAŘÍZENÍ" to true)
+            }
+            val langBadge = tags.primaryLanguageBadge
+            if (langBadge.isNotBlank()) {
+                add(langBadge to (tags.hasCzOrSkAudio || tags.hasCzOrSkSubtitles))
+            }
+            if (isTopRecommended) {
+                add("DOPORUČENO" to false)
+            }
+            if (tags.isLowQualityCam) {
+                add("NÍZKÁ KVALITA" to false)
+            }
+            if (tags.is3D) {
+                add("3D" to false)
+            }
+            if (tags.hdrDisplayLabel.isNotBlank()) {
+                add(tags.hdrDisplayLabel to false)
+            }
+            if (tags.videoCodec.isNotBlank()) {
+                val codecLabel = if (tags.bitDepth == "10bit" || tags.bitDepth == "12bit") {
+                    "${tags.videoCodec} ${tags.bitDepth}"
+                } else {
+                    tags.videoCodec
+                }
+                add(codecLabel to false)
+            }
+            if (tags.audioDisplayLabel.isNotBlank()) {
+                add(tags.audioDisplayLabel to false)
+            }
+            tags.editions.firstOrNull()?.let { add(it.uppercase() to false) }
+        }
+    }
 
-    ListItem(
-        selected = isOfflinePinned,
+    val bitrateLabel = stream.estimatedBitrateMbps?.let { MediaTagParser.formatBitrateMbps(it) }
+    val cardShape = RoundedCornerShape(9.dp)
+
+    Surface(
         onClick = onClick,
-        leadingContent = if (isOfflinePinned) {
-            {
-                KelpIcon(
-                    icon = KelpIconType.OFFLINE_CHECK,
-                    color = LocalContentColor.current,
-                    size = 18.dp
+        shape = ClickableSurfaceDefaults.shape(cardShape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (isOfflinePinned) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.06f),
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                BorderStroke(1.dp, if (isOfflinePinned) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.10f)),
+                shape = cardShape
+            ),
+            focusedBorder = Border.None
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier
+    ) {
+        val primaryFg = LocalContentColor.current
+        val isHighlighted = primaryFg == Color.Black
+        val secondaryFg = primaryFg.copy(alpha = 0.65f)
+        val dividerColor = primaryFg.copy(alpha = 0.14f)
+
+        LaunchedEffect(isHighlighted) {
+            if (isHighlighted) onInspected()
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Left Resolution & Source Block
+            Column(
+                modifier = Modifier.width(72.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (isOfflinePinned) {
+                    KelpIcon(KelpIconType.OFFLINE_CHECK, color = primaryFg, size = 16.dp)
+                }
+                Text(
+                    text = resolutionText,
+                    color = primaryFg,
+                    fontSize = if (isOfflinePinned) 11.sp else 15.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+                if (sourceSubText.isNotBlank()) {
+                    Text(
+                        text = sourceSubText,
+                        color = secondaryFg,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(34.dp)
+                    .background(dividerColor)
+            )
+
+            // Middle: Structured Tag Badges + Clean Filename/Addon Line
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (badges.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        badges.take(7).forEach { (badgeText, emphasized) ->
+                            val bg = when {
+                                emphasized && isHighlighted -> Color.Black
+                                emphasized -> Color.White
+                                isHighlighted -> Color.Black.copy(alpha = 0.10f)
+                                else -> Color.White.copy(alpha = 0.12f)
+                            }
+                            val fg = when {
+                                emphasized && isHighlighted -> Color.White
+                                emphasized -> Color.Black
+                                isHighlighted -> Color.Black
+                                else -> Color.White.copy(alpha = 0.90f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(bg)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    color = fg,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (emphasized) FontWeight.Black else FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val subLine = if (!isOfflinePinned && stream.sourceAddonName.isNotBlank()) {
+                    "${stream.title}  •  ${stream.sourceAddonName}"
+                } else {
+                    stream.title
+                }
+                Text(
+                    text = subLine,
+                    color = secondaryFg,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        } else null,
-        headlineContent = {
-            Text(
-                text = stream.title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        supportingContent = {
-            Text(
-                text = detailsLine,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        trailingContent = {
-            Text(
-                text = actionLabel,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        colors = tvMonochromeListItemColors(),
-        scale = ListItemDefaults.scale(focusedScale = 1.0f),
-        modifier = modifier
-    )
+
+            // Right: File Size + Estimated Bitrate / Action
+            Column(
+                modifier = Modifier.widthIn(min = 90.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stream.sizeLabel.ifBlank { actionLabel },
+                    color = primaryFg,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                val secondRight = when {
+                    bitrateLabel != null -> bitrateLabel
+                    stream.sizeLabel.isNotBlank() -> actionLabel
+                    else -> ""
+                }
+                if (secondRight.isNotBlank()) {
+                    Text(
+                        text = secondRight,
+                        color = secondaryFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)

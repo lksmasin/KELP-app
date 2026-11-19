@@ -127,7 +127,8 @@ class ParallelStreamSearchOrchestrator(
                             seasonNumber = request.seasonNumber ?: 0,
                             episodeNumber = request.episodeNumber ?: 0,
                             preferences = filterPreferences,
-                            trustedIdResolvedSources = trustedStremioIds
+                            trustedIdResolvedSources = trustedStremioIds,
+                            runtimeMinutes = request.runtimeMinutes
                         )
                         if (validPriority.isNotEmpty() || searchPlan.fallbackQueries.isEmpty()) {
                             priorityHits
@@ -150,7 +151,8 @@ class ParallelStreamSearchOrchestrator(
                             seasonNumber = request.seasonNumber ?: 0,
                             episodeNumber = request.episodeNumber ?: 0,
                             preferences = filterPreferences,
-                            trustedIdResolvedSources = trustedStremioIds
+                            trustedIdResolvedSources = trustedStremioIds,
+                            runtimeMinutes = request.runtimeMinutes
                         )
                         send(
                             StreamSearchUpdate(

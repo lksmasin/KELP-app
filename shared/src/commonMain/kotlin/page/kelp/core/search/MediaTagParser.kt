@@ -1,19 +1,147 @@
 package page.kelp.core.search
 
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToInt
+
+@Serializable
+enum class StreamSourceTier(
+    val rank: Int,
+    val badgeLabel: String,
+    val isLowQualityCam: Boolean = false
+) {
+    REMUX(rank = 7, badgeLabel = "REMUX"),
+    BLURAY(rank = 6, badgeLabel = "BluRay"),
+    WEB_DL(rank = 5, badgeLabel = "WEB-DL"),
+    WEB_RIP(rank = 4, badgeLabel = "WEBRip"),
+    BDRIP(rank = 4, badgeLabel = "BDRip"),
+    HDTV(rank = 3, badgeLabel = "HDTV"),
+    DVDRIP(rank = 2, badgeLabel = "DVDRip"),
+    UNKNOWN(rank = 0, badgeLabel = ""),
+    CAM_TS(rank = -5, badgeLabel = "CAM", isLowQualityCam = true)
+}
+
+@Serializable
+enum class StreamSortMode(val label: String) {
+    RECOMMENDED("Doporučené"),
+    RESOLUTION("Rozlišení"),
+    LANGUAGE("Jazyk CZ/SK"),
+    SIZE_DESC("Velikost ↓"),
+    SIZE_ASC("Velikost ↑")
+}
+
+@Serializable
+enum class StreamQuickFilter(val label: String) {
+    ALL("Vše"),
+    CZ_DUB("CZ dabing"),
+    CZ_SK("CZ / SK"),
+    UHD_4K("4K"),
+    FHD_1080P("1080p"),
+    HDR_DV("HDR / DV");
+
+    fun matches(tags: MediaTags, isOfflineCopy: Boolean = false): Boolean {
+        if (isOfflineCopy) return true
+        return when (this) {
+            ALL -> true
+            CZ_DUB -> tags.hasCzAudio
+            CZ_SK -> tags.hasCzOrSkAudio || tags.hasCzOrSkSubtitles
+            UHD_4K -> tags.resolutionRank >= 5
+            FHD_1080P -> tags.resolutionRank == 3
+            HDR_DV -> tags.isHdr
+        }
+    }
+}
 
 @Serializable
 data class MediaTags(
     val resolution: String = "?",
     val quality: String = "?",
     val codecs: String = "?",
-    val language: String = "?"
+    val language: String = "?",
+    val sourceTier: StreamSourceTier = StreamSourceTier.UNKNOWN,
+    val sourceDisplayLabel: String = "",
+    val videoCodec: String = "",
+    val bitDepth: String = "",
+    val hdrTags: List<String> = emptyList(),
+    val audioCodec: String = "",
+    val audioChannels: String = "",
+    val audioLanguages: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList(),
+    val isMultiLanguage: Boolean = false,
+    val isDualAudio: Boolean = false,
+    val editions: List<String> = emptyList(),
+    val is3D: Boolean = false,
+    val container: String = ""
 ) {
-    val isHdr: Boolean
-        get() {
-            val upper = codecs.uppercase()
-            return upper.contains("HDR") || upper.contains("DV") || upper.contains("VISION") || upper.contains("HLG")
+    val resolutionRank: Int
+        get() = MediaTagParser.resolutionRank(resolution)
+
+    val shortResolutionLabel: String
+        get() = when {
+            resolution.contains("4320") -> "8K"
+            resolution.contains("2160") -> "4K"
+            resolution.contains("1440") -> "2K"
+            resolution.contains("1080") -> "1080p"
+            resolution.contains("720") -> "720p"
+            resolution.contains("576") || resolution.contains("480") || resolution.contains("360") -> "SD"
+            else -> "?"
         }
+
+    val isHdr: Boolean
+        get() = hdrTags.isNotEmpty() || run {
+            val upper = codecs.uppercase()
+            upper.contains("HDR") || upper.contains("DOLBY VISION") || upper.contains("HLG")
+        }
+
+    val isDolbyVision: Boolean
+        get() = hdrTags.any { it.equals("DV", ignoreCase = true) }
+
+    val isLowQualityCam: Boolean
+        get() = sourceTier.isLowQualityCam
+
+    val hasCzAudio: Boolean
+        get() = "CZ" in audioLanguages
+
+    val hasSkAudio: Boolean
+        get() = "SK" in audioLanguages
+
+    val hasCzOrSkAudio: Boolean
+        get() = hasCzAudio || hasSkAudio
+
+    val hasCzSubtitles: Boolean
+        get() = "CZ" in subtitleLanguages
+
+    val hasSkSubtitles: Boolean
+        get() = "SK" in subtitleLanguages
+
+    val hasCzOrSkSubtitles: Boolean
+        get() = hasCzSubtitles || hasSkSubtitles
+
+    val primaryLanguageBadge: String
+        get() = when {
+            hasCzAudio && hasSkAudio -> "CZ+SK DAB"
+            hasCzAudio && "EN" in audioLanguages -> "CZ+EN"
+            hasCzAudio -> "CZ DAB"
+            hasSkAudio && "EN" in audioLanguages -> "SK+EN"
+            hasSkAudio -> "SK DAB"
+            hasCzSubtitles && hasSkSubtitles -> "CZ/SK TIT"
+            hasCzSubtitles -> if ("EN" in audioLanguages) "EN • CZ TIT" else "CZ TIT"
+            hasSkSubtitles -> if ("EN" in audioLanguages) "EN • SK TIT" else "SK TIT"
+            isMultiLanguage -> "MULTI"
+            audioLanguages.isNotEmpty() -> audioLanguages.take(2).joinToString("+")
+            subtitleLanguages.isNotEmpty() -> "${subtitleLanguages.first()} TIT"
+            else -> ""
+        }
+
+    val hdrDisplayLabel: String
+        get() = hdrTags.joinToString(" / ")
+
+    val audioDisplayLabel: String
+        get() = listOf(audioCodec, audioChannels)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+
+    val sourceBadge: String
+        get() = sourceDisplayLabel.ifBlank { sourceTier.badgeLabel }
 
     fun formattedQualityLabel(): String =
         listOf(resolution, quality, codecs).filter { it != "?" && it.isNotBlank() }.joinToString(" ")
@@ -21,82 +149,391 @@ data class MediaTags(
 
 object MediaTagParser {
 
+    // Token boundary lookarounds that treat underscores, dots, slashes, dashes, brackets, spaces, and emojis as separators.
+    private const val LB = "(?<![A-Za-z0-9])"
+    private const val RB = "(?![A-Za-z0-9])"
+
+    private val TRAILING_CONTAINER_REGEX = Regex(
+        """\.(mkv|mp4|avi|m4v|mov|wmv|flv|webm|mpg|mpeg|ts|m2ts|3gp)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val RESOLUTION_REGEX = Regex(
-        """(?:\b(2160p|1080p|720p|480p|4320p)\b|\b(4k)\b|\b(UHD)\b|\b(FHD)\b|\b(HD)\b)""",
+        """$LB(?:(4320p|8k)|(2160p|4k|uhd|3840x2160)|(1440p|2k|2560x1440)|(1080p|1080i|fhd|full[- .]?hd|1920x1080)|(720p|1280x720)|(576p|480p|360p|sd))$RB""",
         RegexOption.IGNORE_CASE
     )
 
-    private val QUALITY_REGEX = Regex(
-        """(WEB[- ]?(?:DL|Rip)|Blu[- ]?Ray|BD(?:Rip|Remux)?|DVDRip|DVD|HDRip|CAM|HDCAM|TS|HDTS|SATRip|TVRip|WEB|Remux|BRRip)""",
+    // Standalone "HD" matched only as fallback when not part of HDTV/HDR/HDCAM/HDTS/HDRip/DTS-HD/TrueHD
+    private val STANDALONE_HD_REGEX = Regex(
+        """(?<![A-Za-z0-9-])HD(?![A-Za-z0-9-])""",
         RegexOption.IGNORE_CASE
     )
 
-    private val CODEC_REGEX = Regex(
-        """(HEVC|H\.265|H265|x265|AV1|H\.264|H264|x264|VP9|MPEG-2|MPEG2|VC-1|VC1)""",
+    // Source/release tier patterns with strict token boundaries (never matches "TS" inside "Ghosts" or "Presents")
+    private val REMUX_REGEX = Regex("""$LB(?:bd[- .]?remux|uhd[- .]?remux|remux)$RB""", RegexOption.IGNORE_CASE)
+    private val BLURAY_REGEX = Regex("""$LB(?:blu[- .]?ray|bd50|bd25)$RB""", RegexOption.IGNORE_CASE)
+    private val BDRIP_REGEX = Regex("""$LB(?:bd[- .]?rip|br[- .]?rip)$RB""", RegexOption.IGNORE_CASE)
+    private val WEB_DL_REGEX = Regex("""$LB(?:web[- .]?dl|webdl)$RB""", RegexOption.IGNORE_CASE)
+    private val WEB_RIP_REGEX = Regex("""$LB(?:web[- .]?rip|webrip)$RB""", RegexOption.IGNORE_CASE)
+    private val WEB_STREAM_HINT_REGEX = Regex("""$LB(?:amzn|nf|netflix|dsnp|atvp|hmax|max|pmtp|hulu|it|itunes|vudu|ma)\s*[.\-_ ]+\s*web$RB|$LB(?:web)$RB""", RegexOption.IGNORE_CASE)
+    private val HDTV_REGEX = Regex("""$LB(?:hdtv|pdtv|sat[- .]?rip|tv[- .]?rip|dvb[- .]?rip)$RB""", RegexOption.IGNORE_CASE)
+    private val HDRIP_REGEX = Regex("""$LB(?:hd[- .]?rip)$RB""", RegexOption.IGNORE_CASE)
+    private val DVDRIP_REGEX = Regex("""$LB(?:dvd[- .]?rip|dvd5|dvd9|dvd)$RB""", RegexOption.IGNORE_CASE)
+    private val CAM_TS_REGEX = Regex(
+        """$LB(?:hd[- .]?cam|cam[- .]?rip|cam|hd[- .]?ts|telesync|telecine|ts[- .]?rip|ts|dvd[- .]?scr|screener|scr|kinorip|workprint|r5)$RB""",
         RegexOption.IGNORE_CASE
     )
 
-    private val BIT_DEPTH_REGEX = Regex("""(8bit|10bit|12bit)""", RegexOption.IGNORE_CASE)
-
-    private val HDR_REGEX = Regex("""(HDR10\+?|HDR|HLG|Dolby[ .-]?Vision|\bDV\b)""", RegexOption.IGNORE_CASE)
-
-    private val AUDIO_REGEX = Regex(
-        """(Atmos|TrueHD|DTS[- ]?HD|DTS|DDP|\bDD\b|EAC3|AC3|AAC|FLAC|MP3|2\.0|5\.1|7\.1)""",
+    // Legacy compatibility match order for `MediaTags.quality`
+    private val LEGACY_QUALITY_REGEX = Regex(
+        """$LB(WEB[- ]?(?:DL|Rip)|Blu[- ]?Ray|BD(?:Rip|Remux)?|DVDRip|DVD|HDRip|HDCAM|CAMRip|CAM|HDTS|TELESYNC|TS|SATRip|TVRip|HDTV|WEB|Remux|BRRip)$RB""",
         RegexOption.IGNORE_CASE
     )
 
-    private val LANG_REGEX = Regex(
-        """(\bCZ(?:SUB|SUBS|TITULKY|DAB|DABING|DUB|DUBB?ED)?\b|\bCZE?\b|\bCESKY\b|\bSK(?:SUB|SUBS|TITULKY|DAB|DABING|DUB|DUBB?ED)?\b|\bSLOVAK\b|\bEN(?:G|GLISH)?(?:SUB|SUBS|DUB|DUBB?ED)?\b|\bMULTI\b|\bPL\b|\bDE\b|\bES\b|\bIT\b)""",
+    // Video codecs & bit depth
+    private val AV1_REGEX = Regex("""${LB}av1$RB""", RegexOption.IGNORE_CASE)
+    private val HEVC_REGEX = Regex("""$LB(?:hevc|h\.?265|x265)$RB""", RegexOption.IGNORE_CASE)
+    private val AVC_REGEX = Regex("""$LB(?:avc|h\.?264|x264)$RB""", RegexOption.IGNORE_CASE)
+    private val VP9_REGEX = Regex("""${LB}vp9$RB""", RegexOption.IGNORE_CASE)
+    private val MPEG2_REGEX = Regex("""$LB(?:mpeg[- .]?2|vc[- .]?1)$RB""", RegexOption.IGNORE_CASE)
+    private val XVID_REGEX = Regex("""$LB(?:xvid|divx)$RB""", RegexOption.IGNORE_CASE)
+    private val BIT_DEPTH_REGEX = Regex("""$LB(12|10|8)[- ]?bit$RB|${LB}hi10p$RB""", RegexOption.IGNORE_CASE)
+
+    // Dynamic Range / HDR — strict token boundaries so DVDRip, DVD, HDRip, Dolby Digital NEVER trigger HDR/DV
+    private val DOLBY_VISION_REGEX = Regex("""$LB(?:dolby[- .]?vision|dovi|dv)$RB""", RegexOption.IGNORE_CASE)
+    private val HDR10_PLUS_REGEX = Regex("""$LB(?:hdr10\+|hdr10plus|hdr10\s*plus)$RB""", RegexOption.IGNORE_CASE)
+    private val HDR10_REGEX = Regex("""${LB}hdr10$RB""", RegexOption.IGNORE_CASE)
+    private val HLG_REGEX = Regex("""${LB}hlg$RB""", RegexOption.IGNORE_CASE)
+    private val HDR_GENERIC_REGEX = Regex("""${LB}hdr$RB""", RegexOption.IGNORE_CASE)
+
+    // Audio codecs & channels
+    private val ATMOS_REGEX = Regex("""$LB(?:dolby[- .]?atmos|atmos)$RB""", RegexOption.IGNORE_CASE)
+    private val TRUEHD_REGEX = Regex("""$LB(?:true[- .]?hd)$RB""", RegexOption.IGNORE_CASE)
+    private val DTS_X_REGEX = Regex("""$LB(?:dts[- .:]?x)$RB""", RegexOption.IGNORE_CASE)
+    private val DTS_HD_REGEX = Regex("""$LB(?:dts[- .]?hd(?:[- .]?ma|[- .]?hra)?|dtshd)$RB""", RegexOption.IGNORE_CASE)
+    private val DTS_REGEX = Regex("""${LB}dts$RB""", RegexOption.IGNORE_CASE)
+    private val DDP_REGEX = Regex("""$LB(?:ddp|dd\+|e[- .]?ac[- .]?3|ec3)(?:[.\s_-]*(?:7\.1|5\.1|2\.0))?$RB""", RegexOption.IGNORE_CASE)
+    private val DD_AC3_REGEX = Regex("""$LB(?:ac[- .]?3|dolby[- .]?digital|dd)(?:[.\s_-]*(?:5\.1|2\.0))?$RB""", RegexOption.IGNORE_CASE)
+    private val FLAC_REGEX = Regex("""${LB}flac$RB""", RegexOption.IGNORE_CASE)
+    private val OPUS_REGEX = Regex("""${LB}opus$RB""", RegexOption.IGNORE_CASE)
+    private val AAC_REGEX = Regex("""${LB}aac(?:[.\s_-]*(?:5\.1|2\.0))?$RB""", RegexOption.IGNORE_CASE)
+    private val MP3_REGEX = Regex("""${LB}mp3$RB""", RegexOption.IGNORE_CASE)
+    private val AUDIO_CHANNELS_REGEX = Regex("""(?:$LB|(?<=[A-Za-z+]))(7\.1|5\.1|2\.0)(?:ch)?$RB""", RegexOption.IGNORE_CASE)
+
+    // Editions & 3D
+    private val EDITION_IMAX_REGEX = Regex("""${LB}imax$RB""", RegexOption.IGNORE_CASE)
+    private val EDITION_EXTENDED_REGEX = Regex("""$LB(?:extended(?:[- .]?cut|[- .]?edition)?)$RB""", RegexOption.IGNORE_CASE)
+    private val EDITION_DIRECTORS_REGEX = Regex("""$LB(?:director'?s[- .]?cut)$RB""", RegexOption.IGNORE_CASE)
+    private val EDITION_REMASTERED_REGEX = Regex("""${LB}remastered$RB""", RegexOption.IGNORE_CASE)
+    private val EDITION_UNCUT_REGEX = Regex("""$LB(?:uncut|unrated)$RB""", RegexOption.IGNORE_CASE)
+    private val THREE_D_REGEX = Regex("""$LB(?:3d|h[- .]?sbs|half[- .]?sbs|sbs|h[- .]?ou|half[- .]?ou)$RB""", RegexOption.IGNORE_CASE)
+
+    // Explicit subtitle language tags (parsed BEFORE bare audio language tokens!)
+    private val SUB_CZ_REGEX = Regex(
+        """$LB(?:cz[- ._]?subs?|cz[- ._]?tit(?:ulky)?|cz[- ._]?st|ceske[- ._]?titulky|cze[- ._]?subs?|(?:subs?|tit|titulky)[- ._]?cz)$RB""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUB_SK_REGEX = Regex(
+        """$LB(?:sk[- ._]?subs?|sk[- ._]?tit(?:ulky)?|sk[- ._]?st|slovenske[- ._]?titulky|slk[- ._]?subs?|(?:subs?|tit|titulky)[- ._]?sk)$RB""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUB_EN_REGEX = Regex(
+        """$LB(?:en(?:g)?[- ._]?subs?|en(?:g)?[- ._]?tit(?:ulky)?|(?:subs?|titulky)[- ._]?en(?:g)?)$RB""",
         RegexOption.IGNORE_CASE
     )
 
-    fun parse(filenameOrTitle: String): MediaTags {
-        val rawRes = RESOLUTION_REGEX.find(filenameOrTitle)?.value.orEmpty()
-        val rawQual = QUALITY_REGEX.find(filenameOrTitle)?.value.orEmpty()
+    // Explicit dub/audio language tags
+    private val DUB_CZ_REGEX = Regex(
+        """$LB(?:cz[- ._]?dab(?:ing)?|cz[- ._]?dub(?:b?ed)?|cz[- ._]?audio|cesky[- ._]?dabing|dabing[- ._]?cz|czdab|czdub)$RB""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DUB_SK_REGEX = Regex(
+        """$LB(?:sk[- ._]?dab(?:ing)?|sk[- ._]?dub(?:b?ed)?|sk[- ._]?audio|slovensky[- ._]?dabing|dabing[- ._]?sk|skdab|skdub)$RB""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DUB_EN_REGEX = Regex(
+        """$LB(?:en(?:g)?[- ._]?dub(?:b?ed)?|en(?:g)?[- ._]?audio)$RB""",
+        RegexOption.IGNORE_CASE
+    )
 
-        val codecTokens = mutableListOf<String>()
-        CODEC_REGEX.findAll(filenameOrTitle).forEach { codecTokens.add(it.value) }
-        BIT_DEPTH_REGEX.findAll(filenameOrTitle).forEach { codecTokens.add(it.value) }
-        HDR_REGEX.findAll(filenameOrTitle).forEach { codecTokens.add(it.value) }
-        AUDIO_REGEX.findAll(filenameOrTitle).forEach { codecTokens.add(it.value) }
+    // Bare standalone language tokens (evaluated on text with explicit subtitle spans masked out)
+    private val BARE_CZ_REGEX = Regex("""$LB(?:cz|cze|ces|cesky|cestina|czech)$RB""", RegexOption.IGNORE_CASE)
+    private val BARE_SK_REGEX = Regex("""$LB(?:sk|slk|slo|slovak|slovensky|slovencina)$RB""", RegexOption.IGNORE_CASE)
+    private val BARE_EN_REGEX = Regex("""$LB(?:en|eng|english)$RB""", RegexOption.IGNORE_CASE)
+    private val BARE_OTHER_LANG_REGEX = Regex(
+        """$LB(pl|pol|de|ger|fr|fre|es|spa|it|ita|jp|jpn|ua|ukr|ru|rus|hu|hun)$RB""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MULTI_REGEX = Regex("""$LB(?:multi|multilang)$RB""", RegexOption.IGNORE_CASE)
+    private val DUAL_AUDIO_REGEX = Regex("""$LB(?:dual[- .]?audio|dual)$RB""", RegexOption.IGNORE_CASE)
+    private val GENERIC_CZ_DABING_REGEX = Regex("""$LB(?:dabing|dabovano)$RB""", RegexOption.IGNORE_CASE)
+    private val GENERIC_CZ_TITULKY_REGEX = Regex("""${LB}titulky$RB""", RegexOption.IGNORE_CASE)
 
-        val seenUpper = mutableSetOf<String>()
-        val codecsJoined = codecTokens.filter { seenUpper.add(it.uppercase()) }.joinToString(" ")
+    fun parse(
+        filenameOrTitle: String,
+        extraMetadata: String = "",
+        externalSubtitleLanguages: List<String> = emptyList()
+    ): MediaTags {
+        val rawCombined = if (extraMetadata.isBlank()) {
+            filenameOrTitle
+        } else {
+            "$filenameOrTitle $extraMetadata"
+        }
 
-        val rawLangs = LANG_REGEX.findAll(filenameOrTitle).map { it.value.uppercase() }.toList()
+        // 1. Extract trailing video container first so `.ts` extension is never misread as Telesync (TS)
+        val containerMatch = TRAILING_CONTAINER_REGEX.find(filenameOrTitle.trim())
+        val container = containerMatch?.groupValues?.get(1)?.uppercase().orEmpty()
+        val cleanedPrimary = if (containerMatch != null) {
+            filenameOrTitle.trim().removeRange(containerMatch.range)
+        } else {
+            filenameOrTitle
+        }
+        val combinedWithoutExt = if (extraMetadata.isBlank()) {
+            cleanedPrimary
+        } else {
+            "$cleanedPrimary $extraMetadata"
+        }
+        val asciiText = QueryNormalizer.stripDiacritics(combinedWithoutExt)
 
-        val resolution = normalizeResolution(rawRes)
-        val quality = normalizeQuality(rawQual)
-        val language = composeLanguages(rawLangs)
+        // 2. Resolution
+        val resolution = detectResolution(asciiText)
+
+        // 3. Source / Release Tier
+        val (sourceTier, sourceDisplayLabel) = detectSourceTier(asciiText)
+        val legacyQuality = normalizeLegacyQuality(LEGACY_QUALITY_REGEX.find(asciiText)?.value.orEmpty())
+            .ifBlank { sourceDisplayLabel }
+
+        // 4. Video codec & bit depth
+        val videoCodec = when {
+            AV1_REGEX.containsMatchIn(asciiText) -> "AV1"
+            HEVC_REGEX.containsMatchIn(asciiText) -> "HEVC"
+            AVC_REGEX.containsMatchIn(asciiText) -> "H.264"
+            VP9_REGEX.containsMatchIn(asciiText) -> "VP9"
+            MPEG2_REGEX.containsMatchIn(asciiText) -> "MPEG-2"
+            XVID_REGEX.containsMatchIn(asciiText) -> "XviD"
+            else -> ""
+        }
+        val bitDepthMatch = BIT_DEPTH_REGEX.find(asciiText)
+        val bitDepth = when {
+            bitDepthMatch == null -> ""
+            bitDepthMatch.value.equals("hi10p", ignoreCase = true) -> "10bit"
+            else -> "${bitDepthMatch.groupValues[1]}bit"
+        }
+
+        // 5. HDR / Dynamic range (zero false positives from DVDRip / HDRip / Dolby Digital)
+        val hdrTags = buildList {
+            if (DOLBY_VISION_REGEX.containsMatchIn(asciiText)) add("DV")
+            when {
+                HDR10_PLUS_REGEX.containsMatchIn(asciiText) -> add("HDR10+")
+                HDR10_REGEX.containsMatchIn(asciiText) -> add("HDR10")
+                HDR_GENERIC_REGEX.containsMatchIn(asciiText) -> add("HDR")
+            }
+            if (HLG_REGEX.containsMatchIn(asciiText)) add("HLG")
+        }
+
+        // 6. Audio codec & channels
+        val hasAtmos = ATMOS_REGEX.containsMatchIn(asciiText)
+        val hasTrueHd = TRUEHD_REGEX.containsMatchIn(asciiText)
+        val hasDtsX = DTS_X_REGEX.containsMatchIn(asciiText)
+        val hasDtsHd = DTS_HD_REGEX.containsMatchIn(asciiText)
+        val hasDts = DTS_REGEX.containsMatchIn(asciiText)
+        val hasDdp = DDP_REGEX.containsMatchIn(asciiText)
+        val hasDd = DD_AC3_REGEX.containsMatchIn(asciiText)
+        val audioCodec = when {
+            hasTrueHd && hasAtmos -> "TrueHD Atmos"
+            hasAtmos && hasDdp -> "DD+ Atmos"
+            hasAtmos -> "Atmos"
+            hasTrueHd -> "TrueHD"
+            hasDtsX -> "DTS:X"
+            hasDtsHd -> "DTS-HD"
+            hasDts -> "DTS"
+            hasDdp -> "DD+"
+            hasDd -> "DD"
+            FLAC_REGEX.containsMatchIn(asciiText) -> "FLAC"
+            OPUS_REGEX.containsMatchIn(asciiText) -> "Opus"
+            AAC_REGEX.containsMatchIn(asciiText) -> "AAC"
+            MP3_REGEX.containsMatchIn(asciiText) -> "MP3"
+            else -> ""
+        }
+        val audioChannels = AUDIO_CHANNELS_REGEX.find(asciiText)?.groupValues?.get(1).orEmpty()
+
+        // 7. Editions & 3D
+        val editions = buildList {
+            if (EDITION_IMAX_REGEX.containsMatchIn(asciiText)) add("IMAX")
+            if (EDITION_EXTENDED_REGEX.containsMatchIn(asciiText)) add("Extended")
+            if (EDITION_DIRECTORS_REGEX.containsMatchIn(asciiText)) add("Director's Cut")
+            if (EDITION_REMASTERED_REGEX.containsMatchIn(asciiText)) add("Remastered")
+            if (EDITION_UNCUT_REGEX.containsMatchIn(asciiText)) add("Uncut")
+        }
+        val is3D = THREE_D_REGEX.containsMatchIn(asciiText)
+
+        // 8. Languages (Audio vs Subtitles + Emoji flags + External subtitles)
+        val audioLangs = linkedSetOf<String>()
+        val subLangs = linkedSetOf<String>()
+
+        // 8a. Flag emojis from original unicode text
+        extractEmojiFlagLanguages(rawCombined, audioLangs)
+
+        // 8b. External subtitle tracks attached by addon
+        for (extLang in externalSubtitleLanguages) {
+            normalizeExternalLangCode(extLang)?.let { subLangs.add(it) }
+        }
+
+        // 8c. Explicit subtitle tokens — mask matched spans out before scanning bare audio codes
+        var maskedForAudio = asciiText
+        if (SUB_CZ_REGEX.containsMatchIn(maskedForAudio)) {
+            subLangs.add("CZ")
+            maskedForAudio = SUB_CZ_REGEX.replace(maskedForAudio, " ")
+        }
+        if (SUB_SK_REGEX.containsMatchIn(maskedForAudio)) {
+            subLangs.add("SK")
+            maskedForAudio = SUB_SK_REGEX.replace(maskedForAudio, " ")
+        }
+        if (SUB_EN_REGEX.containsMatchIn(maskedForAudio)) {
+            subLangs.add("EN")
+            maskedForAudio = SUB_EN_REGEX.replace(maskedForAudio, " ")
+        }
+
+        // 8d. Explicit dub/audio tokens
+        if (DUB_CZ_REGEX.containsMatchIn(maskedForAudio)) {
+            audioLangs.add("CZ")
+            maskedForAudio = DUB_CZ_REGEX.replace(maskedForAudio, " ")
+        }
+        if (DUB_SK_REGEX.containsMatchIn(maskedForAudio)) {
+            audioLangs.add("SK")
+            maskedForAudio = DUB_SK_REGEX.replace(maskedForAudio, " ")
+        }
+        if (DUB_EN_REGEX.containsMatchIn(maskedForAudio)) {
+            audioLangs.add("EN")
+            maskedForAudio = DUB_EN_REGEX.replace(maskedForAudio, " ")
+        }
+
+        // 8e. Bare language tokens
+        if (BARE_CZ_REGEX.containsMatchIn(maskedForAudio)) audioLangs.add("CZ")
+        if (BARE_SK_REGEX.containsMatchIn(maskedForAudio)) audioLangs.add("SK")
+        if (BARE_EN_REGEX.containsMatchIn(maskedForAudio)) audioLangs.add("EN")
+        for (m in BARE_OTHER_LANG_REGEX.findAll(maskedForAudio)) {
+            normalizeIsoLangCode(m.groupValues[1])?.let { audioLangs.add(it) }
+        }
+
+        val isMulti = MULTI_REGEX.containsMatchIn(maskedForAudio)
+        val isDual = DUAL_AUDIO_REGEX.containsMatchIn(maskedForAudio)
+
+        // Czech standalone words like "Dabing" or "Titulky" when no explicit code accompanied them
+        if ("CZ" !in audioLangs && "SK" !in audioLangs && GENERIC_CZ_DABING_REGEX.containsMatchIn(maskedForAudio)) {
+            audioLangs.add("CZ")
+        }
+        if ("CZ" !in subLangs && "SK" !in subLangs && GENERIC_CZ_TITULKY_REGEX.containsMatchIn(maskedForAudio)) {
+            subLangs.add("CZ")
+        }
+
+        val sortedAudioLangs = audioLangs.sortedBy { langSortKey(it) }
+        val sortedSubLangs = subLangs.sortedBy { langSortKey(it) }
+        val languageSummary = composeLanguageSummary(sortedAudioLangs, sortedSubLangs, isMulti)
+
+        val codecsJoined = buildList {
+            if (videoCodec.isNotBlank()) add(videoCodec)
+            if (bitDepth.isNotBlank()) add(bitDepth)
+            addAll(hdrTags)
+            if (audioCodec.isNotBlank()) add(audioCodec)
+            if (audioChannels.isNotBlank()) add(audioChannels)
+        }.distinct().joinToString(" ")
 
         return MediaTags(
             resolution = resolution.ifEmpty { "?" },
-            quality = quality.ifEmpty { "?" },
+            quality = legacyQuality.ifEmpty { "?" },
             codecs = codecsJoined.ifEmpty { "?" },
-            language = language.ifEmpty { "?" }
+            language = languageSummary.ifEmpty { "?" },
+            sourceTier = sourceTier,
+            sourceDisplayLabel = sourceDisplayLabel,
+            videoCodec = videoCodec,
+            bitDepth = bitDepth,
+            hdrTags = hdrTags,
+            audioCodec = audioCodec,
+            audioChannels = audioChannels,
+            audioLanguages = sortedAudioLangs,
+            subtitleLanguages = sortedSubLangs,
+            isMultiLanguage = isMulti,
+            isDualAudio = isDual,
+            editions = editions,
+            is3D = is3D,
+            container = container
         )
     }
 
     fun resolutionRank(resolution: String): Int {
         val r = resolution.lowercase()
         return when {
-            r.contains("4320") || r.contains("8k") -> 5
-            r.contains("2160") || r.contains("4k") -> 4
-            r.contains("1080") -> 3
+            r.contains("4320") || r.contains("8k") -> 6
+            r.contains("2160") || r.contains("4k") || r.contains("uhd") -> 5
+            r.contains("1440") || r.contains("2k") -> 4
+            r.contains("1080") || r.contains("fhd") -> 3
             r.contains("720") -> 2
-            r.contains("480") -> 1
+            r.contains("576") || r.contains("480") || r.contains("360") || r == "sd" -> 1
             else -> 0
         }
     }
 
-    private fun normalizeResolution(raw: String): String = when (raw.uppercase()) {
-        "UHD", "4K" -> "2160p"
-        "FHD" -> "1080p"
-        "HD" -> "720p"
-        else -> raw.lowercase()
+    fun estimateBitrateMbps(sizeBytes: Long, runtimeMinutes: Int?): Double? {
+        if (sizeBytes <= 0L || runtimeMinutes == null || runtimeMinutes <= 0) return null
+        val seconds = runtimeMinutes.toDouble() * 60.0
+        val mbps = (sizeBytes.toDouble() * 8.0) / (seconds * 1_000_000.0)
+        return if (mbps in 0.1..250.0) mbps else null
     }
 
-    private fun normalizeQuality(raw: String): String {
+    fun formatBitrateMbps(mbps: Double): String {
+        val roundedTenths = (mbps * 10.0).roundToInt() / 10.0
+        return if (roundedTenths >= 100.0) {
+            "${roundedTenths.roundToInt()} Mbps"
+        } else {
+            val whole = roundedTenths.toInt()
+            val tenths = ((roundedTenths - whole) * 10.0).roundToInt().coerceIn(0, 9)
+            "$whole.$tenths Mbps"
+        }
+    }
+
+    private fun detectResolution(asciiText: String): String {
+        val match = RESOLUTION_REGEX.find(asciiText)
+        if (match != null) {
+            return when {
+                match.groupValues[1].isNotEmpty() -> "4320p"
+                match.groupValues[2].isNotEmpty() -> "2160p"
+                match.groupValues[3].isNotEmpty() -> "1440p"
+                match.groupValues[4].isNotEmpty() -> "1080p"
+                match.groupValues[5].isNotEmpty() -> "720p"
+                match.groupValues[6].isNotEmpty() -> if (match.groupValues[6].equals("576p", ignoreCase = true)) "576p" else "480p"
+                else -> ""
+            }
+        }
+        if (STANDALONE_HD_REGEX.containsMatchIn(asciiText)) return "720p"
+        return ""
+    }
+
+    private fun detectSourceTier(asciiText: String): Pair<StreamSourceTier, String> {
+        if (CAM_TS_REGEX.containsMatchIn(asciiText)) {
+            val raw = CAM_TS_REGEX.find(asciiText)?.value?.uppercase().orEmpty()
+            val label = when {
+                raw.contains("SCR") -> "SCR"
+                raw.contains("TS") || raw.contains("TELE") -> "TS"
+                else -> "CAM"
+            }
+            return StreamSourceTier.CAM_TS to label
+        }
+        return when {
+            REMUX_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.REMUX to "REMUX"
+            BLURAY_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.BLURAY to "BluRay"
+            WEB_DL_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.WEB_DL to "WEB-DL"
+            WEB_RIP_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.WEB_RIP to "WEBRip"
+            BDRIP_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.BDRIP to "BDRip"
+            HDRIP_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.BDRIP to "HDRip"
+            HDTV_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.HDTV to "HDTV"
+            WEB_STREAM_HINT_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.WEB_DL to "WEB-DL"
+            DVDRIP_REGEX.containsMatchIn(asciiText) -> StreamSourceTier.DVDRIP to "DVDRip"
+            else -> StreamSourceTier.UNKNOWN to ""
+        }
+    }
+
+    private fun normalizeLegacyQuality(raw: String): String {
         val cleaned = raw.uppercase().replace("-", "").replace(" ", "")
         return when {
             cleaned.startsWith("WEBRIP") -> "WEBRip"
@@ -106,48 +543,71 @@ object MediaTagParser {
             cleaned.startsWith("BDRIP") -> "BDRip"
             cleaned.startsWith("DVDRIP") || cleaned == "DVD" -> "DVDRip"
             cleaned.startsWith("HDRIP") -> "HDRip"
-            cleaned == "CAM" || cleaned == "HDCAM" -> cleaned
-            cleaned == "TS" || cleaned == "HDTS" -> cleaned
+            cleaned == "HDTV" -> "HDTV"
+            cleaned == "CAM" || cleaned == "HDCAM" || cleaned == "CAMRIP" -> cleaned
+            cleaned == "TS" || cleaned == "HDTS" || cleaned == "TELESYNC" -> "TS"
             cleaned.endsWith("RIP") -> cleaned
             else -> ""
         }
     }
 
-    private fun composeLanguages(tokens: List<String>): String {
-        if (tokens.isEmpty()) return ""
-        if (tokens.any { it.contains("MULTI") }) return "MULTI"
+    private fun extractEmojiFlagLanguages(text: String, target: MutableSet<String>) {
+        if (text.contains("\uD83C\uDDE8\uD83C\uDDFF")) target.add("CZ") // Czechia
+        if (text.contains("\uD83C\uDDF8\uD83C\uDDF0")) target.add("SK") // Slovakia
+        if (text.contains("\uD83C\uDDEC\uD83C\uDDE7") || text.contains("\uD83C\uDDFA\uD83C\uDDF8")) target.add("EN") // UK/US
+        if (text.contains("\uD83C\uDDF5\uD83C\uDDF1")) target.add("PL") // Poland
+        if (text.contains("\uD83C\uDDE9\uD83C\uDDEA") || text.contains("\uD83C\uDDE6\uD83C\uDDF9")) target.add("DE") // DE/AT
+        if (text.contains("\uD83C\uDDEB\uD83C\uDDF7")) target.add("FR") // France
+        if (text.contains("\uD83C\uDDEA\uD83C\uDDF8")) target.add("ES") // Spain
+        if (text.contains("\uD83C\uDDEE\uD83C\uDDF9")) target.add("IT") // Italy
+        if (text.contains("\uD83C\uDDEF\uD83C\uDDF5")) target.add("JP") // Japan
+        if (text.contains("\uD83C\uDDFA\uD83C\uDDE6")) target.add("UA") // Ukraine
+        if (text.contains("\uD83C\uDDF7\uD83C\uDDFA")) target.add("RU") // Russia
+        if (text.contains("\uD83C\uDDED\uD83C\uDDFA")) target.add("HU") // Hungary
+    }
 
-        fun baseCode(token: String): String = when {
-            token.contains("CZ") || token.contains("CES") -> "CZ"
-            token.contains("SK") || token.contains("SLOVAK") -> "SK"
-            token.contains("EN") -> "EN"
-            token.contains("PL") -> "PL"
-            token.contains("DE") -> "DE"
-            token.contains("ES") -> "ES"
-            token.contains("IT") -> "IT"
-            else -> token
+    private fun normalizeIsoLangCode(raw: String): String? = when (raw.uppercase()) {
+        "PL", "POL" -> "PL"
+        "DE", "GER", "DEU" -> "DE"
+        "FR", "FRE", "FRA" -> "FR"
+        "ES", "SPA" -> "ES"
+        "IT", "ITA" -> "IT"
+        "JP", "JPN" -> "JP"
+        "UA", "UKR" -> "UA"
+        "RU", "RUS" -> "RU"
+        "HU", "HUN" -> "HU"
+        else -> null
+    }
+
+    private fun normalizeExternalLangCode(raw: String): String? {
+        val norm = raw.trim().lowercase().substringBefore('-').substringBefore('_')
+        return when (norm) {
+            "cs", "cz", "cze", "ces", "czech" -> "CZ"
+            "sk", "slk", "slo", "slovak" -> "SK"
+            "en", "eng", "english" -> "EN"
+            "pl", "pol" -> "PL"
+            "de", "ger", "deu" -> "DE"
+            "fr", "fre", "fra" -> "FR"
+            "es", "spa" -> "ES"
+            "it", "ita" -> "IT"
+            "uk", "ua", "ukr" -> "UA"
+            else -> null
         }
+    }
 
-        fun isSub(token: String): Boolean = token.contains("SUB") || token.contains("TITULKY")
+    private fun langSortKey(code: String): String = when (code) {
+        "CZ" -> "0CZ"
+        "SK" -> "1SK"
+        "EN" -> "2EN"
+        else -> "9$code"
+    }
 
-        fun sortKey(code: String): String = when (code) {
-            "CZ" -> "0CZ"
-            "SK" -> "1SK"
-            "EN" -> "2EN"
-            else -> "9$code"
-        }
-
-        val audio = linkedSetOf<String>()
-        val subs = linkedSetOf<String>()
-        for (token in tokens) {
-            val code = baseCode(token)
-            if (code.isEmpty()) continue
-            if (isSub(token)) subs.add(code) else audio.add(code)
-        }
-
-        val audioList = audio.sortedBy { sortKey(it) }
-        val subsOnly = (subs - audio).sortedBy { sortKey(it) }
-
+    private fun composeLanguageSummary(
+        audioList: List<String>,
+        subList: List<String>,
+        isMulti: Boolean
+    ): String {
+        val subsOnly = subList.filterNot { it in audioList }
         if (audioList.isNotEmpty()) {
             val base = audioList.joinToString("+")
             return if (subsOnly.isNotEmpty()) {
@@ -159,6 +619,7 @@ object MediaTagParser {
         if (subsOnly.isNotEmpty()) {
             return subsOnly.joinToString("+") { "${it}sub" }
         }
-        return tokens.distinct().take(3).joinToString("+")
+        if (isMulti) return "MULTI"
+        return ""
     }
 }
