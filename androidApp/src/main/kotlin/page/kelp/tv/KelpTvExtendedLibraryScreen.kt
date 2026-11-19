@@ -309,7 +309,7 @@ fun TvLibraryScreen(
             val offShowCount = if (isSeries) (completedOfflineShowCounts[tmdbId] ?: 0) else 0
             val hasOff = if (isSeries) offShowCount > 0 else offMovie != null
             TvLibraryEntry(
-                key = "col_${selectedCollectionId}_${media.id}",
+                key = "col_${selectedCollectionId}_${media.type.name}_${media.id}_$idx",
                 media = media,
                 typeLabel = if (isSeries) "Seriál" else "Film",
                 statusBadge = listOfNotNull(

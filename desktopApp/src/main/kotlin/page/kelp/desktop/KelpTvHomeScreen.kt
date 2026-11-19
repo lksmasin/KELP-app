@@ -407,7 +407,7 @@ internal fun TvLeftPinnedPosterRow(
         ) {
             itemsIndexed(
                 items = items,
-                key = { _, item -> "${title}_horiz_${item.id}" }
+                key = { itemIndex, item -> "${title}_horiz_${item.type.name}_${item.id}_$itemIndex" }
             ) { itemIndex, item ->
                 val tmdbClient = controller.tmdbClient
                 var clearLogoUrl by remember(item.id) {

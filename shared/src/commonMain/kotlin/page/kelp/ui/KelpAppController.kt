@@ -75,6 +75,7 @@ import page.kelp.core.search.ParallelStreamSearchOrchestrator
 import page.kelp.core.search.StreamSearchUpdate
 import page.kelp.core.storage.KelpStorageRepository
 import page.kelp.core.storage.createKelpSqlDriver
+import kotlin.math.ln
 
 enum class AppScreenRoute {
     INTRO,
@@ -1154,19 +1155,15 @@ class KelpAppController(
         }
     }
 
-    fun executeSearch(query: String, isFileMode: Boolean = _searchState.value.isFileMode) {
+    fun executeSearch(
+        query: String,
+        isFileMode: Boolean = _searchState.value.isFileMode,
+        commitHistory: Boolean = false
+    ) {
         searchJob?.cancel()
         val trimmed = query.trim()
-        val updatedHistory = if (trimmed.length >= 2) {
-            val next = (listOf(trimmed) + _searchState.value.history.filterNot { it.equals(trimmed, ignoreCase = true) }).take(10)
-            runCatching {
-                storage.putCachedMetadata(
-                    "kelp_search_history",
-                    StremioAddonClient.DefaultStremioJson.encodeToString(ListSerializer(String.serializer()), next),
-                    ttlMillis = 3650L * 24 * 3600 * 1000
-                )
-            }
-            next
+        val updatedHistory = if (commitHistory && trimmed.length >= 2) {
+            buildUpdatedSearchHistory(trimmed)
         } else {
             _searchState.value.history
         }
@@ -1189,12 +1186,16 @@ class KelpAppController(
             if (!isFileMode) {
                 val merged = coroutineScope {
                     val moviesDef = async {
-                        runCatching { tmdbClient.searchMovies(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                        runCatching { tmdbClient.searchMovies(trimmed) }.getOrDefault(emptyList())
                     }
                     val showsDef = async {
-                        runCatching { tmdbClient.searchTv(trimmed).map { it.toSummary() } }.getOrDefault(emptyList())
+                        runCatching { tmdbClient.searchTv(trimmed) }.getOrDefault(emptyList())
                     }
-                    (moviesDef.await() + showsDef.await()).sortedByDescending { it.voteAverage }
+                    rankAndMergeSearchResults(
+                        query = trimmed,
+                        movies = moviesDef.await(),
+                        shows = showsDef.await()
+                    )
                 }
                 _searchState.value = _searchState.value.copy(
                     isSearching = false,
@@ -1214,6 +1215,27 @@ class KelpAppController(
                 }
             }
         }
+    }
+
+    fun recordSearchHistory(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        val next = buildUpdatedSearchHistory(trimmed)
+        _searchState.value = _searchState.value.copy(history = next)
+    }
+
+    private fun buildUpdatedSearchHistory(trimmed: String): List<String> {
+        val next = (listOf(trimmed) + _searchState.value.history.filterNot {
+            it.equals(trimmed, ignoreCase = true)
+        }).take(10)
+        runCatching {
+            storage.putCachedMetadata(
+                "kelp_search_history",
+                StremioAddonClient.DefaultStremioJson.encodeToString(ListSerializer(String.serializer()), next),
+                ttlMillis = 3650L * 24 * 3600 * 1000
+            )
+        }
+        return next
     }
 
     private fun persistLiveTvSources(sources: List<LiveTvSource>) {
@@ -2016,5 +2038,53 @@ class KelpAppController(
                 genres = listOf("Drama", "Akční", "Sci-Fi")
             )
         )
+
+        /**
+         * Merges movie and TV search results while preventing duplicate `(type, id)` entries
+         * (TMDB uses separate numeric ID namespaces for movies and TV shows, so e.g. Movie `121`
+         * and TV Show `121` must both coexist safely) and ranks by title relevance + popularity/votes
+         * instead of letting obscure 1-vote `10.0` entries outrank exact popular matches.
+         */
+        fun rankAndMergeSearchResults(
+            query: String,
+            movies: List<Movie>,
+            shows: List<TvShow>
+        ): List<MediaSummary> {
+            val q = query.trim().lowercase()
+            data class Scored(val summary: MediaSummary, val score: Double)
+
+            val allCandidates = buildList(movies.size + shows.size) {
+                movies.forEachIndexed { idx, movie ->
+                    add(Triple(movie.toSummary(), movie.voteCount, idx))
+                }
+                shows.forEachIndexed { idx, show ->
+                    add(Triple(show.toSummary(), show.voteCount, idx))
+                }
+            }
+
+            return allCandidates
+                .distinctBy { (summary, _, _) -> "${summary.type.name}_${summary.id}" }
+                .map { (summary, voteCount, tmdbRank) ->
+                    val title = summary.title.trim().lowercase()
+                    val orig = summary.originalTitle.trim().lowercase()
+                    val matchBonus = when {
+                        q.isNotEmpty() && (title == q || orig == q) -> 100_000.0
+                        q.isNotEmpty() && (title.startsWith(q) || orig.startsWith(q)) -> 42_000.0
+                        q.isNotEmpty() && (title.contains(q) || orig.contains(q)) -> 16_000.0
+                        else -> 0.0
+                    }
+                    val artworkBonus = if (!summary.posterUrl.isNullOrBlank() || !summary.backdropUrl.isNullOrBlank()) {
+                        12_000.0
+                    } else {
+                        0.0
+                    }
+                    val votePopularityScore = ln(1.0 + voteCount.coerceAtLeast(0).toDouble()) * 2_400.0
+                    val ratingBonus = if (voteCount >= 10) summary.voteAverage * 350.0 else 0.0
+                    val orderBonus = (40 - tmdbRank).coerceAtLeast(0) * 120.0
+                    Scored(summary, matchBonus + artworkBonus + votePopularityScore + ratingBonus + orderBonus)
+                }
+                .sortedByDescending { it.score }
+                .map { it.summary }
+        }
     }
 }

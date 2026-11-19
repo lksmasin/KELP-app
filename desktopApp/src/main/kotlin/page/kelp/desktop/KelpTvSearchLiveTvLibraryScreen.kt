@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 import page.kelp.core.model.LiveTvSourceType
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -89,15 +94,14 @@ private val TvDpadKeyboardRows = listOf(
     listOf("4", "5", "6", "7", "8", "9")
 )
 
-private const val SEARCH_GRID_COLUMNS = 3
-
 /**
  * Desktop Search Screen:
- * - Real editable underlined `BasicTextField` with instant physical keyboard typing (including Spacebar,
- *   Czech diacritics, Backspace, Ctrl+A/C/V) and a one-click clear button.
- * - Left sidebar with content-type filters (`Vše`, `Filmy`, `Seriály`), recent searches (`Nedávná vyhledávání`),
- *   and an optional compact virtual keyboard for mouse-only input.
- * - Full-brightness (`100%` alpha) vertical `2:3` poster grid on the right with smooth hover scale & border.
+ * - Real editable underlined `BasicTextField` with instant physical keyboard typing, Enter-to-commit,
+ *   and keyboard arrow navigation into results or top navigation bar.
+ * - Scrollable left sidebar with content-type filters (`Všechny tituly`, `Filmy`, `Seriály`) with live counts,
+ *   clean recent searches (`Nedávná vyhledávání`) with one-click Clear, and optional compact virtual keyboard.
+ * - Responsive adaptive grid (`GridCells.Adaptive(260.dp)`) of crisp `16:9` cards with clean artwork
+ *   (no duplicated title overlay) and crash-proof `(type, id)` LazyGrid keys.
  */
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -112,37 +116,40 @@ fun TvSearchScreen(
     var localQuery by remember { mutableStateOf(searchState.query) }
     var selectedTypeFilter by remember { mutableStateOf<MediaType?>(null) }
     var showVirtualKeyboard by remember { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
 
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
     val searchInputFocusRequester = remember { FocusRequester() }
     val firstResultPosterFocusRequester = remember { FocusRequester() }
 
-    // Sync external search query changes (e.g., clicking a recent search item)
     LaunchedEffect(searchState.query) {
         if (searchState.query != localQuery) {
             localQuery = searchState.query
         }
     }
 
-    // Debounced search execution so typing a word doesn't spam requests or pollute recent history with prefixes
     LaunchedEffect(localQuery) {
         if (localQuery == searchState.query) return@LaunchedEffect
         if (localQuery.isBlank()) {
             controller.executeSearch("")
         } else {
             delay(280L)
-            controller.executeSearch(localQuery)
+            controller.executeSearch(localQuery, commitHistory = false)
         }
     }
 
     val rawResults = remember(localQuery, searchState.mediaResults, feed) {
-        if (localQuery.isBlank()) {
-            (feed.trending + feed.popularMovies + feed.popularTv).distinctBy { it.id }
+        val base = if (localQuery.isBlank()) {
+            feed.trending + feed.popularMovies + feed.popularTv
         } else {
             searchState.mediaResults
         }
+        base.distinctBy { "${it.type.name}_${it.id}" }
     }
+
+    val moviesCount = remember(rawResults) { rawResults.count { it.type == MediaType.MOVIE } }
+    val seriesCount = remember(rawResults) { rawResults.count { it.type == MediaType.SERIES } }
 
     val results = remember(rawResults, selectedTypeFilter) {
         if (selectedTypeFilter == null) rawResults
@@ -153,21 +160,22 @@ fun TvSearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(TvPalette.Background)
-            .padding(start = 48.dp, top = 8.dp),
+            .padding(start = 44.dp, end = 44.dp, top = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(32.dp)
     ) {
-        // LEFT COLUMN: Content Type Filters + Recent Searches + Optional Virtual Keyboard
+        // LEFT COLUMN: Scrollable Sidebar (Categories + Recent Searches + Optional Virtual Keyboard)
         Column(
             modifier = Modifier
                 .width(248.dp)
                 .fillMaxHeight()
-                .padding(top = 8.dp, bottom = 24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             // Content Type Filter Section
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     text = "Kategorie",
@@ -178,24 +186,24 @@ fun TvSearchScreen(
                 )
 
                 val filterOptions = listOf(
-                    null to "Všechny tituly",
-                    MediaType.MOVIE to "Filmy",
-                    MediaType.SERIES to "Seriály"
+                    Triple(null, "Všechny tituly", rawResults.size),
+                    Triple(MediaType.MOVIE, "Filmy", moviesCount),
+                    Triple(MediaType.SERIES, "Seriály", seriesCount)
                 )
-                filterOptions.forEachIndexed { idx, (type, label) ->
+                filterOptions.forEachIndexed { idx, (type, label, count) ->
                     val isSelected = selectedTypeFilter == type
                     Surface(
                         onClick = { selectedTypeFilter = type },
                         shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
                         colors = ClickableSurfaceDefaults.colors(
-                            containerColor = if (isSelected) Color(0xFF242424) else Color.Transparent,
+                            containerColor = if (isSelected) Color(0xFF222222) else Color.Transparent,
                             focusedContainerColor = Color.White,
                             contentColor = if (isSelected) Color.White else TvPalette.TextSecondary,
                             focusedContentColor = Color.Black
                         ),
                         border = ClickableSurfaceDefaults.border(
                             border = if (isSelected) {
-                                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), RoundedCornerShape(6.dp))
+                                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)), RoundedCornerShape(6.dp))
                             } else {
                                 Border.None
                             }
@@ -231,49 +239,73 @@ fun TvSearchScreen(
                                 fontSize = 14.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
-                            if (isSelected) {
-                                KelpIcon(
-                                    icon = KelpIconType.CHECK,
-                                    color = androidx.compose.material3.LocalContentColor.current,
-                                    size = 14.dp
-                                )
-                            }
+                            Text(
+                                text = count.toString(),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.72f)
+                            )
                         }
                     }
                 }
             }
 
-            // Recent Searches ("Nedávná vyhledávání")
+            // Recent Searches ("Nedávná vyhledávání") + Clear Action
             if (history.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(bottom = 2.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        KelpIcon(
-                            icon = KelpIconType.SKIP_BACK,
-                            color = TvPalette.TextMuted,
-                            size = 15.dp
-                        )
-                        Text(
-                            text = "Nedávná vyhledávání",
-                            color = TvPalette.TextMuted,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            KelpIcon(
+                                icon = KelpIconType.SKIP_BACK,
+                                color = TvPalette.TextMuted,
+                                size = 14.dp
+                            )
+                            Text(
+                                text = "Nedávná vyhledávání",
+                                color = TvPalette.TextMuted,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            onClick = { controller.clearSearchHistory() },
+                            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(4.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color.Transparent,
+                                focusedContainerColor = Color.White,
+                                contentColor = TvPalette.TextMuted,
+                                focusedContentColor = Color.Black
+                            ),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
+                        ) {
+                            Text(
+                                text = "Vymazat",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
                     }
 
                     history.take(6).forEach { term ->
                         Surface(
                             onClick = {
                                 localQuery = term
-                                controller.executeSearch(term)
+                                controller.executeSearch(term, commitHistory = true)
                             },
                             shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(6.dp)),
                             colors = ClickableSurfaceDefaults.colors(
@@ -297,7 +329,7 @@ fun TvSearchScreen(
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                             )
                         }
                     }
@@ -331,7 +363,7 @@ fun TvSearchScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         TvMinimalKeyButton(
                             label = "Mezera",
@@ -372,18 +404,18 @@ fun TvSearchScreen(
             }
         }
 
-        // RIGHT AREA: Editable Underlined Search Input + Full-Brightness Vertical 2:3 Poster Grid
+        // RIGHT AREA: Editable Underlined Search Input + Adaptive 16:9 Results Grid
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = 12.dp, end = 48.dp)
         ) {
             // Minimalist Underlined Editable Search Input Header
             Column(
                 modifier = Modifier
-                    .padding(bottom = 22.dp)
-                    .width(580.dp)
+                    .padding(bottom = 18.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -394,7 +426,7 @@ fun TvSearchScreen(
                 ) {
                     KelpIcon(
                         icon = KelpIconType.SEARCH,
-                        color = if (localQuery.isEmpty()) TvPalette.TextMuted else Color.White,
+                        color = if (isInputFocused || localQuery.isNotEmpty()) Color.White else TvPalette.TextMuted,
                         size = 18.dp
                     )
 
@@ -404,7 +436,7 @@ fun TvSearchScreen(
                     ) {
                         if (localQuery.isEmpty()) {
                             Text(
-                                text = "Hledejte filmy, seriály nebo herce…",
+                                text = "Hledejte filmy nebo seriály…",
                                 color = TvPalette.TextMuted,
                                 fontSize = 20.sp,
                                 fontStyle = FontStyle.Italic,
@@ -426,6 +458,29 @@ fun TvSearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(searchInputFocusRequester)
+                                .onFocusChanged { isInputFocused = it.isFocused }
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.key) {
+                                        Key.Enter, Key.NumPadEnter -> {
+                                            controller.executeSearch(localQuery, commitHistory = true)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            if (results.isNotEmpty()) {
+                                                runCatching { firstResultPosterFocusRequester.requestFocus() }
+                                                true
+                                            } else false
+                                        }
+                                        Key.DirectionUp -> {
+                                            if (topBarActiveTabFocusRequester != null) {
+                                                runCatching { topBarActiveTabFocusRequester.requestFocus() }
+                                                true
+                                            } else false
+                                        }
+                                        else -> false
+                                    }
+                                }
                         )
                     }
 
@@ -473,39 +528,45 @@ fun TvSearchScreen(
                     }
                 }
 
-                // Thin 1.dp underline
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(1.dp)
-                        .background(if (localQuery.isNotEmpty()) Color.White.copy(alpha = 0.55f) else Color(0xFF3A3A3A))
+                        .height(if (isInputFocused) 1.5.dp else 1.dp)
+                        .background(
+                            when {
+                                isInputFocused -> Color.White.copy(alpha = 0.85f)
+                                localQuery.isNotEmpty() -> Color.White.copy(alpha = 0.45f)
+                                else -> Color(0xFF3A3A3A)
+                            }
+                        )
                 )
             }
 
-            // Auto-focus the search input field when opening the Search screen so the user can type immediately
             LaunchedEffect(Unit) {
                 withFrameNanos { }
                 runCatching { searchInputFocusRequester.requestFocus() }
             }
 
             Text(
-                text = if (localQuery.isBlank()) "Populární vyhledávání" else "Výsledky vyhledávání (${results.size})",
+                text = if (localQuery.isBlank()) "Populární tituly" else "Výsledky vyhledávání (${results.size})",
                 color = Color.White,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 14.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             )
 
             if (results.isEmpty()) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = if (isLoading) {
-                            "Vyhledávání titulů…"
-                        } else {
-                            "Žádné výsledky pro dotaz „$localQuery“"
+                        text = when {
+                            isLoading -> "Vyhledávání titulů…"
+                            rawResults.isNotEmpty() -> "Žádný výsledek v této kategorii."
+                            else -> "Žádné výsledky pro dotaz „$localQuery“."
                         },
                         color = TvPalette.TextSecondary,
                         fontSize = 16.sp
@@ -513,32 +574,32 @@ fun TvSearchScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(SEARCH_GRID_COLUMNS),
-                    contentPadding = PaddingValues(bottom = 72.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxSize()
+                    columns = GridCells.Adaptive(minSize = 260.dp),
+                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 56.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 ) {
                     itemsIndexed(
                         items = results,
-                        key = { _, item -> "tv_search_poster_${item.id}" }
+                        key = { index, item -> "tv_search_poster_${item.type.name}_${item.id}_$index" }
                     ) { index, item ->
-                        val isTopRow = index < SEARCH_GRID_COLUMNS
-
                         val posterModifier = Modifier
                             .let { mod ->
                                 if (index == 0) mod.focusRequester(firstResultPosterFocusRequester) else mod
-                            }
-                            .focusProperties {
-                                if (isTopRow && topBarActiveTabFocusRequester != null) {
-                                    up = topBarActiveTabFocusRequester
-                                }
                             }
 
                         TvSearchVerticalPosterCard(
                             item = item,
                             httpClient = controller.httpClient,
-                            onClick = { controller.openMediaDetail(item) },
+                            onClick = {
+                                if (localQuery.isNotBlank()) {
+                                    controller.recordSearchHistory(localQuery)
+                                }
+                                controller.openMediaDetail(item)
+                            },
                             modifier = posterModifier
                         )
                     }
@@ -549,8 +610,9 @@ fun TvSearchScreen(
 }
 
 /**
- * Full-brightness (`100%` alpha) horizontal `16:9` media card for Search Results on Desktop:
- * - Crisp `2.dp` white border + `1.03f` scale + title & metadata line below.
+ * Clean `16:9` media card for Search Results on Desktop:
+ * - True `aspectRatio(16f / 9f)` artwork with subtle type & rating pills (zero duplicate title text overlay).
+ * - Crisp title and metadata line displayed once directly below the card.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -560,24 +622,22 @@ private fun TvSearchVerticalPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tags = remember(item) {
+    val ratingPct = if (item.voteAverage > 0.0) (item.voteAverage * 10.0).roundToInt().coerceIn(1, 99) else 0
+    val subtitleLine = remember(item) {
         buildList {
-            add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
             if (item.year.isNotBlank()) add(item.year)
             if (item.genres.isNotEmpty()) add(item.genres.take(2).joinToString(" / "))
-            if (item.voteAverage > 0.0) {
-                add("${(item.voteAverage * 10.0).toInt().coerceIn(10, 99)} %")
-            }
-        }
+        }.joinToString("  •  ")
     }
+    val cardShape = RoundedCornerShape(10.dp)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Card(
             onClick = onClick,
-            shape = CardDefaults.shape(shape = RoundedCornerShape(10.dp)),
+            shape = CardDefaults.shape(shape = cardShape),
             colors = CardDefaults.colors(
                 containerColor = TvPalette.SurfaceCard,
                 focusedContainerColor = TvPalette.SurfaceCard
@@ -589,16 +649,16 @@ private fun TvSearchVerticalPosterCard(
             border = CardDefaults.border(
                 border = Border(
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = cardShape
                 ),
                 focusedBorder = Border(
                     border = BorderStroke(2.dp, Color.White),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = cardShape
                 )
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(162.dp)
+                .aspectRatio(16f / 9f)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 TvAsyncPoster(
@@ -611,28 +671,36 @@ private fun TvSearchVerticalPosterCard(
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.15f),
-                                    Color.Black.copy(alpha = 0.80f)
-                                )
-                            )
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (item.type == MediaType.SERIES) "SERIÁL" else "FILM",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (ratingPct > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "$ratingPct %",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                )
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                )
+                    }
+                }
             }
         }
 
@@ -648,9 +716,9 @@ private fun TvSearchVerticalPosterCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (tags.isNotEmpty()) {
+            if (subtitleLine.isNotEmpty()) {
                 Text(
-                    text = tags.joinToString("  •  "),
+                    text = subtitleLine,
                     color = TvPalette.TextSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,

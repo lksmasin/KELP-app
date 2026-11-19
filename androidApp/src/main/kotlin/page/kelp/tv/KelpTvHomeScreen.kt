@@ -653,7 +653,7 @@ internal fun TvLeftPinnedPosterRow(
             ) {
                 itemsIndexed(
                     items = items,
-                    key = { _, item -> "${title}_right_${item.id}" }
+                    key = { idx, item -> "${title}_right_${item.type.name}_${item.id}_$idx" }
                 ) { _, posterItem ->
                     Box(
                         modifier = Modifier

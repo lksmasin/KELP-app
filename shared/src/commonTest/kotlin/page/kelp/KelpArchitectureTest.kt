@@ -21,10 +21,12 @@ import page.kelp.core.model.CastMember
 import page.kelp.core.model.M3uParser
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
+import page.kelp.core.model.Movie
 import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.OfflineDownloadStatus
 import page.kelp.core.model.OfflineSubtitleEntry
 import page.kelp.core.model.TvEpisode
+import page.kelp.core.model.TvShow
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
 import page.kelp.core.model.XmlTvParser
@@ -792,6 +794,50 @@ class KelpArchitectureTest {
 
         val cast = CastMember(id = 1, name = "Actor", profilePath = "/actor1.jpg")
         assertEquals("https://image.tmdb.org/t/p/w300/actor1.jpg", cast.fullProfileUrl)
+    }
+
+    @Test
+    fun testSearchMergeAllowsSameTmdbIdAcrossMovieAndSeriesAndRanksRelevance() {
+        val lotrMovie = Movie(
+            id = 121,
+            title = "Pán prstenů: Dvě věže",
+            originalTitle = "The Lord of the Rings: The Two Towers",
+            posterPath = "/lotr.jpg",
+            voteAverage = 8.4,
+            voteCount = 21_500
+        )
+        val duplicateLotrMovie = lotrMovie.copy()
+        val obscureShort = Movie(
+            id = 999999,
+            title = "Random Unrelated Clip",
+            posterPath = null,
+            voteAverage = 10.0,
+            voteCount = 1
+        )
+        val doctorWhoSeries = TvShow(
+            id = 121,
+            name = "Pán času",
+            originalName = "Doctor Who",
+            posterPath = "/who.jpg",
+            voteAverage = 7.9,
+            voteCount = 1_200
+        )
+
+        val merged = page.kelp.ui.KelpAppController.rankAndMergeSearchResults(
+            query = "Pán prstenů",
+            movies = listOf(obscureShort, lotrMovie, duplicateLotrMovie),
+            shows = listOf(doctorWhoSeries)
+        )
+
+        // Exact-type duplicates collapsed, but Movie tmdb:121 and Series tmdb:121 both survive
+        assertEquals(3, merged.size)
+        assertTrue(merged.any { it.id == "tmdb:121" && it.type == MediaType.MOVIE })
+        assertTrue(merged.any { it.id == "tmdb:121" && it.type == MediaType.SERIES })
+        // Relevant popular movie outranks 1-vote 10.0 stub
+        assertEquals("tmdb:121", merged.first().id)
+        assertEquals(MediaType.MOVIE, merged.first().type)
+        // Unique composite keys (type + id) have zero collisions
+        assertEquals(merged.size, merged.map { "${it.type.name}_${it.id}" }.toSet().size)
     }
 
     @Test
