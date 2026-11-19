@@ -57,6 +57,8 @@ import androidx.tv.material3.SwitchDefaults
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import page.kelp.core.addon.InstalledAddonEntry
+import page.kelp.core.model.formatOfflineBytes
+import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
@@ -78,6 +80,7 @@ private enum class TvWorkingCategory(
     ADDONS(SettingsCategory.ADDONS, "Doplňky", KelpIconType.EXTENSION_ADDON),
     PLAYER(SettingsCategory.PLAYER, "Přehrávač", KelpIconType.PLAY),
     SUBTITLES(SettingsCategory.SUBTITLES, "Titulky", KelpIconType.SUBTITLES),
+    OFFLINE(SettingsCategory.DATA, "Offline a záloha", KelpIconType.HARD_DRIVE),
     APP(SettingsCategory.APP, "Aplikace a data", KelpIconType.SETTINGS)
 }
 
@@ -100,6 +103,7 @@ fun TvSettingsScreen(
     val settings by controller.appSettings.collectAsState()
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
+    val offlineStorageStats by controller.offlineStorageStats.collectAsState()
 
     var activeTvCategory by remember { mutableStateOf(TvWorkingCategory.ADDONS) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -129,6 +133,7 @@ fun TvSettingsScreen(
         }
         TvWorkingCategory.PLAYER -> 4
         TvWorkingCategory.SUBTITLES -> 5
+        TvWorkingCategory.OFFLINE -> 7
         TvWorkingCategory.APP -> 3
     }
 
@@ -534,6 +539,144 @@ fun TvSettingsScreen(
                                     index = 4,
                                     requesters = rightRequesters,
                                     onLeft = returnToLeftColumn
+                                )
+                            }
+                        }
+                    }
+
+                    TvWorkingCategory.OFFLINE -> {
+                        val concurrentOptions = listOf(
+                            "1" to "1 souběžné stahování",
+                            "2" to "2 souběžná stahování"
+                        )
+                        val limitOptions = listOf(
+                            "0" to "Bez limitu",
+                            "10" to "10 GB",
+                            "25" to "25 GB",
+                            "50" to "50 GB",
+                            "100" to "100 GB"
+                        )
+                        val defaultBackupPath = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_library_backup.json"
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Souběžná offline stahování",
+                                    options = concurrentOptions,
+                                    selectedValue = settings.offlineMaxConcurrentDownloads.coerceIn(1, 2).toString(),
+                                    onSelect = { value ->
+                                        controller.updateSettings { it.copy(offlineMaxConcurrentDownloads = value.toIntOrNull()?.coerceIn(1, 2) ?: 1) }
+                                    },
+                                    index = 0,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = "Limit místa pro offline data",
+                                    options = limitOptions,
+                                    selectedValue = settings.offlineStorageLimitGb.toString(),
+                                    onSelect = { value ->
+                                        controller.updateSettings { it.copy(offlineStorageLimitGb = value.toIntOrNull() ?: 0) }
+                                    },
+                                    index = 1,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = "Automaticky smazat offline kopii po zhlédnutí",
+                                    subtitle = "Po dokončení filmu nebo epizody automaticky uvolní zabrané místo",
+                                    checked = settings.autoDeleteOfflineAfterWatch,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(autoDeleteOfflineAfterWatch = !it.autoDeleteOfflineAfterWatch) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 2,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Exportovat zálohu knihovny (JSON)",
+                                    subtitle = "Uloží všechny kolekce a historii sledování (${offlineStorageStats.completedCount} offline položek se nezálohuje)",
+                                    trailingText = "Exportovat",
+                                    icon = KelpIconType.FILE_JSON,
+                                    onClick = {
+                                        val savedPath = controller.exportLibraryBackupToFile()
+                                        statusBanner = if (savedPath != null) {
+                                            "Záloha knihovny uložena: $savedPath"
+                                        } else {
+                                            "Nepodařilo se uložit zálohu knihovny."
+                                        }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 3,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Importovat zálohu knihovny (JSON)",
+                                    subtitle = "Sloučí uloženou JSON zálohu z $defaultBackupPath do aktivního profilu",
+                                    trailingText = "Importovat",
+                                    icon = KelpIconType.DOWNLOAD,
+                                    onClick = {
+                                        val res = controller.importLibraryBackupFromFile(defaultBackupPath)
+                                        statusBanner = if (res != null) {
+                                            "Importováno: ${res.collectionsImported} kolekcí, ${res.watchedImported} v historii."
+                                        } else {
+                                            "Soubor zálohy nebyl nalezen: $defaultBackupPath"
+                                        }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 4,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Vyčistit nedokončená stahování",
+                                    subtitle = "Obsazeno: ${formatOfflineBytes(offlineStorageStats.usedBytes)} • Volné: ${formatOfflineBytes(offlineStorageStats.availableBytes)}",
+                                    trailingText = "Vyčistit",
+                                    icon = KelpIconType.REFRESH,
+                                    onClick = {
+                                        val freed = controller.offlineManager.cleanupPartialFiles()
+                                        statusBanner = "Vyčištěno ${formatOfflineBytes(freed)} nedokončených dat."
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 5,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Smazat všechna offline data",
+                                    subtitle = "Odstraní všechny stažené filmy a seriály (${offlineStorageStats.completedCount} položek, ${formatOfflineBytes(offlineStorageStats.usedBytes)})",
+                                    trailingText = "Smazat vše",
+                                    icon = KelpIconType.TRASH,
+                                    onClick = {
+                                        controller.offlineManager.deleteAllDownloads()
+                                        statusBanner = "Všechna offline data byla smazána."
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 6,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
                                 )
                             }
                         }

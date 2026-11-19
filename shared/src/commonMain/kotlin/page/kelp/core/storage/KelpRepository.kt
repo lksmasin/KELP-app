@@ -7,7 +7,9 @@ import app.cash.sqldelight.db.SqlSchema
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import page.kelp.core.addon.AddonManifest
@@ -15,8 +17,16 @@ import page.kelp.core.addon.InstalledAddonEntry
 import page.kelp.core.addon.StremioAddonClient
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.CompletionThresholds
+import page.kelp.core.model.LibraryBackupBundle
+import page.kelp.core.model.LibraryCollectionBackup
+import page.kelp.core.model.LibraryImportSummary
+import page.kelp.core.model.MediaList
+import page.kelp.core.model.MediaListType
+import page.kelp.core.model.MediaSummary
+import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.SyncOperation
 import page.kelp.core.model.SyncQueueItem
+import page.kelp.core.model.TvEpisode
 import page.kelp.core.model.UpNextItem
 import page.kelp.core.model.WatchedItem
 import page.kelp.core.model.WatchedStatus
@@ -24,7 +34,7 @@ import page.kelp.core.model.WatchedType
 import page.kelp.core.platform.currentTimeMillis
 
 object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
-    override val version: Long = 1L
+    override val version: Long = 2L
 
     override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
         driver.execute(
@@ -120,6 +130,71 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
 
         driver.execute(
             null,
+            """
+            CREATE TABLE IF NOT EXISTS watchlist_items (
+                profile_id TEXT NOT NULL,
+                media_id TEXT NOT NULL,
+                tmdb_id INTEGER,
+                media_type TEXT NOT NULL,
+                added_at_ms INTEGER NOT NULL,
+                summary_json TEXT NOT NULL,
+                PRIMARY KEY (profile_id, media_id)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS media_lists (
+                profile_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT,
+                list_type TEXT NOT NULL DEFAULT 'LOCAL',
+                is_public INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                trakt_slug TEXT,
+                PRIMARY KEY (profile_id, id)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS media_list_items (
+                profile_id TEXT NOT NULL,
+                list_id TEXT NOT NULL,
+                media_id TEXT NOT NULL,
+                tmdb_id INTEGER,
+                media_type TEXT NOT NULL,
+                added_at_ms INTEGER NOT NULL,
+                summary_json TEXT NOT NULL,
+                PRIMARY KEY (profile_id, list_id, media_id)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS offline_downloads (
+                profile_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (profile_id, id)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
             "CREATE INDEX IF NOT EXISTS idx_watched_profile_updated ON watched_items (profile_id, updated_at_ms DESC);",
             0
         )
@@ -131,6 +206,21 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
         driver.execute(
             null,
             "CREATE INDEX IF NOT EXISTS idx_metadata_cache_expires ON metadata_cache (expires_at_ms);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_watchlist_profile_added ON watchlist_items (profile_id, added_at_ms DESC);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_media_list_items_list ON media_list_items (profile_id, list_id, added_at_ms DESC);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_offline_profile_updated ON offline_downloads (profile_id, updated_at_ms DESC);",
             0
         )
 
@@ -147,12 +237,15 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
 
 /**
  * Multiplatform SQLite repository managing user profiles, per-profile playback progress,
- * offline Trakt sync queues, Up Next calculations, and local metadata TTL cache.
+ * offline Trakt sync queues, Up Next calculations, Watchlist, custom Collections,
+ * Offline download packages, and local metadata TTL cache.
  */
 class KelpStorageRepository(
     private val driver: SqlDriver,
     private val json: Json = StremioAddonClient.DefaultStremioJson
 ) {
+    private val dbLock = Any()
+
     private val _profiles = MutableStateFlow<List<AppProfile>>(emptyList())
     val profiles: StateFlow<List<AppProfile>> = _profiles.asStateFlow()
 
@@ -171,14 +264,32 @@ class KelpStorageRepository(
     private val _upNextItems = MutableStateFlow<List<UpNextItem>>(emptyList())
     val upNextItems: StateFlow<List<UpNextItem>> = _upNextItems.asStateFlow()
 
+    private val _watchlistItems = MutableStateFlow<List<MediaSummary>>(emptyList())
+    val watchlistItems: StateFlow<List<MediaSummary>> = _watchlistItems.asStateFlow()
+
+    private val _mediaLists = MutableStateFlow<List<MediaList>>(emptyList())
+    val mediaLists: StateFlow<List<MediaList>> = _mediaLists.asStateFlow()
+
+    private val _mediaListItemsByListId = MutableStateFlow<Map<String, List<MediaSummary>>>(emptyMap())
+    val mediaListItemsByListId: StateFlow<Map<String, List<MediaSummary>>> = _mediaListItemsByListId.asStateFlow()
+
+    private val _offlineDownloads = MutableStateFlow<List<OfflineDownloadItem>>(emptyList())
+    val offlineDownloads: StateFlow<List<OfflineDownloadItem>> = _offlineDownloads.asStateFlow()
+
     init {
-        KelpDatabaseSchema.create(driver)
-        purgeExpiredMetadataCache()
-        ensureDefaultProfile()
-        reloadProfileState()
+        synchronized(dbLock) {
+            KelpDatabaseSchema.create(driver)
+            purgeExpiredMetadataCacheLocked()
+            ensureDefaultProfileLocked()
+            reloadProfileStateLocked()
+        }
     }
 
-    fun purgeExpiredMetadataCache() {
+    fun purgeExpiredMetadataCache() = synchronized(dbLock) {
+        purgeExpiredMetadataCacheLocked()
+    }
+
+    private fun purgeExpiredMetadataCacheLocked() {
         val now = currentTimeMillis()
         runCatching {
             driver.execute(null, "DELETE FROM metadata_cache WHERE expires_at_ms <= ?;", 1) {
@@ -187,28 +298,32 @@ class KelpStorageRepository(
         }
     }
 
-    private fun ensureDefaultProfile() {
-        val loaded = loadAllProfiles()
+    private fun ensureDefaultProfileLocked() {
+        val loaded = loadAllProfilesLocked()
         if (loaded.isEmpty()) {
             val defaultProfile = AppProfile(
                 id = DEFAULT_PROFILE_ID,
                 name = "Hlavní profil",
                 createdAtEpochMs = currentTimeMillis()
             )
-            saveProfile(defaultProfile)
+            saveProfileLocked(defaultProfile)
         }
-        val currentProfiles = loadAllProfiles()
+        val currentProfiles = loadAllProfilesLocked()
         _profiles.value = currentProfiles
         _activeProfile.value = currentProfiles.first()
     }
 
-    fun selectProfile(profileId: String) {
+    fun selectProfile(profileId: String): Unit = synchronized(dbLock) {
         val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
         _activeProfile.value = target
-        reloadProfileState()
+        reloadProfileStateLocked()
     }
 
-    fun saveProfile(profile: AppProfile) {
+    fun saveProfile(profile: AppProfile) = synchronized(dbLock) {
+        saveProfileLocked(profile)
+    }
+
+    private fun saveProfileLocked(profile: AppProfile) {
         driver.execute(
             null,
             """
@@ -228,13 +343,13 @@ class KelpStorageRepository(
             bindString(6, profile.traktRefreshToken)
             bindString(7, profile.traktUsername)
         }
-        _profiles.value = loadAllProfiles()
+        _profiles.value = loadAllProfilesLocked()
         if (_activeProfile.value.id == profile.id) {
             _activeProfile.value = profile
         }
     }
 
-    fun deleteProfile(profileId: String) {
+    fun deleteProfile(profileId: String): Unit = synchronized(dbLock) {
         if (profileId == DEFAULT_PROFILE_ID) return
         driver.execute(null, "DELETE FROM user_profiles WHERE id = ?;", 1) {
             bindString(0, profileId)
@@ -242,14 +357,32 @@ class KelpStorageRepository(
         driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) {
             bindString(0, profileId)
         }
-        _profiles.value = loadAllProfiles()
+        driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM installed_addons WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM watchlist_items WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM media_lists WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM media_list_items WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        _profiles.value = loadAllProfilesLocked()
         if (_activeProfile.value.id == profileId) {
             _activeProfile.value = _profiles.value.first()
-            reloadProfileState()
+            reloadProfileStateLocked()
         }
     }
 
-    private fun loadAllProfiles(): List<AppProfile> {
+    private fun loadAllProfilesLocked(): List<AppProfile> {
         val list = mutableListOf<AppProfile>()
         driver.executeQuery(
             null,
@@ -294,7 +427,7 @@ class KelpStorageRepository(
         showTitle: String? = null,
         externalSync: Boolean = false,
         periodicSave: Boolean = false
-    ): WatchedItem? {
+    ): WatchedItem? = synchronized(dbLock) {
         if (durationSeconds <= 0 || positionSeconds < 0) return null
         val progress = (positionSeconds.toDouble() / durationSeconds.toDouble()).coerceIn(0.0, 1.0)
         if (positionSeconds < 5 && progress < CompletionThresholds.MIN_PROGRESS_THRESHOLD && !externalSync) return null
@@ -335,7 +468,11 @@ class KelpStorageRepository(
             showTitle = showTitle ?: existing?.showTitle
         )
 
-        upsertWatchedItem(profileId, item)
+        upsertWatchedItemLocked(profileId, item)
+
+        // If the title was previously dismissed from Continue Watching, unhide it when watched again
+        val hiddenKey = upNextHiddenKey(type, if (type == WatchedType.EPISODE) (showTmdbId ?: tmdbId) else tmdbId)
+        unhideUpNextKeyLocked(profileId, hiddenKey)
 
         // During 10s periodic ticks while playing, avoid full SQLite table scan, sync_queue JSON churn,
         // and background Home/Player recompositions unless the item is new or just transitioned to WATCHED.
@@ -352,7 +489,7 @@ class KelpStorageRepository(
 
         if (!externalSync) {
             val op = if (isCompleted) SyncOperation.WATCHED else SyncOperation.PROGRESS
-            enqueueSyncOperation(
+            enqueueSyncOperationLocked(
                 profileId = profileId,
                 watchedItemId = item.id,
                 operation = op,
@@ -360,7 +497,7 @@ class KelpStorageRepository(
             )
         }
 
-        reloadProfileState()
+        reloadWatchedStateLocked(profileId)
         return item
     }
 
@@ -372,7 +509,95 @@ class KelpStorageRepository(
     fun getWatchedItem(itemId: String): WatchedItem? =
         _watchedItems.value.firstOrNull { it.id == itemId }
 
-    fun clearHistoryForActiveProfile() {
+    fun removeWatchedItem(itemId: String) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ? AND id = ?;", 2) {
+            bindString(0, profileId)
+            bindString(1, itemId)
+        }
+        driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ? AND watched_item_id = ?;", 2) {
+            bindString(0, profileId)
+            bindString(1, itemId)
+        }
+        reloadWatchedStateLocked(profileId)
+    }
+
+    fun removeShowWatchedHistory(showTmdbId: Int) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM watched_items WHERE profile_id = ? AND type = 'EPISODE' AND (show_tmdb_id = ? OR tmdb_id = ?);",
+            3
+        ) {
+            bindString(0, profileId)
+            bindLong(1, showTmdbId.toLong())
+            bindLong(2, showTmdbId.toLong())
+        }
+        reloadWatchedStateLocked(profileId)
+    }
+
+    fun dismissFromUpNext(type: WatchedType, tmdbId: Int) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        val currentHidden = loadHiddenUpNextKeysLocked(profileId).toMutableSet()
+        currentHidden.add(upNextHiddenKey(type, tmdbId))
+        saveHiddenUpNextKeysLocked(profileId, currentHidden)
+        _upNextItems.value = UpNextCalculator.computeUpNext(_watchedItems.value, hiddenKeys = currentHidden)
+    }
+
+    fun markSeasonWatched(
+        showTmdbId: Int,
+        showTitle: String,
+        posterPath: String?,
+        seasonNumber: Int,
+        episodes: List<TvEpisode>
+    ) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        val now = currentTimeMillis()
+        episodes.forEachIndexed { idx, ep ->
+            val durSec = ((ep.runtime ?: 45) * 60).coerceAtLeast(600)
+            val epId = WatchedItem.episodeId(showTmdbId, seasonNumber, ep.episodeNumber)
+            val existing = getWatchedItem(epId)
+            val item = WatchedItem(
+                id = epId,
+                type = WatchedType.EPISODE,
+                tmdbId = showTmdbId,
+                title = ep.name.ifBlank { showTitle },
+                posterPath = posterPath ?: existing?.posterPath,
+                createdAtEpochMs = existing?.createdAtEpochMs ?: (now + idx),
+                updatedAtEpochMs = now + idx,
+                status = WatchedStatus.WATCHED,
+                progress = 1.0,
+                durationSeconds = durSec,
+                watchedDurationSeconds = durSec,
+                syncedToTrakt = false,
+                traktIdsJson = existing?.traktIdsJson,
+                showTmdbId = showTmdbId,
+                seasonNumber = seasonNumber,
+                episodeNumber = ep.episodeNumber,
+                showTitle = showTitle
+            )
+            upsertWatchedItemLocked(profileId, item)
+        }
+        unhideUpNextKeyLocked(profileId, upNextHiddenKey(WatchedType.EPISODE, showTmdbId))
+        reloadWatchedStateLocked(profileId)
+    }
+
+    fun markSeasonUnwatched(showTmdbId: Int, seasonNumber: Int) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM watched_items WHERE profile_id = ? AND type = 'EPISODE' AND (show_tmdb_id = ? OR tmdb_id = ?) AND season_number = ?;",
+            4
+        ) {
+            bindString(0, profileId)
+            bindLong(1, showTmdbId.toLong())
+            bindLong(2, showTmdbId.toLong())
+            bindLong(3, seasonNumber.toLong())
+        }
+        reloadWatchedStateLocked(profileId)
+    }
+
+    fun clearHistoryForActiveProfile() = synchronized(dbLock) {
         val profileId = _activeProfile.value.id
         driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) {
             bindString(0, profileId)
@@ -380,10 +605,297 @@ class KelpStorageRepository(
         driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) {
             bindString(0, profileId)
         }
-        reloadProfileState()
+        saveHiddenUpNextKeysLocked(profileId, emptySet())
+        reloadWatchedStateLocked(profileId)
     }
 
-    private fun upsertWatchedItem(profileId: String, item: WatchedItem) {
+    // ==================== DEFAULT COLLECTION ALIASES (UNIFIED WITH COLLECTIONS) ====================
+
+    fun toggleWatchlistItem(summary: MediaSummary): Boolean =
+        toggleMediaInList(FAVORITES_LIST_ID, summary)
+
+    fun addToWatchlist(summary: MediaSummary) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        val now = currentTimeMillis()
+        ensureDefaultFavoritesListLocked(profileId)
+        insertMediaListItemLocked(profileId, FAVORITES_LIST_ID, summary, now)
+        driver.execute(
+            null,
+            "UPDATE media_lists SET updated_at_ms = ? WHERE profile_id = ? AND id = ?;",
+            3
+        ) {
+            bindLong(0, now)
+            bindString(1, profileId)
+            bindString(2, FAVORITES_LIST_ID)
+        }
+        reloadCollectionsLocked(profileId)
+    }
+
+    fun removeFromWatchlist(mediaId: String) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM media_list_items WHERE profile_id = ? AND list_id = ? AND media_id = ?;",
+            3
+        ) {
+            bindString(0, profileId)
+            bindString(1, FAVORITES_LIST_ID)
+            bindString(2, mediaId)
+        }
+        reloadCollectionsLocked(profileId)
+    }
+
+    fun clearWatchlistForActiveProfile() = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM media_list_items WHERE profile_id = ? AND list_id = ?;",
+            2
+        ) {
+            bindString(0, profileId)
+            bindString(1, FAVORITES_LIST_ID)
+        }
+        reloadCollectionsLocked(profileId)
+    }
+
+    // ==================== COLLECTIONS (SQLite) ====================
+
+    fun createMediaList(name: String, description: String? = null): MediaList = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        val now = currentTimeMillis()
+        val list = MediaList(
+            id = "list_${now}_${(name.hashCode() and 0x7FFF)}",
+            name = name.trim().ifBlank { "Nová kolekce" },
+            description = description?.trim()?.takeIf { it.isNotBlank() },
+            type = MediaListType.LOCAL,
+            isPublic = false,
+            updatedAtEpochMs = now
+        )
+        upsertMediaListLocked(profileId, list)
+        reloadCollectionsLocked(profileId)
+        list
+    }
+
+    fun renameMediaList(listId: String, newName: String, newDescription: String? = null): Unit = synchronized(dbLock) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        val profileId = _activeProfile.value.id
+        val existing = _mediaLists.value.firstOrNull { it.id == listId } ?: return
+        val updated = existing.copy(
+            name = trimmed,
+            description = newDescription?.trim()?.takeIf { it.isNotBlank() } ?: existing.description,
+            updatedAtEpochMs = currentTimeMillis()
+        )
+        upsertMediaListLocked(profileId, updated)
+        reloadCollectionsLocked(profileId)
+    }
+
+    fun deleteMediaList(listId: String): Unit = synchronized(dbLock) {
+        if (listId == FAVORITES_LIST_ID) return
+        val profileId = _activeProfile.value.id
+        driver.execute(null, "DELETE FROM media_list_items WHERE profile_id = ? AND list_id = ?;", 2) {
+            bindString(0, profileId)
+            bindString(1, listId)
+        }
+        driver.execute(null, "DELETE FROM media_lists WHERE profile_id = ? AND id = ?;", 2) {
+            bindString(0, profileId)
+            bindString(1, listId)
+        }
+        reloadCollectionsLocked(profileId)
+    }
+
+    fun toggleMediaInList(listId: String, summary: MediaSummary): Boolean = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        val existingItems = _mediaListItemsByListId.value[listId].orEmpty()
+        val exists = existingItems.any { it.id == summary.id }
+        val now = currentTimeMillis()
+        if (exists) {
+            driver.execute(
+                null,
+                "DELETE FROM media_list_items WHERE profile_id = ? AND list_id = ? AND media_id = ?;",
+                3
+            ) {
+                bindString(0, profileId)
+                bindString(1, listId)
+                bindString(2, summary.id)
+            }
+        } else {
+            insertMediaListItemLocked(profileId, listId, summary, now)
+        }
+        driver.execute(
+            null,
+            "UPDATE media_lists SET updated_at_ms = ? WHERE profile_id = ? AND id = ?;",
+            3
+        ) {
+            bindLong(0, now)
+            bindString(1, profileId)
+            bindString(2, listId)
+        }
+        reloadCollectionsLocked(profileId)
+        !exists
+    }
+
+    fun isMediaInList(listId: String, mediaId: String): Boolean =
+        _mediaListItemsByListId.value[listId]?.any { it.id == mediaId } == true
+
+    fun getListIdsContainingMedia(mediaId: String): Set<String> =
+        _mediaListItemsByListId.value
+            .filterValues { list -> list.any { it.id == mediaId } }
+            .keys
+
+    private fun upsertMediaListLocked(profileId: String, list: MediaList) {
+        driver.execute(
+            null,
+            """
+            INSERT OR REPLACE INTO media_lists (
+                profile_id, id, name, description, list_type, is_public, updated_at_ms, trakt_slug
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """.trimIndent(),
+            8
+        ) {
+            bindString(0, profileId)
+            bindString(1, list.id)
+            bindString(2, list.name)
+            bindString(3, list.description)
+            bindString(4, list.type.name)
+            bindLong(5, if (list.isPublic) 1L else 0L)
+            bindLong(6, list.updatedAtEpochMs)
+            bindString(7, list.traktSlug)
+        }
+    }
+
+    private fun insertMediaListItemLocked(profileId: String, listId: String, summary: MediaSummary, addedAtMs: Long) {
+        driver.execute(
+            null,
+            """
+            INSERT OR REPLACE INTO media_list_items (
+                profile_id, list_id, media_id, tmdb_id, media_type, added_at_ms, summary_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
+            """.trimIndent(),
+            7
+        ) {
+            bindString(0, profileId)
+            bindString(1, listId)
+            bindString(2, summary.id)
+            bindLong(3, summary.tmdbId?.toLong())
+            bindString(4, summary.type.name)
+            bindLong(5, addedAtMs)
+            bindString(6, json.encodeToString(MediaSummary.serializer(), summary))
+        }
+    }
+
+    // ==================== OFFLINE DOWNLOADS (SQLite) ====================
+
+    fun saveOfflineDownload(item: OfflineDownloadItem) = synchronized(dbLock) {
+        val profileId = item.profileId.ifBlank { _activeProfile.value.id }
+        val normalized = if (item.profileId == profileId) item else item.copy(profileId = profileId)
+        driver.execute(
+            null,
+            """
+            INSERT OR REPLACE INTO offline_downloads (
+                profile_id, id, payload_json, updated_at_ms
+            ) VALUES (?, ?, ?, ?);
+            """.trimIndent(),
+            4
+        ) {
+            bindString(0, profileId)
+            bindString(1, normalized.id)
+            bindString(2, json.encodeToString(OfflineDownloadItem.serializer(), normalized))
+            bindLong(3, normalized.updatedAtEpochMs)
+        }
+        if (profileId == _activeProfile.value.id) {
+            val current = _offlineDownloads.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == normalized.id }
+            if (idx >= 0) {
+                current[idx] = normalized
+            } else {
+                current.add(0, normalized)
+            }
+            _offlineDownloads.value = current.sortedByDescending { it.updatedAtEpochMs }
+        }
+    }
+
+    fun deleteOfflineDownload(id: String) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            "DELETE FROM offline_downloads WHERE profile_id = ? AND id = ?;",
+            2
+        ) {
+            bindString(0, profileId)
+            bindString(1, id)
+        }
+        _offlineDownloads.value = _offlineDownloads.value.filterNot { it.id == id }
+    }
+
+    fun clearOfflineDownloadsForActiveProfile() = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) {
+            bindString(0, profileId)
+        }
+        _offlineDownloads.value = emptyList()
+    }
+
+    // ==================== LIBRARY BACKUP EXPORT / IMPORT ====================
+
+    fun exportLibraryBackupJson(): String = synchronized(dbLock) {
+        val profile = _activeProfile.value
+        val lists = _mediaLists.value
+        val listItems = _mediaListItemsByListId.value
+        val bundle = LibraryBackupBundle(
+            version = 1,
+            exportedAtEpochMs = currentTimeMillis(),
+            profileName = profile.name,
+            watchlist = _watchlistItems.value,
+            collections = lists.map { list ->
+                LibraryCollectionBackup(
+                    list = list,
+                    items = listItems[list.id].orEmpty()
+                )
+            },
+            watchedItems = _watchedItems.value
+        )
+        json.encodeToString(LibraryBackupBundle.serializer(), bundle)
+    }
+
+    fun importLibraryBackupJson(rawJson: String): LibraryImportSummary = synchronized(dbLock) {
+        val bundle = json.decodeFromString(LibraryBackupBundle.serializer(), rawJson)
+        val profileId = _activeProfile.value.id
+        val baseNow = currentTimeMillis()
+
+        var watchlistCount = 0
+        bundle.watchlist.forEachIndexed { idx, summary ->
+            insertMediaListItemLocked(profileId, FAVORITES_LIST_ID, summary, baseNow - idx)
+            watchlistCount++
+        }
+
+        var collectionsCount = 0
+        bundle.collections.forEach { col ->
+            upsertMediaListLocked(profileId, col.list)
+            col.items.forEachIndexed { idx, summary ->
+                insertMediaListItemLocked(profileId, col.list.id, summary, baseNow - idx)
+            }
+            collectionsCount++
+        }
+
+        var watchedCount = 0
+        bundle.watchedItems.forEach { item ->
+            val existing = getWatchedItem(item.id)
+            if (existing == null || item.updatedAtEpochMs >= existing.updatedAtEpochMs) {
+                upsertWatchedItemLocked(profileId, item)
+                watchedCount++
+            }
+        }
+
+        reloadProfileStateLocked()
+        LibraryImportSummary(
+            watchlistImported = watchlistCount,
+            collectionsImported = collectionsCount,
+            watchedImported = watchedCount
+        )
+    }
+
+    private fun upsertWatchedItemLocked(profileId: String, item: WatchedItem) {
         driver.execute(
             null,
             """
@@ -417,14 +929,13 @@ class KelpStorageRepository(
         }
     }
 
-    private fun enqueueSyncOperation(
+    private fun enqueueSyncOperationLocked(
         profileId: String,
         watchedItemId: String,
         operation: SyncOperation,
         payloadJson: String
     ) {
         if (operation == SyncOperation.WATCHED) {
-            // Collapse any pending PROGRESS operations for the same item
             driver.execute(
                 null,
                 "DELETE FROM sync_queue WHERE profile_id = ? AND watched_item_id = ? AND operation = 'PROGRESS';",
@@ -453,7 +964,7 @@ class KelpStorageRepository(
         }
     }
 
-    fun getPendingSyncQueue(): List<SyncQueueItem> {
+    fun getPendingSyncQueue(): List<SyncQueueItem> = synchronized(dbLock) {
         val profileId = _activeProfile.value.id
         val list = mutableListOf<SyncQueueItem>()
         driver.executeQuery(
@@ -480,10 +991,14 @@ class KelpStorageRepository(
         ) {
             bindString(0, profileId)
         }
-        return list
+        list
     }
 
-    fun putCachedMetadata(key: String, payloadJson: String, ttlMillis: Long) {
+    fun putCachedMetadata(key: String, payloadJson: String, ttlMillis: Long) = synchronized(dbLock) {
+        putCachedMetadataLocked(key, payloadJson, ttlMillis)
+    }
+
+    private fun putCachedMetadataLocked(key: String, payloadJson: String, ttlMillis: Long) {
         val expiresAt = currentTimeMillis() + ttlMillis
         driver.execute(
             null,
@@ -496,7 +1011,11 @@ class KelpStorageRepository(
         }
     }
 
-    fun getCachedMetadata(key: String): String? {
+    fun getCachedMetadata(key: String): String? = synchronized(dbLock) {
+        getCachedMetadataLocked(key)
+    }
+
+    private fun getCachedMetadataLocked(key: String): String? {
         val now = currentTimeMillis()
         var result: String? = null
         driver.executeQuery(
@@ -519,7 +1038,13 @@ class KelpStorageRepository(
         return result
     }
 
-    fun saveInstalledAddon(entry: InstalledAddonEntry) {
+    private fun deleteCachedMetadataLocked(key: String) {
+        driver.execute(null, "DELETE FROM metadata_cache WHERE cache_key = ?;", 1) {
+            bindString(0, key)
+        }
+    }
+
+    fun saveInstalledAddon(entry: InstalledAddonEntry) = synchronized(dbLock) {
         val profileId = _activeProfile.value.id
         driver.execute(
             null,
@@ -540,7 +1065,7 @@ class KelpStorageRepository(
         }
     }
 
-    fun deleteInstalledAddon(addonId: String) {
+    fun deleteInstalledAddon(addonId: String) = synchronized(dbLock) {
         val profileId = _activeProfile.value.id
         driver.execute(
             null,
@@ -552,7 +1077,7 @@ class KelpStorageRepository(
         }
     }
 
-    fun loadInstalledAddons(): List<InstalledAddonEntry> {
+    fun loadInstalledAddons(): List<InstalledAddonEntry> = synchronized(dbLock) {
         val profileId = _activeProfile.value.id
         val list = mutableListOf<InstalledAddonEntry>()
         driver.executeQuery(
@@ -605,11 +1130,19 @@ class KelpStorageRepository(
         ) {
             bindString(0, profileId)
         }
-        return list
+        list
     }
 
-    private fun reloadProfileState() {
+    private fun reloadProfileStateLocked() {
         val profileId = _activeProfile.value.id
+        reloadWatchedStateLocked(profileId)
+        ensureDefaultFavoritesListLocked(profileId)
+        migrateLegacyWatchlistIfNeededLocked(profileId)
+        reloadCollectionsLocked(profileId)
+        reloadOfflineDownloadsLocked(profileId)
+    }
+
+    private fun reloadWatchedStateLocked(profileId: String) {
         val items = mutableListOf<WatchedItem>()
         driver.executeQuery(
             null,
@@ -656,11 +1189,201 @@ class KelpStorageRepository(
             bindString(0, profileId)
         }
         _watchedItems.value = items
-        _upNextItems.value = UpNextCalculator.computeUpNext(items)
+        val hiddenKeys = loadHiddenUpNextKeysLocked(profileId)
+        _upNextItems.value = UpNextCalculator.computeUpNext(items, hiddenKeys = hiddenKeys)
+    }
+
+    private fun migrateLegacyWatchlistIfNeededLocked(profileId: String) {
+        val baseNow = currentTimeMillis()
+        // 1. Migrate legacy metadata_cache key into default collection
+        val legacyKey = "kelp_watchlist_$profileId"
+        val legacyRaw = getCachedMetadataLocked(legacyKey)
+        if (legacyRaw != null) {
+            val legacyItems = runCatching {
+                json.decodeFromString(ListSerializer(MediaSummary.serializer()), legacyRaw)
+            }.getOrNull().orEmpty()
+            legacyItems.forEachIndexed { idx, summary ->
+                insertMediaListItemLocked(profileId, FAVORITES_LIST_ID, summary, baseNow - idx)
+            }
+            deleteCachedMetadataLocked(legacyKey)
+        }
+        // 2. Migrate any rows from standalone watchlist_items table into default collection
+        val tableItems = mutableListOf<Pair<Long, MediaSummary>>()
+        driver.executeQuery(
+            null,
+            "SELECT added_at_ms, summary_json FROM watchlist_items WHERE profile_id = ? ORDER BY added_at_ms DESC;",
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val ts = cursor.getLong(0) ?: baseNow
+                    val raw = cursor.getString(1).orEmpty()
+                    runCatching { json.decodeFromString(MediaSummary.serializer(), raw) }
+                        .getOrNull()
+                        ?.let { tableItems.add(ts to it) }
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+        if (tableItems.isNotEmpty()) {
+            tableItems.forEach { (ts, summary) ->
+                insertMediaListItemLocked(profileId, FAVORITES_LIST_ID, summary, ts)
+            }
+            driver.execute(null, "DELETE FROM watchlist_items WHERE profile_id = ?;", 1) {
+                bindString(0, profileId)
+            }
+        }
+    }
+
+    private fun ensureDefaultFavoritesListLocked(profileId: String) {
+        var hasFavorites = false
+        driver.executeQuery(
+            null,
+            "SELECT id FROM media_lists WHERE profile_id = ? AND id = ?;",
+            mapper = { cursor ->
+                hasFavorites = cursor.next().value
+                QueryResult.Unit
+            },
+            parameters = 2
+        ) {
+            bindString(0, profileId)
+            bindString(1, FAVORITES_LIST_ID)
+        }
+        if (!hasFavorites) {
+            upsertMediaListLocked(
+                profileId,
+                MediaList(
+                    id = FAVORITES_LIST_ID,
+                    name = "Oblíbené",
+                    description = "Vaše nejoblíbenější filmy a seriály",
+                    type = MediaListType.LOCAL,
+                    isPublic = false,
+                    updatedAtEpochMs = currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    private fun reloadCollectionsLocked(profileId: String) {
+        val lists = mutableListOf<MediaList>()
+        driver.executeQuery(
+            null,
+            """
+            SELECT id, name, description, list_type, is_public, updated_at_ms, trakt_slug
+            FROM media_lists
+            WHERE profile_id = ?
+            ORDER BY CASE WHEN id = 'favorites' THEN 0 ELSE 1 END, updated_at_ms DESC;
+            """.trimIndent(),
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val listType = runCatching {
+                        MediaListType.valueOf(cursor.getString(3).orEmpty())
+                    }.getOrDefault(MediaListType.LOCAL)
+                    lists.add(
+                        MediaList(
+                            id = cursor.getString(0).orEmpty(),
+                            name = cursor.getString(1).orEmpty(),
+                            description = cursor.getString(2),
+                            type = listType,
+                            isPublic = (cursor.getLong(4) ?: 0L) != 0L,
+                            updatedAtEpochMs = cursor.getLong(5) ?: 0L,
+                            traktSlug = cursor.getString(6)
+                        )
+                    )
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+
+        val itemsByList = linkedMapOf<String, MutableList<MediaSummary>>()
+        lists.forEach { itemsByList[it.id] = mutableListOf() }
+
+        driver.executeQuery(
+            null,
+            """
+            SELECT list_id, summary_json
+            FROM media_list_items
+            WHERE profile_id = ?
+            ORDER BY added_at_ms DESC;
+            """.trimIndent(),
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val listId = cursor.getString(0).orEmpty()
+                    val raw = cursor.getString(1).orEmpty()
+                    val summary = runCatching {
+                        json.decodeFromString(MediaSummary.serializer(), raw)
+                    }.getOrNull() ?: continue
+                    itemsByList.getOrPut(listId) { mutableListOf() }.add(summary)
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+
+        val mapped = itemsByList.mapValues { it.value.toList() }
+        _mediaLists.value = lists
+        _mediaListItemsByListId.value = mapped
+        _watchlistItems.value = mapped[FAVORITES_LIST_ID].orEmpty()
+    }
+
+    private fun reloadOfflineDownloadsLocked(profileId: String) {
+        val list = mutableListOf<OfflineDownloadItem>()
+        driver.executeQuery(
+            null,
+            "SELECT payload_json FROM offline_downloads WHERE profile_id = ? ORDER BY updated_at_ms DESC;",
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val raw = cursor.getString(0).orEmpty()
+                    runCatching {
+                        json.decodeFromString(OfflineDownloadItem.serializer(), raw)
+                    }.getOrNull()?.let { list.add(it) }
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+        _offlineDownloads.value = list
+    }
+
+    private fun upNextHiddenKey(type: WatchedType, tmdbId: Int): String = "${type.name}:$tmdbId"
+
+    private fun loadHiddenUpNextKeysLocked(profileId: String): Set<String> {
+        val raw = getCachedMetadataLocked("kelp_hidden_upnext_$profileId") ?: return emptySet()
+        return runCatching {
+            json.decodeFromString(SetSerializer(String.serializer()), raw)
+        }.getOrDefault(emptySet())
+    }
+
+    private fun saveHiddenUpNextKeysLocked(profileId: String, keys: Set<String>) {
+        if (keys.isEmpty()) {
+            deleteCachedMetadataLocked("kelp_hidden_upnext_$profileId")
+        } else {
+            putCachedMetadataLocked(
+                "kelp_hidden_upnext_$profileId",
+                json.encodeToString(SetSerializer(String.serializer()), keys),
+                ttlMillis = 3650L * 24 * 3600 * 1000
+            )
+        }
+    }
+
+    private fun unhideUpNextKeyLocked(profileId: String, key: String) {
+        val current = loadHiddenUpNextKeysLocked(profileId)
+        if (key in current) {
+            saveHiddenUpNextKeysLocked(profileId, current - key)
+        }
     }
 
     companion object {
         const val DEFAULT_PROFILE_ID = "default_profile"
+        const val FAVORITES_LIST_ID = "favorites"
     }
 }
 
@@ -671,7 +1394,11 @@ class KelpStorageRepository(
  * 3. Next episode (`SxxE(yy+1)`) for shows whose latest episode was completed.
  */
 object UpNextCalculator {
-    fun computeUpNext(watchedItems: List<WatchedItem>, limit: Int = 30): List<UpNextItem> {
+    fun computeUpNext(
+        watchedItems: List<WatchedItem>,
+        limit: Int = 30,
+        hiddenKeys: Set<String> = emptySet()
+    ): List<UpNextItem> {
         val result = mutableListOf<UpNextItem>()
         val seenShows = mutableSetOf<Int>()
 
@@ -679,6 +1406,7 @@ object UpNextCalculator {
             if (result.size >= limit) break
 
             if (item.type == WatchedType.MOVIE) {
+                if ("${WatchedType.MOVIE.name}:${item.tmdbId}" in hiddenKeys) continue
                 val duration = item.durationSeconds ?: 0
                 val pos = item.watchedDurationSeconds ?: 0
                 val remaining = duration - pos
@@ -699,6 +1427,7 @@ object UpNextCalculator {
                 }
             } else {
                 val showId = item.showTmdbId ?: item.tmdbId
+                if ("${WatchedType.EPISODE.name}:$showId" in hiddenKeys) continue
                 if (!seenShows.add(showId)) continue
 
                 val season = item.seasonNumber ?: 1

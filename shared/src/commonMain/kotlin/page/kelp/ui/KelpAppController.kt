@@ -32,13 +32,21 @@ import page.kelp.core.model.HomeWidgetConfig
 import page.kelp.core.model.LiveChannel
 import page.kelp.core.model.LiveTvSource
 import page.kelp.core.model.LiveTvSourceType
+import page.kelp.core.model.LibraryImportSummary
 import page.kelp.core.model.M3uParser
+import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.Movie
+import page.kelp.core.model.OfflineDownloadItem
+import page.kelp.core.model.OfflineDownloadLiveProgress
+import page.kelp.core.model.OfflineStorageStats
 import page.kelp.core.model.TvEpisode
+import page.kelp.core.model.TvSeason
 import page.kelp.core.model.TvShow
 import page.kelp.core.model.UpNextItem
+import page.kelp.core.model.WatchedItem
+import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
 import page.kelp.core.model.WidgetVisualType
 import page.kelp.core.model.XmlTvParser
@@ -46,12 +54,15 @@ import page.kelp.core.model.XtreamCodesParser
 import page.kelp.core.network.TmdbApiClient
 import page.kelp.core.network.TraktApiClient
 import page.kelp.core.network.TraktDeviceCodeResponse
+import page.kelp.core.offline.OfflineDownloadManager
 import page.kelp.core.onboarding.BlindRelayClient
 import page.kelp.core.onboarding.InMemoryBlindRelayStore
 import page.kelp.core.onboarding.OnboardingSyncBundle
 import page.kelp.core.onboarding.QrOnboardingSession
 import page.kelp.core.platform.currentTimeMillis
+import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.platform.readTextFileOrNull
+import page.kelp.core.platform.writeTextFile
 import page.kelp.core.player.DiscordActivityPayload
 import page.kelp.core.player.DiscordRichPresenceService
 import page.kelp.core.player.IntroSkipClient
@@ -113,6 +124,13 @@ data class DiscoveryFeedState(
     val recommended: List<MediaSummary> = emptyList()
 )
 
+sealed class StreamPickerMode {
+    data object PLAY : StreamPickerMode()
+    data object DOWNLOAD_SINGLE : StreamPickerMode()
+    data class DOWNLOAD_SEASON_BATCH(val episodesToDownload: List<TvEpisode>) : StreamPickerMode()
+    data class ASSIGN_OFFLINE_ITEM(val offlineItemId: String) : StreamPickerMode()
+}
+
 data class ContentDetailViewState(
     val summary: MediaSummary,
     val isLoading: Boolean = false,
@@ -125,7 +143,9 @@ data class ContentDetailViewState(
     val recommendations: List<MediaSummary> = emptyList(),
     val isInWatchlist: Boolean = false,
     val isWatched: Boolean = false,
-    val showStreamSelectDialog: Boolean = false
+    val inCollectionIds: Set<String> = emptySet(),
+    val showStreamSelectDialog: Boolean = false,
+    val streamPickerMode: StreamPickerMode = StreamPickerMode.PLAY
 )
 
 data class SearchViewState(
@@ -207,9 +227,13 @@ data class KelpAppSettings(
     val sigmoidUpscalingEnabled: Boolean = true,
     val upscalerType: String = "bilinear",
     val downscalerType: String = "bilinear",
-    // Lokální úložiště & Trakt
+    // Lokální úložiště, Offline & Trakt
     val localStorageEnabled: Boolean = true,
     val localFolders: List<String> = emptyList(),
+    val offlineStorageDir: String = "",
+    val offlineMaxConcurrentDownloads: Int = 1,
+    val offlineStorageLimitGb: Int = 0,
+    val autoDeleteOfflineAfterWatch: Boolean = false,
     val traktAutoSyncEnabled: Boolean = true,
     // Titulky
     val subtitleFontSizeSp: Int = 24,
@@ -267,6 +291,17 @@ class KelpAppController(
     private val _appSettings = MutableStateFlow(KelpAppSettings())
     val appSettings: StateFlow<KelpAppSettings> = _appSettings.asStateFlow()
 
+    val offlineManager: OfflineDownloadManager = OfflineDownloadManager(
+        scope = scope,
+        storage = storage,
+        httpClient = httpClient,
+        addonRegistry = addonRegistry,
+        searchOrchestrator = searchOrchestrator,
+        customStorageDirProvider = { _appSettings.value.offlineStorageDir },
+        maxConcurrentDownloadsProvider = { _appSettings.value.offlineMaxConcurrentDownloads },
+        storageLimitGbProvider = { _appSettings.value.offlineStorageLimitGb }
+    )
+
     private val _homeWidgets = MutableStateFlow(defaultHomeWidgets())
     val homeWidgets: StateFlow<List<HomeWidgetConfig>> = _homeWidgets.asStateFlow()
 
@@ -285,8 +320,15 @@ class KelpAppController(
     private val _liveTvState = MutableStateFlow(LiveTvViewState())
     val liveTvState: StateFlow<LiveTvViewState> = _liveTvState.asStateFlow()
 
-    private val _watchlist = MutableStateFlow<List<MediaSummary>>(emptyList())
-    val watchlist: StateFlow<List<MediaSummary>> = _watchlist.asStateFlow()
+    val watchlist: StateFlow<List<MediaSummary>> = storage.watchlistItems
+    val mediaLists: StateFlow<List<MediaList>> = storage.mediaLists
+    val mediaListItemsByListId: StateFlow<Map<String, List<MediaSummary>>> = storage.mediaListItemsByListId
+    val offlineDownloads: StateFlow<List<OfflineDownloadItem>> = offlineManager.downloads
+    val offlineLiveProgress: StateFlow<Map<String, OfflineDownloadLiveProgress>> = offlineManager.liveProgress
+    val offlineStorageStats: StateFlow<OfflineStorageStats> = offlineManager.storageStats
+
+    private val _libraryStatusMessage = MutableStateFlow<String?>(null)
+    val libraryStatusMessage: StateFlow<String?> = _libraryStatusMessage.asStateFlow()
 
     private val _streamSearchState = MutableStateFlow<StreamSearchUpdate?>(null)
     val streamSearchState: StateFlow<StreamSearchUpdate?> = _streamSearchState.asStateFlow()
@@ -361,18 +403,10 @@ class KelpAppController(
         }
 
         scope.launch {
-            storage.activeProfile.collect { profile ->
+            storage.activeProfile.collect {
                 val persistedAddons = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persistedAddons)
-                val savedWatchlist = storage.getCachedMetadata("kelp_watchlist_${profile.id}")?.let { raw ->
-                    runCatching {
-                        StremioAddonClient.DefaultStremioJson.decodeFromString(
-                            ListSerializer(MediaSummary.serializer()),
-                            raw
-                        )
-                    }.getOrNull()
-                }.orEmpty()
-                _watchlist.value = savedWatchlist
+                offlineManager.refreshStorageStats()
                 refreshDiscoveryFeeds()
             }
         }
@@ -397,6 +431,9 @@ class KelpAppController(
         }
         if (previous.language != updated.language) {
             refreshDiscoveryFeeds()
+        }
+        if (previous.offlineStorageDir != updated.offlineStorageDir) {
+            offlineManager.refreshStorageStats()
         }
     }
 
@@ -515,69 +552,101 @@ class KelpAppController(
         detailJob?.cancel()
         seasonJob?.cancel()
         _selectedMedia.value = summary
-        val inList = _watchlist.value.any { it.id == summary.id }
+        val inList = storage.watchlistItems.value.any { it.id == summary.id }
+        val inCollections = storage.getListIdsContainingMedia(summary.id)
         val targetId = summary.tmdbId ?: summary.id.hashCode()
         val latestSeriesProgress = if (summary.type == MediaType.SERIES && season == 1 && episode == 1) {
             storage.watchedItems.value
                 .filter { it.type == WatchedType.EPISODE && (it.showTmdbId == targetId || it.tmdbId == targetId) }
                 .maxByOrNull { it.updatedAtEpochMs }
         } else null
-        val initialSeason = latestSeriesProgress?.seasonNumber ?: season
+        val offlineShowItems = if (summary.type == MediaType.SERIES) {
+            offlineManager.getCompletedOfflineItemsForShow(targetId)
+        } else {
+            emptyList()
+        }
+        val initialSeason = latestSeriesProgress?.seasonNumber
+            ?: (if (season == 1 && offlineShowItems.isNotEmpty() && offlineShowItems.none { it.seasonNumber == 1 }) {
+                offlineShowItems.firstOrNull()?.seasonNumber ?: 1
+            } else season)
         val initialEpisode = latestSeriesProgress?.episodeNumber ?: episode
 
         val watchedKey = if (summary.type == MediaType.MOVIE) {
-            "movie_$targetId"
+            WatchedItem.movieId(targetId)
         } else {
-            "episode_${targetId}_${initialSeason}_$initialEpisode"
+            WatchedItem.episodeId(targetId, initialSeason, initialEpisode)
         }
-        val isWatched = storage.watchedItems.value.any { it.id == watchedKey }
-        val cachedClearLogo = summary.tmdbId?.let { tmdbClient.getCachedClearLogoUrl(summary.type, it) }
+        val isWatched = storage.watchedItems.value.any { it.id == watchedKey && it.status == WatchedStatus.WATCHED }
+        val offlineMovie = if (summary.type == MediaType.MOVIE) {
+            offlineManager.getCompletedOfflineItem(MediaType.MOVIE, targetId)
+        } else null
+        val localLogoUri = (offlineMovie?.localClearLogoPath ?: offlineShowItems.firstOrNull()?.localClearLogoPath)
+            ?.let { OfflineDownloadItem.toFileUri(it) }
+        val cachedClearLogo = summary.tmdbId?.let { tmdbClient.getCachedClearLogoUrl(summary.type, it) } ?: localLogoUri
+
+        // Seed immediate offline detail/episodes so opening detail works seamlessly with zero internet
+        val initialOfflineMovieDetail = offlineMovie?.let { buildOfflineMovieDetail(it) }
+        val initialOfflineTvDetail = if (offlineShowItems.isNotEmpty()) buildOfflineTvShowDetail(offlineShowItems) else null
+        val initialOfflineEpisodes = if (offlineShowItems.isNotEmpty()) {
+            buildOfflineSeasonEpisodes(offlineShowItems, initialSeason)
+        } else emptyList()
 
         _detailState.value = ContentDetailViewState(
             summary = summary,
             isLoading = true,
+            movieDetail = initialOfflineMovieDetail,
+            tvDetail = initialOfflineTvDetail,
             clearLogoUrl = cachedClearLogo,
             selectedSeason = initialSeason,
             selectedEpisode = initialEpisode,
+            episodes = initialOfflineEpisodes,
             isInWatchlist = inList,
             isWatched = isWatched,
-            showStreamSelectDialog = autoOpenStreamDialog
+            inCollectionIds = inCollections,
+            showStreamSelectDialog = autoOpenStreamDialog,
+            streamPickerMode = StreamPickerMode.PLAY
         )
 
         if (autoOpenStreamDialog) {
             triggerParallelStreamSearch(summary, initialSeason, initialEpisode)
         }
 
-        val tmdbId = summary.tmdbId ?: return
+        val tmdbId = summary.tmdbId ?: run {
+            _detailState.value = _detailState.value?.copy(isLoading = false)
+            return
+        }
         detailJob = scope.launch {
             coroutineScope {
-                val clearLogoDef = async { tmdbClient.fetchClearLogoUrl(summary.type, tmdbId) }
+                val clearLogoDef = async { runCatching { tmdbClient.fetchClearLogoUrl(summary.type, tmdbId) }.getOrNull() }
                 if (summary.type == MediaType.MOVIE) {
-                    val movieDef = async { tmdbClient.fetchMovieDetails(tmdbId) }
-                    val recsDef = async { tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() } }
-                    val clearLogo = clearLogoDef.await()
-                    val movie = movieDef.await()
+                    val movieDef = async { runCatching { tmdbClient.fetchMovieDetails(tmdbId) }.getOrNull() }
+                    val recsDef = async { runCatching { tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() } }.getOrDefault(emptyList()) }
+                    val clearLogo = clearLogoDef.await() ?: localLogoUri
+                    val movie = movieDef.await() ?: initialOfflineMovieDetail
                     val recs = recsDef.await()
+                    val resolvedSummary = movie?.toSummary() ?: offlineMovie?.toMediaSummary() ?: summary
                     _detailState.value = _detailState.value?.copy(
                         isLoading = false,
                         movieDetail = movie,
                         clearLogoUrl = clearLogo,
                         recommendations = recs.ifEmpty { _discoveryFeed.value.popularMovies.take(12) },
-                        summary = movie?.toSummary() ?: summary
+                        summary = resolvedSummary
                     )
                 } else {
-                    val tvDef = async { tmdbClient.fetchTvDetails(tmdbId) }
-                    val recsDef = async { tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() } }
-                    val tv = tvDef.await()
+                    val tvDef = async { runCatching { tmdbClient.fetchTvDetails(tmdbId) }.getOrNull() }
+                    val recsDef = async { runCatching { tmdbClient.fetchTvRecommendations(tmdbId).map { it.toSummary() } }.getOrDefault(emptyList()) }
+                    val tv = tvDef.await() ?: initialOfflineTvDetail
                     val validSeasons = tv?.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
                     val resolvedSeasonNum = if (validSeasons.any { it.seasonNumber == initialSeason }) {
                         initialSeason
                     } else {
                         validSeasons.firstOrNull()?.seasonNumber ?: initialSeason
                     }
-                    val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum)
-                    val clearLogo = clearLogoDef.await()
+                    val fetchedEps = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum) }.getOrDefault(emptyList())
+                    val eps = fetchedEps.ifEmpty { buildOfflineSeasonEpisodes(offlineShowItems, resolvedSeasonNum) }
+                    val clearLogo = clearLogoDef.await() ?: localLogoUri
                     val recs = recsDef.await()
+                    val resolvedSummary = tv?.toSummary() ?: offlineShowItems.firstOrNull()?.toMediaSummary() ?: summary
                     _detailState.value = _detailState.value?.copy(
                         isLoading = false,
                         tvDetail = tv,
@@ -586,12 +655,71 @@ class KelpAppController(
                         selectedEpisode = initialEpisode,
                         episodes = eps,
                         recommendations = recs.ifEmpty { _discoveryFeed.value.popularTv.take(12) },
-                        summary = tv?.toSummary() ?: summary
+                        summary = resolvedSummary
                     )
                 }
             }
         }
     }
+
+    private fun buildOfflineMovieDetail(item: OfflineDownloadItem): Movie = Movie(
+        id = item.tmdbId,
+        title = item.title,
+        originalTitle = item.originalTitle,
+        posterPath = item.localPosterPath?.let { OfflineDownloadItem.toFileUri(it) } ?: item.remotePosterUrl,
+        backdropPath = item.localBackdropPath?.let { OfflineDownloadItem.toFileUri(it) } ?: item.remoteBackdropUrl,
+        logoPath = item.localClearLogoPath?.let { OfflineDownloadItem.toFileUri(it) },
+        overview = item.overview,
+        releaseDate = if (item.year.isNotBlank()) "${item.year}-01-01" else null,
+        imdbId = item.imdbId,
+        voteAverage = item.voteAverage,
+        genres = item.genres,
+        runtime = item.runtimeMinutes
+    )
+
+    private fun buildOfflineTvShowDetail(items: List<OfflineDownloadItem>): TvShow {
+        val first = items.first()
+        val seasons = items
+            .groupBy { it.seasonNumber ?: 1 }
+            .toSortedMap()
+            .map { (seasonNum, eps) ->
+                TvSeason(
+                    id = seasonNum,
+                    seasonNumber = seasonNum,
+                    name = "Série $seasonNum",
+                    episodeCount = eps.size
+                )
+            }
+        return TvShow(
+            id = first.tmdbId,
+            name = first.showTitle ?: first.title,
+            originalName = first.originalTitle,
+            posterPath = first.localPosterPath?.let { OfflineDownloadItem.toFileUri(it) } ?: first.remotePosterUrl,
+            backdropPath = first.localBackdropPath?.let { OfflineDownloadItem.toFileUri(it) } ?: first.remoteBackdropUrl,
+            logoPath = first.localClearLogoPath?.let { OfflineDownloadItem.toFileUri(it) },
+            overview = first.overview,
+            firstAirDate = if (first.year.isNotBlank()) "${first.year}-01-01" else null,
+            voteAverage = first.voteAverage,
+            genres = first.genres,
+            seasons = seasons
+        )
+    }
+
+    private fun buildOfflineSeasonEpisodes(items: List<OfflineDownloadItem>, seasonNumber: Int): List<TvEpisode> =
+        items
+            .filter { (it.seasonNumber ?: 1) == seasonNumber }
+            .sortedBy { it.episodeNumber ?: 0 }
+            .map { ep ->
+                TvEpisode(
+                    id = (ep.tmdbId * 10000) + ((ep.seasonNumber ?: 1) * 100) + (ep.episodeNumber ?: 1),
+                    episodeNumber = ep.episodeNumber ?: 1,
+                    seasonNumber = ep.seasonNumber ?: 1,
+                    name = ep.episodeTitle ?: "Epizoda ${ep.episodeNumber ?: 1}",
+                    overview = ep.episodeOverview.orEmpty(),
+                    stillPath = ep.localStillPath?.let { OfflineDownloadItem.toFileUri(it) } ?: ep.remoteStillUrl,
+                    runtime = ep.runtimeMinutes
+                )
+            }
 
     fun selectSeasonInDetail(seasonNumber: Int) {
         val current = _detailState.value ?: return
@@ -599,7 +727,10 @@ class KelpAppController(
         seasonJob?.cancel()
         _detailState.value = current.copy(selectedSeason = seasonNumber, isLoading = true)
         seasonJob = scope.launch {
-            val eps = tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber)
+            val fetched = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber) }.getOrDefault(emptyList())
+            val eps = fetched.ifEmpty {
+                buildOfflineSeasonEpisodes(offlineManager.getCompletedOfflineItemsForShow(tmdbId), seasonNumber)
+            }
             _detailState.value = _detailState.value?.copy(
                 isLoading = false,
                 selectedSeason = seasonNumber,
@@ -608,20 +739,233 @@ class KelpAppController(
         }
     }
 
-    fun openStreamSelectModal(season: Int = 1, episode: Int = 1) {
+    fun openStreamSelectModal(
+        season: Int = 1,
+        episode: Int = 1,
+        mode: StreamPickerMode = StreamPickerMode.PLAY
+    ) {
         val current = _detailState.value ?: return
         _detailState.value = current.copy(
             selectedSeason = season,
             selectedEpisode = episode,
-            showStreamSelectDialog = true
+            showStreamSelectDialog = true,
+            streamPickerMode = mode
         )
         triggerParallelStreamSearch(current.summary, season, episode)
+    }
+
+    fun openDownloadPickerForCurrentDetail(season: Int = 1, episode: Int = 1) {
+        openStreamSelectModal(season = season, episode = episode, mode = StreamPickerMode.DOWNLOAD_SINGLE)
+    }
+
+    fun openSeasonBatchDownloadPicker(episodesToDownload: List<TvEpisode>) {
+        if (episodesToDownload.isEmpty()) return
+        val firstEp = episodesToDownload.minByOrNull { it.episodeNumber } ?: episodesToDownload.first()
+        openStreamSelectModal(
+            season = firstEp.seasonNumber,
+            episode = firstEp.episodeNumber,
+            mode = StreamPickerMode.DOWNLOAD_SEASON_BATCH(episodesToDownload)
+        )
+    }
+
+    fun openSeasonBatchDownloadPickerForSeason(
+        seasonNumber: Int,
+        unwatchedOnly: Boolean = false,
+        maxCount: Int? = null
+    ) {
+        val current = _detailState.value ?: return
+        val tmdbId = current.summary.tmdbId ?: return
+        scope.launch {
+            val eps = if (current.selectedSeason == seasonNumber && current.episodes.isNotEmpty()) {
+                current.episodes
+            } else {
+                val fetched = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber) }.getOrDefault(emptyList())
+                fetched.ifEmpty {
+                    buildOfflineSeasonEpisodes(offlineManager.getCompletedOfflineItemsForShow(tmdbId), seasonNumber)
+                }
+            }
+            if (eps.isEmpty()) {
+                _libraryStatusMessage.value = "Pro sérii $seasonNumber nebyly nalezeny žádné epizody."
+                return@launch
+            }
+            val watchedEpNums = storage.watchedItems.value
+                .filter {
+                    it.type == WatchedType.EPISODE &&
+                        (it.showTmdbId == tmdbId || it.tmdbId == tmdbId) &&
+                        it.seasonNumber == seasonNumber &&
+                        it.status == WatchedStatus.WATCHED
+                }
+                .mapNotNull { it.episodeNumber }
+                .toSet()
+            var target = if (unwatchedOnly) eps.filter { it.episodeNumber !in watchedEpNums } else eps
+            if (maxCount != null && maxCount > 0) {
+                target = target.take(maxCount)
+            }
+            if (target.isEmpty()) {
+                _libraryStatusMessage.value = "V sérii $seasonNumber nejsou žádné nezhlédnuté díly."
+                return@launch
+            }
+            _detailState.value = _detailState.value?.copy(
+                selectedSeason = seasonNumber,
+                episodes = eps
+            )
+            openSeasonBatchDownloadPicker(target)
+        }
+    }
+
+    fun toggleSeasonWatchedByNumber(seasonNumber: Int, markAsWatched: Boolean) {
+        val current = _detailState.value ?: return
+        val tmdbId = current.summary.tmdbId ?: return
+        if (!markAsWatched) {
+            markSeasonUnwatched(tmdbId, seasonNumber)
+            return
+        }
+        scope.launch {
+            val eps = if (current.selectedSeason == seasonNumber && current.episodes.isNotEmpty()) {
+                current.episodes
+            } else {
+                val fetched = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber) }.getOrDefault(emptyList())
+                fetched.ifEmpty {
+                    val count = current.tvDetail?.seasons?.firstOrNull { it.seasonNumber == seasonNumber }?.episodeCount ?: 0
+                    (1..count).map { num -> TvEpisode(episodeNumber = num, seasonNumber = seasonNumber, name = "Epizoda $num") }
+                }
+            }
+            if (eps.isNotEmpty()) {
+                markSeasonWatched(
+                    showTmdbId = tmdbId,
+                    showTitle = current.summary.title,
+                    posterPath = current.summary.posterUrl,
+                    seasonNumber = seasonNumber,
+                    episodes = eps
+                )
+            }
+        }
+    }
+
+    fun openStreamPickerForOfflineAssignment(item: OfflineDownloadItem) {
+        val summary = item.toMediaSummary()
+        val s = item.seasonNumber ?: 1
+        val e = item.episodeNumber ?: 1
+        openMediaDetail(summary, season = s, episode = e, autoOpenStreamDialog = false)
+        _detailState.value = _detailState.value?.copy(
+            selectedSeason = s,
+            selectedEpisode = e,
+            showStreamSelectDialog = true,
+            streamPickerMode = StreamPickerMode.ASSIGN_OFFLINE_ITEM(item.id)
+        )
+        triggerParallelStreamSearch(summary, s, e)
+    }
+
+    fun onStreamSelectedInPicker(stream: ResolvedStream) {
+        val detail = _detailState.value ?: return
+        when (val mode = detail.streamPickerMode) {
+            StreamPickerMode.PLAY -> {
+                startPlayback(
+                    summary = detail.summary,
+                    stream = stream,
+                    season = detail.selectedSeason,
+                    episode = detail.selectedEpisode
+                )
+            }
+
+            StreamPickerMode.DOWNLOAD_SINGLE -> {
+                enqueueDownloadFromDetail(stream, detail.selectedSeason, detail.selectedEpisode)
+                closeStreamSelectModal()
+            }
+
+            is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> {
+                val enqueued = offlineManager.enqueueSeasonBatchDownload(
+                    summary = detail.summary,
+                    referenceStream = stream,
+                    seasonNumber = detail.selectedSeason,
+                    episodes = mode.episodesToDownload,
+                    tvDetail = detail.tvDetail,
+                    clearLogoUrl = detail.clearLogoUrl,
+                    referenceEpisodeNumber = detail.selectedEpisode
+                )
+                _libraryStatusMessage.value =
+                    "Přidáno do offline fronty: ${enqueued.size} epizod (${detail.summary.title} • Série ${detail.selectedSeason})."
+                closeStreamSelectModal()
+            }
+
+            is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> {
+                offlineManager.assignStreamAndStart(mode.offlineItemId, stream)
+                _libraryStatusMessage.value = "Zdroj přiřazen, stahování bylo spuštěno."
+                closeStreamSelectModal()
+            }
+        }
+    }
+
+    fun enqueueDownloadFromDetail(
+        stream: ResolvedStream,
+        season: Int = _detailState.value?.selectedSeason ?: 1,
+        episode: Int = _detailState.value?.selectedEpisode ?: 1
+    ) {
+        val detail = _detailState.value ?: return
+        if (detail.summary.type == MediaType.MOVIE) {
+            offlineManager.enqueueMovieDownload(
+                summary = detail.summary,
+                stream = stream,
+                movieDetail = detail.movieDetail,
+                clearLogoUrl = detail.clearLogoUrl
+            )
+            _libraryStatusMessage.value = "Film „${detail.summary.title}“ přidán do offline stahování."
+        } else {
+            val epObj = detail.episodes.firstOrNull { it.episodeNumber == episode }
+            offlineManager.enqueueEpisodeDownload(
+                summary = detail.summary,
+                stream = stream,
+                seasonNumber = season,
+                episodeNumber = episode,
+                episode = epObj,
+                tvDetail = detail.tvDetail,
+                clearLogoUrl = detail.clearLogoUrl
+            )
+            val tag = "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
+            _libraryStatusMessage.value = "Epizoda „${detail.summary.title} $tag“ přidána do offline stahování."
+        }
+    }
+
+    fun getCompletedOfflineItem(
+        mediaType: MediaType,
+        tmdbId: Int,
+        seasonNumber: Int? = null,
+        episodeNumber: Int? = null
+    ): OfflineDownloadItem? = offlineManager.getCompletedOfflineItem(mediaType, tmdbId, seasonNumber, episodeNumber)
+
+    fun playOfflineItemDirectly(item: OfflineDownloadItem) {
+        if (!item.isCompleted) return
+        val summary = item.toMediaSummary()
+        startPlayback(
+            summary = summary,
+            stream = item.toResolvedOfflineStream(),
+            season = item.seasonNumber ?: 1,
+            episode = item.episodeNumber ?: 1
+        )
+    }
+
+    fun playOfflineOrOpenPicker(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
+        val tmdbId = summary.tmdbId ?: summary.id.hashCode()
+        val offline = offlineManager.getCompletedOfflineItem(
+            mediaType = summary.type,
+            tmdbId = tmdbId,
+            seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+            episodeNumber = if (summary.type == MediaType.SERIES) episode else null
+        )
+        if (offline != null) {
+            startPlayback(summary, offline.toResolvedOfflineStream(), season, episode)
+        } else {
+            openStreamSelectModal(season, episode, StreamPickerMode.PLAY)
+        }
     }
 
     fun closeStreamSelectModal() {
         streamSearchJob?.cancel()
         streamSearchJob = null
-        _detailState.value = _detailState.value?.copy(showStreamSelectDialog = false)
+        _detailState.value = _detailState.value?.copy(
+            showStreamSelectDialog = false,
+            streamPickerMode = StreamPickerMode.PLAY
+        )
     }
 
     fun closeMediaDetail() {
@@ -637,48 +981,155 @@ class KelpAppController(
     }
 
     fun toggleWatchlist(summary: MediaSummary) {
-        val current = _watchlist.value.toMutableList()
-        val exists = current.any { it.id == summary.id }
-        if (exists) {
-            current.removeAll { it.id == summary.id }
-        } else {
-            current.add(0, summary)
+        val nowInWatchlist = storage.toggleWatchlistItem(summary)
+        if (_detailState.value?.summary?.id == summary.id) {
+            _detailState.value = _detailState.value?.copy(isInWatchlist = nowInWatchlist)
         }
-        _watchlist.value = current
-        _detailState.value = _detailState.value?.copy(isInWatchlist = !exists)
-        val profileId = storage.activeProfile.value.id
-        runCatching {
-            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
-                ListSerializer(MediaSummary.serializer()),
-                current
-            )
-            storage.putCachedMetadata(
-                "kelp_watchlist_$profileId",
-                serialized,
-                ttlMillis = 3650L * 24 * 3600 * 1000
+    }
+
+    fun createCollection(name: String, description: String? = null): MediaList =
+        storage.createMediaList(name, description)
+
+    fun renameCollection(listId: String, newName: String, newDescription: String? = null) {
+        storage.renameMediaList(listId, newName, newDescription)
+    }
+
+    fun deleteCollection(listId: String) {
+        storage.deleteMediaList(listId)
+    }
+
+    fun toggleMediaInCollection(listId: String, summary: MediaSummary): Boolean {
+        val added = storage.toggleMediaInList(listId, summary)
+        if (_detailState.value?.summary?.id == summary.id) {
+            _detailState.value = _detailState.value?.copy(
+                inCollectionIds = storage.getListIdsContainingMedia(summary.id)
             )
         }
+        return added
     }
 
     fun clearWatchHistory() {
         storage.clearHistoryForActiveProfile()
     }
 
+    fun removeWatchedItem(itemId: String) {
+        storage.removeWatchedItem(itemId)
+        refreshDetailWatchedFlag()
+    }
+
+    fun removeShowWatchedHistory(showTmdbId: Int) {
+        storage.removeShowWatchedHistory(showTmdbId)
+        refreshDetailWatchedFlag()
+    }
+
+    fun dismissFromContinueWatching(type: WatchedType, tmdbId: Int) {
+        storage.dismissFromUpNext(type, tmdbId)
+    }
+
+    fun markSeasonWatched(
+        showTmdbId: Int,
+        showTitle: String,
+        posterPath: String?,
+        seasonNumber: Int,
+        episodes: List<TvEpisode>
+    ) {
+        storage.markSeasonWatched(showTmdbId, showTitle, posterPath, seasonNumber, episodes)
+        refreshDetailWatchedFlag()
+    }
+
+    fun markSeasonUnwatched(showTmdbId: Int, seasonNumber: Int) {
+        storage.markSeasonUnwatched(showTmdbId, seasonNumber)
+        refreshDetailWatchedFlag()
+    }
+
     fun toggleWatchedState(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
         val tmdbId = summary.tmdbId ?: summary.id.hashCode()
-        storage.updatePlaybackProgress(
-            type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
-            tmdbId = tmdbId,
-            title = summary.title,
-            positionSeconds = 3600,
-            durationSeconds = 3600,
-            posterPath = summary.posterUrl,
-            showTmdbId = if (summary.type == MediaType.SERIES) tmdbId else null,
-            seasonNumber = if (summary.type == MediaType.SERIES) season else null,
-            episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
-            showTitle = if (summary.type == MediaType.SERIES) summary.title else null
-        )
-        _detailState.value = _detailState.value?.copy(isWatched = true)
+        val itemId = if (summary.type == MediaType.SERIES) {
+            WatchedItem.episodeId(tmdbId, season, episode)
+        } else {
+            WatchedItem.movieId(tmdbId)
+        }
+        val existing = storage.getWatchedItem(itemId)
+        val alreadyWatched = existing?.status == WatchedStatus.WATCHED
+        if (alreadyWatched) {
+            storage.removeWatchedItem(itemId)
+            if (_detailState.value?.summary?.id == summary.id) {
+                _detailState.value = _detailState.value?.copy(isWatched = false)
+            }
+        } else {
+            storage.updatePlaybackProgress(
+                type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
+                tmdbId = tmdbId,
+                title = summary.title,
+                positionSeconds = 3600,
+                durationSeconds = 3600,
+                posterPath = summary.posterUrl,
+                showTmdbId = if (summary.type == MediaType.SERIES) tmdbId else null,
+                seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+                episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+                showTitle = if (summary.type == MediaType.SERIES) summary.title else null
+            )
+            if (_detailState.value?.summary?.id == summary.id) {
+                _detailState.value = _detailState.value?.copy(isWatched = true)
+            }
+        }
+    }
+
+    private fun refreshDetailWatchedFlag() {
+        val detail = _detailState.value ?: return
+        val targetId = detail.summary.tmdbId ?: detail.summary.id.hashCode()
+        val watchedKey = if (detail.summary.type == MediaType.MOVIE) {
+            WatchedItem.movieId(targetId)
+        } else {
+            WatchedItem.episodeId(targetId, detail.selectedSeason, detail.selectedEpisode)
+        }
+        val isWatched = storage.watchedItems.value.any { it.id == watchedKey && it.status == WatchedStatus.WATCHED }
+        _detailState.value = detail.copy(isWatched = isWatched)
+    }
+
+    fun exportLibraryBackupToFile(customPath: String? = null): String? {
+        val targetPath = customPath?.trim()?.takeIf { it.isNotBlank() }
+            ?: "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_library_backup.json"
+        return runCatching {
+            val payload = storage.exportLibraryBackupJson()
+            if (writeTextFile(targetPath, payload)) {
+                _libraryStatusMessage.value = "Záloha knihovny uložena do: $targetPath"
+                targetPath
+            } else {
+                _libraryStatusMessage.value = "Nepodařilo se zapsat soubor zálohy: $targetPath"
+                null
+            }
+        }.getOrElse { e ->
+            _libraryStatusMessage.value = "Chyba při exportu zálohy: ${e.message}"
+            null
+        }
+    }
+
+    fun importLibraryBackupFromFile(path: String): LibraryImportSummary? {
+        val cleanPath = path.trim().ifBlank {
+            "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_library_backup.json"
+        }
+        val raw = readTextFileOrNull(cleanPath)
+        if (raw.isNullOrBlank()) {
+            _libraryStatusMessage.value = "Soubor zálohy nebyl nalezen nebo je prázdný: $cleanPath"
+            return null
+        }
+        return importLibraryBackupFromJson(raw)
+    }
+
+    fun importLibraryBackupFromJson(rawJson: String): LibraryImportSummary? =
+        runCatching {
+            val result = storage.importLibraryBackupJson(rawJson)
+            _libraryStatusMessage.value =
+                "Import dokončen: ${result.collectionsImported} kolekcí, ${result.watchedImported} v historii."
+            result
+        }.getOrElse { e ->
+            _libraryStatusMessage.value = "Neplatný formát zálohy JSON: ${e.message}"
+            null
+        }
+
+    fun clearLibraryStatusMessage() {
+        _libraryStatusMessage.value = null
     }
 
     fun triggerParallelStreamSearch(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
@@ -1037,23 +1488,37 @@ class KelpAppController(
         }
         val resumeSec = storage.getResumePositionSeconds(itemId)
 
-        // Cached Intro/Outro segments if already fetched previously
+        // Cached Intro/Outro segments if already fetched previously OR stored in offline package
         val introCacheKey = "kelp_segments_${summary.tmdbId ?: summary.id}_${season}_$episode"
+        val offlineRecord = summary.tmdbId?.let { tid ->
+            offlineManager.getCompletedOfflineItem(
+                mediaType = summary.type,
+                tmdbId = tid,
+                seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+                episodeNumber = if (summary.type == MediaType.SERIES) episode else null
+            )
+        }
         val cachedChapters = if (summary.type == MediaType.SERIES) {
-            storage.getCachedMetadata(introCacheKey)?.let { raw ->
-                runCatching {
-                    StremioAddonClient.DefaultStremioJson.decodeFromString(
-                        ListSerializer(VideoChapter.serializer()),
-                        raw
-                    )
-                }.getOrNull()
-            }.orEmpty()
+            val offlineChapters = offlineRecord?.chapters.orEmpty()
+            if (offlineChapters.isNotEmpty()) {
+                offlineChapters
+            } else {
+                storage.getCachedMetadata(introCacheKey)?.let { raw ->
+                    runCatching {
+                        StremioAddonClient.DefaultStremioJson.decodeFromString(
+                            ListSerializer(VideoChapter.serializer()),
+                            raw
+                        )
+                    }.getOrNull()
+                }.orEmpty()
+            }
         } else {
             emptyList()
         }
 
         playbackJob = scope.launch {
-            val resolver = addonRegistry.getResolverById(stream.sourceAddonId)
+            val isOfflineStream = stream.sourceAddonId == "kelp_offline"
+            val resolver = if (isOfflineStream) null else addonRegistry.getResolverById(stream.sourceAddonId)
             val resolvedUrl = if (resolver != null) {
                 runCatching { resolver.resolvePlayableUrl(stream.url) }.getOrNull()
             } else {
@@ -1089,6 +1554,7 @@ class KelpAppController(
             if (summary.type == MediaType.SERIES) {
                 val imdbId = summary.imdbId
                     ?: _detailState.value?.tvDetail?.externalIds?.imdbId
+                    ?: offlineRecord?.imdbId
                 if (cachedChapters.isEmpty()) {
                     launch {
                         val fetchedSegments = IntroSkipClient.fetchEpisodeSegments(
@@ -1146,20 +1612,27 @@ class KelpAppController(
     ) {
         val tmdbId = summary.tmdbId ?: return
         val detail = _detailState.value
+        val offlineShowItems = offlineManager.getCompletedOfflineItemsForShow(tmdbId)
         val currentSeasonEpisodes = if (detail?.selectedSeason == currentSeason && detail.episodes.isNotEmpty()) {
             detail.episodes
         } else {
-            runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason) }.getOrDefault(emptyList())
+            runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason) }
+                .getOrDefault(emptyList())
+                .ifEmpty { buildOfflineSeasonEpisodes(offlineShowItems, currentSeason) }
         }
 
         val nextInSameSeason = currentSeasonEpisodes.firstOrNull { it.episodeNumber == currentEpisode + 1 }
         val (targetSeason, targetEpisode, targetEpObj) = if (nextInSameSeason != null) {
             Triple(currentSeason, currentEpisode + 1, nextInSameSeason)
         } else {
-            val tvDetail = detail?.tvDetail ?: runCatching { tmdbClient.fetchTvDetails(tmdbId) }.getOrNull()
+            val tvDetail = detail?.tvDetail
+                ?: runCatching { tmdbClient.fetchTvDetails(tmdbId) }.getOrNull()
+                ?: if (offlineShowItems.isNotEmpty()) buildOfflineTvShowDetail(offlineShowItems) else null
             val hasNextSeason = tvDetail?.seasons?.any { it.seasonNumber == currentSeason + 1 && it.episodeCount > 0 } == true
             if (hasNextSeason) {
-                val nextSeasonEps = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason + 1) }.getOrDefault(emptyList())
+                val nextSeasonEps = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, currentSeason + 1) }
+                    .getOrDefault(emptyList())
+                    .ifEmpty { buildOfflineSeasonEpisodes(offlineShowItems, currentSeason + 1) }
                 val firstEp = nextSeasonEps.firstOrNull { it.episodeNumber == 1 } ?: nextSeasonEps.firstOrNull()
                 if (firstEp != null) {
                     Triple(currentSeason + 1, firstEp.episodeNumber, firstEp)
@@ -1171,6 +1644,29 @@ class KelpAppController(
             } else {
                 return
             }
+        }
+
+        // Offline-first check: if next episode is already downloaded locally, resolve instantly with zero network!
+        val offlineNext = offlineManager.getCompletedOfflineItem(
+            mediaType = MediaType.SERIES,
+            tmdbId = tmdbId,
+            seasonNumber = targetSeason,
+            episodeNumber = targetEpisode
+        )
+        if (offlineNext != null) {
+            _nextEpisodeTarget.value = NextEpisodeTarget(
+                summary = summary,
+                seasonNumber = targetSeason,
+                episodeNumber = targetEpisode,
+                episodeTitle = targetEpObj?.name ?: offlineNext.episodeTitle,
+                stillUrl = offlineNext.localStillPath?.let { OfflineDownloadItem.toFileUri(it) }
+                    ?: targetEpObj?.fullStillUrl
+                    ?: summary.backdropUrl
+                    ?: summary.posterUrl,
+                matchedStream = offlineNext.toResolvedOfflineStream(),
+                isSearchingStream = false
+            )
+            return
         }
 
         val initialTarget = NextEpisodeTarget(
@@ -1225,6 +1721,13 @@ class KelpAppController(
             episodeNumber = episode,
             showTitle = summary.title
         )
+        offlineManager.onItemWatched(
+            mediaType = MediaType.SERIES,
+            tmdbId = tmdbId,
+            seasonNumber = season,
+            episodeNumber = episode,
+            autoDeleteEnabled = _appSettings.value.autoDeleteOfflineAfterWatch
+        )
     }
 
     fun playNextEpisodeImmediate(currentSeason: Int, currentEpisode: Int) {
@@ -1275,19 +1778,29 @@ class KelpAppController(
         val summary = _selectedMedia.value ?: return
         val pState = playerBackend.state.value
         if (!summary.id.startsWith("livetv:") && pState.durationSeconds > 0 && pState.positionSeconds > 5) {
-            storage.updatePlaybackProgress(
+            val tmdbId = summary.tmdbId ?: summary.id.hashCode()
+            val updated = storage.updatePlaybackProgress(
                 type = if (summary.type == MediaType.SERIES) WatchedType.EPISODE else WatchedType.MOVIE,
-                tmdbId = summary.tmdbId ?: summary.id.hashCode(),
+                tmdbId = tmdbId,
                 title = summary.title,
                 positionSeconds = pState.positionSeconds,
                 durationSeconds = pState.durationSeconds,
                 posterPath = summary.posterUrl,
-                showTmdbId = if (summary.type == MediaType.SERIES) (summary.tmdbId ?: summary.id.hashCode()) else null,
+                showTmdbId = if (summary.type == MediaType.SERIES) tmdbId else null,
                 seasonNumber = if (summary.type == MediaType.SERIES) season else null,
                 episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
                 showTitle = if (summary.type == MediaType.SERIES) summary.title else null,
                 periodicSave = periodic
             )
+            if (updated?.status == WatchedStatus.WATCHED && !periodic) {
+                offlineManager.onItemWatched(
+                    mediaType = summary.type,
+                    tmdbId = tmdbId,
+                    seasonNumber = if (summary.type == MediaType.SERIES) season else null,
+                    episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+                    autoDeleteEnabled = _appSettings.value.autoDeleteOfflineAfterWatch
+                )
+            }
         }
     }
 
@@ -1315,6 +1828,7 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         liveTvJob?.cancel()
+        runCatching { offlineManager.shutdown() }
         runCatching { playerBackend.release() }
         runCatching { discordRpc.clearActivity() }
         runCatching { httpClient.close() }
@@ -1399,7 +1913,8 @@ class KelpAppController(
 
     fun factoryResetToDefaults() {
         storage.clearHistoryForActiveProfile()
-        _watchlist.value = emptyList()
+        storage.clearWatchlistForActiveProfile()
+        offlineManager.deleteAllDownloads()
         _searchState.value = SearchViewState(history = emptyList())
         _appSettings.value = KelpAppSettings()
         _homeWidgets.value = defaultHomeWidgets()

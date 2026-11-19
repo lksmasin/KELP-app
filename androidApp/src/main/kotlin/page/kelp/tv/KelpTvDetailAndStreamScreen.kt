@@ -52,12 +52,17 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemDefaults
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.delay
 import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaType
+import page.kelp.core.model.OfflineDownloadItem
+import page.kelp.core.model.OfflineDownloadLiveProgress
+import page.kelp.core.model.OfflineDownloadStatus
 import page.kelp.core.model.TvEpisode
 import page.kelp.core.model.TvSeason
 import page.kelp.core.model.WatchedItem
@@ -68,6 +73,7 @@ import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpAsyncImage
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.StreamPickerMode
 import kotlin.math.roundToInt
 
 private enum class DetailViewStep {
@@ -105,10 +111,13 @@ fun TvMediaDetailScreen(
     val summary = currentDetail.summary
     val isSeries = summary.type == MediaType.SERIES
 
-    val watchlist by controller.watchlist.collectAsState()
     val watchedItems by controller.storage.watchedItems.collectAsState()
+    val mediaLists by controller.mediaLists.collectAsState()
+    val mediaListItems by controller.mediaListItemsByListId.collectAsState()
+    val offlineDownloads by controller.offlineDownloads.collectAsState()
+    val offlineLiveProgress by controller.offlineLiveProgress.collectAsState()
+    val libraryToast by controller.libraryStatusMessage.collectAsState()
 
-    val isInWatchlist = currentDetail.isInWatchlist || watchlist.any { it.id == summary.id }
     val targetTmdbId = summary.tmdbId ?: summary.id.hashCode()
     val movieProgress = watchedItems
         .filter { (it.tmdbId == targetTmdbId || it.id == "movie_$targetTmdbId") && it.type == WatchedType.MOVIE }
@@ -130,21 +139,57 @@ fun TvMediaDetailScreen(
             .associateBy { it.episodeNumber!! }
     }
 
+    val offlineMovieItem = remember(offlineDownloads, targetTmdbId, isSeries) {
+        if (!isSeries) {
+            offlineDownloads.firstOrNull {
+                it.id == OfflineDownloadItem.itemId(MediaType.MOVIE, targetTmdbId)
+            }
+        } else null
+    }
+    val offlineShowItems = remember(offlineDownloads, targetTmdbId, isSeries) {
+        if (isSeries) {
+            offlineDownloads.filter { it.mediaType == MediaType.SERIES && it.tmdbId == targetTmdbId }
+        } else emptyList()
+    }
+    val offlineSeasonCounts = remember(offlineShowItems) {
+        offlineShowItems
+            .filter { it.isCompleted && it.seasonNumber != null }
+            .groupBy { it.seasonNumber!! }
+            .mapValues { it.value.size }
+    }
+    val offlineEpisodeMap = remember(offlineShowItems, currentDetail.selectedSeason) {
+        offlineShowItems
+            .filter { it.seasonNumber == currentDetail.selectedSeason && it.episodeNumber != null }
+            .associateBy { it.episodeNumber!! }
+    }
+    val itemCollectionIds = remember(mediaListItems, summary.id) {
+        mediaListItems.filterValues { items -> items.any { it.id == summary.id } }.keys
+    }
+
     var currentStep by remember(summary.id) { mutableStateOf(DetailViewStep.OVERVIEW) }
+    var showCollectionModal by remember(summary.id) { mutableStateOf(false) }
+    var showMoreSheet by remember(summary.id) { mutableStateOf(false) }
+    var longPressedSeason by remember(summary.id) { mutableStateOf<TvSeason?>(null) }
+    var longPressedEpisode by remember(summary.id) { mutableStateOf<TvEpisode?>(null) }
+
     val backButtonFocusRequester = remember { FocusRequester() }
     val primaryActionFocusRequester = remember { FocusRequester() }
 
     val handleStepBack = {
-        when (currentStep) {
-            DetailViewStep.EPISODES -> currentStep = DetailViewStep.SEASONS
-            DetailViewStep.SEASONS -> currentStep = DetailViewStep.OVERVIEW
-            DetailViewStep.OVERVIEW -> controller.closeMediaDetail()
+        when {
+            longPressedEpisode != null -> longPressedEpisode = null
+            longPressedSeason != null -> longPressedSeason = null
+            showMoreSheet -> showMoreSheet = false
+            showCollectionModal -> showCollectionModal = false
+            currentStep == DetailViewStep.EPISODES -> currentStep = DetailViewStep.SEASONS
+            currentStep == DetailViewStep.SEASONS -> currentStep = DetailViewStep.OVERVIEW
+            else -> controller.closeMediaDetail()
         }
     }
 
-    // Intercept Back key when inside SEASONS or EPISODES so it steps back instead of closing the screen
     BackHandler(
-        enabled = currentStep != DetailViewStep.OVERVIEW && !currentDetail.showStreamSelectDialog
+        enabled = (currentStep != DetailViewStep.OVERVIEW || showCollectionModal || showMoreSheet || longPressedSeason != null || longPressedEpisode != null) &&
+            !currentDetail.showStreamSelectDialog
     ) {
         handleStepBack()
     }
@@ -159,7 +204,6 @@ fun TvMediaDetailScreen(
                 canFocus = !currentDetail.showStreamSelectDialog
             }
     ) {
-        // 1. Full-bleed Backdrop Image
         TvAsyncPoster(
             url = summary.backdropUrl ?: summary.posterUrl,
             httpClient = controller.httpClient,
@@ -168,7 +212,6 @@ fun TvMediaDetailScreen(
             contentScale = ContentScale.Crop
         )
 
-        // Smooth dark gradients so text and controls remain crisp without container boxes
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -188,37 +231,61 @@ fun TvMediaDetailScreen(
                 )
         )
 
-        // 2. Foreground Content: Top "Zpět" button + Current Step Content
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 48.dp, vertical = 28.dp)
         ) {
-            // Top-left Back Button
-            TvMonochromeActionButton(
-                label = "Zpět",
-                icon = KelpIconType.ARROW_LEFT,
-                onClick = handleStepBack,
-                modifier = Modifier
-                    .focusRequester(backButtonFocusRequester)
-                    .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                        when (event.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_UP,
-                            KeyEvent.KEYCODE_DPAD_LEFT,
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
-                            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                runCatching { primaryActionFocusRequester.requestFocus() }
-                                true
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvMonochromeActionButton(
+                    label = "Zpět",
+                    icon = KelpIconType.ARROW_LEFT,
+                    onClick = handleStepBack,
+                    modifier = Modifier
+                        .focusRequester(backButtonFocusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                            when (event.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_UP,
+                                KeyEvent.KEYCODE_DPAD_LEFT,
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    runCatching { primaryActionFocusRequester.requestFocus() }
+                                    true
+                                }
+                                else -> false
                             }
-                            else -> false
                         }
+                )
+
+                if (!libraryToast.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        KelpIcon(KelpIconType.OFFLINE_CHECK, color = Color.White, size = 14.dp)
+                        Text(
+                            text = libraryToast!!,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-            )
+                }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // Step Content
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -230,19 +297,26 @@ fun TvMediaDetailScreen(
                             currentDetail = currentDetail,
                             httpClient = controller.httpClient,
                             isSeries = isSeries,
-                            isInWatchlist = isInWatchlist,
+                            collectionCount = itemCollectionIds.size,
                             movieProgress = movieProgress,
+                            offlineMovieItem = offlineMovieItem,
+                            offlineShowCompletedCount = offlineShowItems.count { it.isCompleted },
                             primaryActionFocusRequester = primaryActionFocusRequester,
                             backButtonFocusRequester = backButtonFocusRequester,
                             onPrimaryAction = {
                                 if (isSeries) {
                                     currentStep = DetailViewStep.SEASONS
+                                } else if (offlineMovieItem != null && offlineMovieItem.isCompleted) {
+                                    controller.playOfflineItemDirectly(offlineMovieItem)
                                 } else {
                                     controller.openStreamSelectModal()
                                 }
                             },
-                            onToggleWatchlist = {
-                                controller.toggleWatchlist(summary)
+                            onOpenCollections = {
+                                showCollectionModal = true
+                            },
+                            onOpenMoreSheet = {
+                                showMoreSheet = true
                             }
                         )
                     }
@@ -256,12 +330,16 @@ fun TvMediaDetailScreen(
                             seasons = seasons,
                             selectedSeasonNumber = currentDetail.selectedSeason,
                             seasonProgressMap = seasonProgressMap,
+                            offlineSeasonCounts = offlineSeasonCounts,
                             isLoading = currentDetail.isLoading && seasons.isEmpty(),
                             firstItemFocusRequester = primaryActionFocusRequester,
                             backButtonFocusRequester = backButtonFocusRequester,
                             onSelectSeason = { season ->
                                 controller.selectSeasonInDetail(season.seasonNumber)
                                 currentStep = DetailViewStep.EPISODES
+                            },
+                            onLongClickSeason = { season ->
+                                longPressedSeason = season
                             }
                         )
                     }
@@ -276,40 +354,495 @@ fun TvMediaDetailScreen(
                             httpClient = controller.httpClient,
                             isLoading = currentDetail.isLoading,
                             episodeProgressMap = episodeProgressMap,
+                            offlineEpisodeMap = offlineEpisodeMap,
+                            offlineLiveProgress = offlineLiveProgress,
                             firstItemFocusRequester = primaryActionFocusRequester,
                             backButtonFocusRequester = backButtonFocusRequester,
                             onSelectEpisode = { ep ->
-                                controller.openStreamSelectModal(
-                                    season = currentDetail.selectedSeason,
-                                    episode = ep.episodeNumber
-                                )
+                                val off = offlineEpisodeMap[ep.episodeNumber]
+                                if (off != null && off.isCompleted) {
+                                    controller.playOfflineItemDirectly(off)
+                                } else {
+                                    controller.openStreamSelectModal(
+                                        season = currentDetail.selectedSeason,
+                                        episode = ep.episodeNumber
+                                    )
+                                }
+                            },
+                            onLongClickEpisode = { ep ->
+                                longPressedEpisode = ep
                             }
                         )
                     }
                 }
             }
         }
+
+        // 1. "Další" Side Sheet (both Movies & Series)
+        if (showMoreSheet) {
+            val moreActions = buildList {
+                if (!isSeries) {
+                    val isMovieWatched = movieProgress?.status == WatchedStatus.WATCHED
+                    val isMovieOfflineReady = offlineMovieItem?.isCompleted == true
+                    val movieLive = offlineMovieItem?.let { offlineLiveProgress[it.id] }
+
+                    when {
+                        offlineMovieItem == null -> add(
+                            TvSheetAction(
+                                id = "prep_offline",
+                                title = "Připravit offline",
+                                subtitle = "Uloží film pro přehrávání bez internetu",
+                                icon = KelpIconType.DOWNLOAD
+                            ) {
+                                showMoreSheet = false
+                                controller.openDownloadPickerForCurrentDetail()
+                            }
+                        )
+                        isMovieOfflineReady -> add(
+                            TvSheetAction(
+                                id = "del_offline",
+                                title = "Smazat offline kopii",
+                                subtitle = offlineMovieItem.sizeLabel,
+                                icon = KelpIconType.TRASH
+                            ) {
+                                controller.offlineManager.cancelAndDeleteDownload(offlineMovieItem.id)
+                                showMoreSheet = false
+                            }
+                        )
+                        offlineMovieItem.status == OfflineDownloadStatus.DOWNLOADING -> {
+                            val pct = ((movieLive?.fraction ?: offlineMovieItem.progressFraction) * 100f).roundToInt()
+                            add(
+                                TvSheetAction(
+                                    id = "pause_offline",
+                                    title = "Pozastavit stahování ($pct %)",
+                                    icon = KelpIconType.PAUSE
+                                ) {
+                                    controller.offlineManager.pauseDownload(offlineMovieItem.id)
+                                    showMoreSheet = false
+                                }
+                            )
+                        }
+                        offlineMovieItem.isActive -> add(
+                            TvSheetAction(
+                                id = "pause_queue",
+                                title = "Pozastavit stahování",
+                                subtitle = "Čeká ve frontě",
+                                icon = KelpIconType.PAUSE
+                            ) {
+                                controller.offlineManager.pauseDownload(offlineMovieItem.id)
+                                showMoreSheet = false
+                            }
+                        )
+                        offlineMovieItem.status == OfflineDownloadStatus.PAUSED -> add(
+                            TvSheetAction(
+                                id = "resume_offline",
+                                title = "Pokračovat ve stahování",
+                                icon = KelpIconType.PLAY
+                            ) {
+                                controller.offlineManager.resumeDownload(offlineMovieItem.id)
+                                showMoreSheet = false
+                            }
+                        )
+                        else -> {
+                            add(
+                                TvSheetAction(
+                                    id = "retry_offline",
+                                    title = "Zkusit stáhnout znovu",
+                                    icon = KelpIconType.REFRESH
+                                ) {
+                                    controller.offlineManager.retryDownload(offlineMovieItem.id)
+                                    showMoreSheet = false
+                                }
+                            )
+                            add(
+                                TvSheetAction(
+                                    id = "cancel_offline",
+                                    title = "Zrušit a smazat stahování",
+                                    icon = KelpIconType.TRASH
+                                ) {
+                                    controller.offlineManager.cancelAndDeleteDownload(offlineMovieItem.id)
+                                    showMoreSheet = false
+                                }
+                            )
+                        }
+                    }
+
+                    if (isMovieOfflineReady) {
+                        add(
+                            TvSheetAction(
+                                id = "other_sources",
+                                title = "Vybrat jiný online zdroj",
+                                icon = KelpIconType.PLAY
+                            ) {
+                                showMoreSheet = false
+                                controller.openStreamSelectModal()
+                            }
+                        )
+                    }
+
+                    add(
+                        TvSheetAction(
+                            id = "watched",
+                            title = if (isMovieWatched) "Resetovat stav zhlédnutí" else "Označit jako zhlédnuto",
+                            icon = if (isMovieWatched) KelpIconType.REFRESH else KelpIconType.EYE
+                        ) {
+                            controller.toggleWatchedState(summary)
+                            showMoreSheet = false
+                        }
+                    )
+                } else {
+                    add(
+                        TvSheetAction(
+                            id = "seasons",
+                            title = "Výběr série",
+                            subtitle = "Přejít na seznam sérií a epizod",
+                            icon = KelpIconType.SERIES
+                        ) {
+                            showMoreSheet = false
+                            currentStep = DetailViewStep.SEASONS
+                        }
+                    )
+                    if (offlineShowItems.isNotEmpty()) {
+                        add(
+                            TvSheetAction(
+                                id = "del_show_offline",
+                                title = "Smazat všechny offline díly (${offlineShowItems.size})",
+                                subtitle = "Uvolní místo ze všech sérií",
+                                icon = KelpIconType.TRASH
+                            ) {
+                                controller.offlineManager.deleteSeriesDownloads(targetTmdbId)
+                                showMoreSheet = false
+                            }
+                        )
+                    }
+                    if (seriesWatchedItems.isNotEmpty()) {
+                        add(
+                            TvSheetAction(
+                                id = "reset_show_history",
+                                title = "Resetovat historii seriálu",
+                                subtitle = "Označí všechny díly jako nezhlédnuté",
+                                icon = KelpIconType.REFRESH
+                            ) {
+                                controller.removeShowWatchedHistory(targetTmdbId)
+                                showMoreSheet = false
+                            }
+                        )
+                    }
+                }
+            }
+            TvTrappedSideSheetDialog(
+                title = summary.title,
+                subtitle = "Další možnosti",
+                actions = moreActions,
+                onDismiss = { showMoreSheet = false }
+            )
+        }
+
+        // 2. Collections Picker Side Sheet
+        if (showCollectionModal) {
+            TvDetailCollectionPickerModal(
+                mediaTitle = summary.title,
+                collections = mediaLists,
+                selectedIds = itemCollectionIds,
+                onToggleCollection = { listId ->
+                    controller.toggleMediaInCollection(listId, summary)
+                },
+                onCreateCollection = { newName ->
+                    val created = controller.createCollection(newName)
+                    controller.toggleMediaInCollection(created.id, summary)
+                },
+                onDismiss = { showCollectionModal = false }
+            )
+        }
+
+        // 3. Long-Press Season Options Side Sheet
+        longPressedSeason?.let { season ->
+            val seasonTitle = season.name.ifBlank { "Série ${season.seasonNumber}" }
+            val seasonItems = seasonProgressMap[season.seasonNumber].orEmpty()
+            val watchedCount = seasonItems.count { it.status == WatchedStatus.WATCHED }
+            val totalEpsHint = season.episodeCount.takeIf { it > 0 }
+                ?: if (season.seasonNumber == currentDetail.selectedSeason) currentDetail.episodes.size else 0
+            val allWatched = totalEpsHint > 0 && watchedCount >= totalEpsHint
+            val seasonOfflineItems = offlineShowItems.filter {
+                it.seasonNumber == season.seasonNumber && (it.isCompleted || it.isActive)
+            }
+            val seasonActions = buildList {
+                if (currentStep == DetailViewStep.SEASONS) {
+                    add(
+                        TvSheetAction(
+                            id = "open_season",
+                            title = "Otevřít sérii",
+                            icon = KelpIconType.SERIES
+                        ) {
+                            longPressedSeason = null
+                            controller.selectSeasonInDetail(season.seasonNumber)
+                            currentStep = DetailViewStep.EPISODES
+                        }
+                    )
+                }
+                add(
+                    TvSheetAction(
+                        id = "dl_season_all",
+                        title = "Stáhnout celou sérii offline",
+                        subtitle = "Vybere vzorový stream a stáhne chybějící díly",
+                        icon = KelpIconType.DOWNLOAD
+                    ) {
+                        longPressedSeason = null
+                        controller.openSeasonBatchDownloadPickerForSeason(season.seasonNumber)
+                    }
+                )
+                add(
+                    TvSheetAction(
+                        id = "dl_season_unwatched",
+                        title = "Stáhnout jen nezhlédnuté díly",
+                        subtitle = "Přeskočí již zhlédnuté epizody",
+                        icon = KelpIconType.DOWNLOAD
+                    ) {
+                        longPressedSeason = null
+                        controller.openSeasonBatchDownloadPickerForSeason(
+                            seasonNumber = season.seasonNumber,
+                            unwatchedOnly = true
+                        )
+                    }
+                )
+                add(
+                    TvSheetAction(
+                        id = "dl_season_next3",
+                        title = "Stáhnout dalších 3 nezhlédnuté díly",
+                        subtitle = "Rychlá příprava při menším úložišti",
+                        icon = KelpIconType.DOWNLOAD
+                    ) {
+                        longPressedSeason = null
+                        controller.openSeasonBatchDownloadPickerForSeason(
+                            seasonNumber = season.seasonNumber,
+                            unwatchedOnly = true,
+                            maxCount = 3
+                        )
+                    }
+                )
+                if (seasonOfflineItems.isNotEmpty()) {
+                    add(
+                        TvSheetAction(
+                            id = "del_season_offline",
+                            title = "Smazat offline kopie série (${seasonOfflineItems.size})",
+                            subtitle = "Uvolní místo z této série",
+                            icon = KelpIconType.TRASH
+                        ) {
+                            controller.offlineManager.deleteSeasonDownloads(targetTmdbId, season.seasonNumber)
+                            longPressedSeason = null
+                        }
+                    )
+                }
+                add(
+                    TvSheetAction(
+                        id = "toggle_season_watched",
+                        title = if (allWatched) "Označit sérii jako nezhlédnutou" else "Označit sérii jako zhlédnutou",
+                        icon = if (allWatched) KelpIconType.REFRESH else KelpIconType.EYE
+                    ) {
+                        controller.toggleSeasonWatchedByNumber(season.seasonNumber, markAsWatched = !allWatched)
+                        longPressedSeason = null
+                    }
+                )
+            }
+            TvTrappedSideSheetDialog(
+                title = seasonTitle,
+                subtitle = buildString {
+                    append(summary.title)
+                    if (totalEpsHint > 0) append(" • $totalEpsHint dílů")
+                },
+                actions = seasonActions,
+                onDismiss = { longPressedSeason = null }
+            )
+        }
+
+        // 4. Long-Press Episode Options Side Sheet
+        longPressedEpisode?.let { ep ->
+            val seasonNum = currentDetail.selectedSeason
+            val epCode = "S${seasonNum.toString().padStart(2, '0')}E${ep.episodeNumber.toString().padStart(2, '0')}"
+            val epProgress = episodeProgressMap[ep.episodeNumber]
+            val epOffline = offlineEpisodeMap[ep.episodeNumber]
+            val epLive = epOffline?.let { offlineLiveProgress[it.id] }
+            val isWatched = epProgress?.status == WatchedStatus.WATCHED
+            val isOfflineReady = epOffline?.isCompleted == true
+
+            val epActions = buildList {
+                if (isOfflineReady) {
+                    add(
+                        TvSheetAction(
+                            id = "play_ep_offline",
+                            title = "Přehrát offline",
+                            subtitle = epOffline.sizeLabel,
+                            icon = KelpIconType.OFFLINE_CHECK
+                        ) {
+                            longPressedEpisode = null
+                            controller.playOfflineItemDirectly(epOffline)
+                        }
+                    )
+                    add(
+                        TvSheetAction(
+                            id = "play_ep_online",
+                            title = "Vybrat jiný online zdroj",
+                            icon = KelpIconType.PLAY
+                        ) {
+                            longPressedEpisode = null
+                            controller.openStreamSelectModal(season = seasonNum, episode = ep.episodeNumber)
+                        }
+                    )
+                } else {
+                    add(
+                        TvSheetAction(
+                            id = "play_ep",
+                            title = "Přehrát $epCode",
+                            subtitle = "Vybrat stream k přehrání",
+                            icon = KelpIconType.PLAY
+                        ) {
+                            longPressedEpisode = null
+                            controller.openStreamSelectModal(season = seasonNum, episode = ep.episodeNumber)
+                        }
+                    )
+                }
+
+                when {
+                    epOffline == null -> add(
+                        TvSheetAction(
+                            id = "dl_ep",
+                            title = "Připravit díl offline",
+                            subtitle = "Uloží tento díl do zařízení",
+                            icon = KelpIconType.DOWNLOAD
+                        ) {
+                            longPressedEpisode = null
+                            controller.openDownloadPickerForCurrentDetail(season = seasonNum, episode = ep.episodeNumber)
+                        }
+                    )
+                    isOfflineReady -> add(
+                        TvSheetAction(
+                            id = "del_ep_offline",
+                            title = "Smazat offline kopii dílu",
+                            subtitle = epOffline.sizeLabel,
+                            icon = KelpIconType.TRASH
+                        ) {
+                            controller.offlineManager.cancelAndDeleteDownload(epOffline.id)
+                            longPressedEpisode = null
+                        }
+                    )
+                    epOffline.status == OfflineDownloadStatus.DOWNLOADING -> {
+                        val pct = ((epLive?.fraction ?: epOffline.progressFraction) * 100f).roundToInt()
+                        add(
+                            TvSheetAction(
+                                id = "pause_ep_offline",
+                                title = "Pozastavit stahování ($pct %)",
+                                icon = KelpIconType.PAUSE
+                            ) {
+                                controller.offlineManager.pauseDownload(epOffline.id)
+                                longPressedEpisode = null
+                            }
+                        )
+                    }
+                    epOffline.isActive -> add(
+                        TvSheetAction(
+                            id = "pause_ep_queue",
+                            title = "Pozastavit stahování",
+                            subtitle = "Čeká ve frontě",
+                            icon = KelpIconType.PAUSE
+                        ) {
+                            controller.offlineManager.pauseDownload(epOffline.id)
+                            longPressedEpisode = null
+                        }
+                    )
+                    epOffline.status == OfflineDownloadStatus.PAUSED -> add(
+                        TvSheetAction(
+                            id = "resume_ep_offline",
+                            title = "Pokračovat ve stahování",
+                            icon = KelpIconType.PLAY
+                        ) {
+                            controller.offlineManager.resumeDownload(epOffline.id)
+                            longPressedEpisode = null
+                        }
+                    )
+                    else -> {
+                        add(
+                            TvSheetAction(
+                                id = "retry_ep_offline",
+                                title = "Zkusit stáhnout znovu",
+                                icon = KelpIconType.REFRESH
+                            ) {
+                                controller.offlineManager.retryDownload(epOffline.id)
+                                longPressedEpisode = null
+                            }
+                        )
+                        add(
+                            TvSheetAction(
+                                id = "cancel_ep_offline",
+                                title = "Zrušit a smazat stahování",
+                                icon = KelpIconType.TRASH
+                            ) {
+                                controller.offlineManager.cancelAndDeleteDownload(epOffline.id)
+                                longPressedEpisode = null
+                            }
+                        )
+                    }
+                }
+
+                add(
+                    TvSheetAction(
+                        id = "toggle_ep_watched",
+                        title = if (isWatched) "Označit díl jako nezhlédnutý" else "Označit díl jako zhlédnutý",
+                        icon = if (isWatched) KelpIconType.REFRESH else KelpIconType.EYE
+                    ) {
+                        controller.toggleWatchedState(
+                            summary = summary,
+                            season = seasonNum,
+                            episode = ep.episodeNumber
+                        )
+                        longPressedEpisode = null
+                    }
+                )
+
+                add(
+                    TvSheetAction(
+                        id = "season_options",
+                        title = "Možnosti celé série $seasonNum…",
+                        subtitle = "Stažení nebo označení celé série",
+                        icon = KelpIconType.SERIES
+                    ) {
+                        val activeSeasonObj = currentDetail.tvDetail?.seasons?.firstOrNull { it.seasonNumber == seasonNum }
+                            ?: TvSeason(
+                                seasonNumber = seasonNum,
+                                name = "Série $seasonNum",
+                                episodeCount = currentDetail.episodes.size
+                            )
+                        longPressedEpisode = null
+                        longPressedSeason = activeSeasonObj
+                    }
+                )
+            }
+            TvTrappedSideSheetDialog(
+                title = "${ep.episodeNumber}. ${ep.name.ifBlank { "Epizoda ${ep.episodeNumber}" }}",
+                subtitle = "${summary.title} • $epCode",
+                actions = epActions,
+                onDismiss = { longPressedEpisode = null }
+            )
+        }
     }
 }
 
-/**
- * Step 1: Overview — Clear Art logo, metadata tags, synopsis, and action buttons.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvDetailOverviewStep(
     currentDetail: ContentDetailViewState,
     httpClient: HttpClient,
     isSeries: Boolean,
-    isInWatchlist: Boolean,
+    collectionCount: Int,
     movieProgress: WatchedItem?,
+    offlineMovieItem: OfflineDownloadItem?,
+    offlineShowCompletedCount: Int,
     primaryActionFocusRequester: FocusRequester,
     backButtonFocusRequester: FocusRequester,
     onPrimaryAction: () -> Unit,
-    onToggleWatchlist: () -> Unit
+    onOpenCollections: () -> Unit,
+    onOpenMoreSheet: () -> Unit
 ) {
     val summary = currentDetail.summary
-    val secondaryActionFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(summary.id) {
         delay(40)
@@ -320,19 +853,22 @@ private fun TvDetailOverviewStep(
         movieProgress.watchedDurationSeconds ?: 0
     } else 0
     val isMovieWatched = movieProgress?.status == WatchedStatus.WATCHED
+    val isMovieOfflineCompleted = offlineMovieItem?.isCompleted == true
 
-    val tagsText = remember(currentDetail, isMovieWatched, movieResumeSec) {
+    val tagsText = remember(currentDetail, isMovieWatched, movieResumeSec, offlineMovieItem, offlineShowCompletedCount) {
         val base = buildDetailMetadataTags(currentDetail)
-        val statusTag = when {
-            !isSeries && movieResumeSec > 0 -> "Rozkoukáno"
-            !isSeries && isMovieWatched -> "Zhlédnuto"
-            else -> null
-        }
-        if (statusTag != null && base.isNotBlank()) {
-            "$base  •  $statusTag"
-        } else {
-            statusTag ?: base
-        }
+        buildList {
+            if (base.isNotBlank()) add(base)
+            when {
+                !isSeries && movieResumeSec > 0 -> add("Rozkoukáno")
+                !isSeries && isMovieWatched -> add("Zhlédnuto")
+            }
+            if (!isSeries && offlineMovieItem != null && offlineMovieItem.isCompleted) {
+                add("Offline (${offlineMovieItem.sizeLabel})")
+            } else if (isSeries && offlineShowCompletedCount > 0) {
+                add("Offline ($offlineShowCompletedCount dílů)")
+            }
+        }.joinToString("  •  ")
     }
 
     val overviewText = remember(currentDetail) {
@@ -343,20 +879,37 @@ private fun TvDetailOverviewStep(
 
     val primaryButtonLabel = when {
         isSeries -> "Výběr epizody"
+        isMovieOfflineCompleted && movieResumeSec > 0 -> "Přehrát offline (${formatResumeClock(movieResumeSec)})"
+        isMovieOfflineCompleted -> "Přehrát offline"
         movieResumeSec > 0 -> "Pokračovat od ${formatResumeClock(movieResumeSec)}"
         isMovieWatched -> "Přehrát znovu"
         else -> "Přehrát film"
     }
+    val primaryButtonIcon = when {
+        isSeries -> KelpIconType.SERIES
+        isMovieOfflineCompleted -> KelpIconType.OFFLINE_CHECK
+        else -> KelpIconType.PLAY
+    }
 
-    val primaryButtonIcon = if (isSeries) KelpIconType.SERIES else KelpIconType.PLAY
+    data class OverviewBtn(val label: String, val icon: KelpIconType, val onClick: () -> Unit)
+
+    val buttons = listOf(
+        OverviewBtn(primaryButtonLabel, primaryButtonIcon, onPrimaryAction),
+        OverviewBtn(
+            label = if (collectionCount > 0) "V kolekci ($collectionCount)" else "Uložit do kolekce",
+            icon = if (collectionCount > 0) KelpIconType.CHECK else KelpIconType.COLLECTION,
+            onClick = onOpenCollections
+        ),
+        OverviewBtn("Další", KelpIconType.MORE_VERT, onOpenMoreSheet)
+    )
+    val btnRequesters = remember(buttons.size) { List(buttons.size) { FocusRequester() } }
 
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .widthIn(max = 540.dp),
+            .widthIn(max = 760.dp),
         verticalArrangement = Arrangement.Center
     ) {
-        // 1. Clear Art Logo (or bold title fallback)
         if (!currentDetail.clearLogoUrl.isNullOrBlank()) {
             Box(
                 modifier = Modifier
@@ -385,7 +938,6 @@ private fun TvDetailOverviewStep(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // 2. Metadata Tags below Clear Art
         if (tagsText.isNotBlank()) {
             Text(
                 text = tagsText,
@@ -398,78 +950,56 @@ private fun TvDetailOverviewStep(
             Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // 3. Synopsis / Popisek below tags
         Text(
             text = overviewText,
             color = Color.White.copy(alpha = 0.76f),
             fontSize = 14.sp,
             lineHeight = 20.sp,
             maxLines = 4,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 560.dp)
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // 4. Action Buttons below synopsis
+        // Clean single-row button bar with strictly deterministic D-pad navigation
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TvMonochromeActionButton(
-                label = primaryButtonLabel,
-                icon = primaryButtonIcon,
-                onClick = onPrimaryAction,
-                modifier = Modifier
-                    .focusRequester(primaryActionFocusRequester)
-                    .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                        when (event.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_UP -> {
-                                runCatching { backButtonFocusRequester.requestFocus() }
-                                true
+            buttons.forEachIndexed { idx, btn ->
+                TvMonochromeActionButton(
+                    label = btn.label,
+                    icon = btn.icon,
+                    onClick = btn.onClick,
+                    modifier = Modifier
+                        .then(if (idx == 0) Modifier.focusRequester(primaryActionFocusRequester) else Modifier)
+                        .focusRequester(btnRequesters[idx])
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                            when (ev.nativeKeyEvent.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                    runCatching { backButtonFocusRequester.requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_DOWN -> true
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (idx > 0) runCatching { btnRequesters[idx - 1].requestFocus() }
+                                    true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (idx < buttons.lastIndex) runCatching { btnRequesters[idx + 1].requestFocus() }
+                                    true
+                                }
+                                else -> false
                             }
-                            KeyEvent.KEYCODE_DPAD_DOWN,
-                            KeyEvent.KEYCODE_DPAD_LEFT -> true
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                runCatching { secondaryActionFocusRequester.requestFocus() }
-                                true
-                            }
-                            else -> false
                         }
-                    }
-            )
-
-            TvMonochromeActionButton(
-                label = if (isInWatchlist) "V knihovně" else "Uložit do knihovny",
-                icon = if (isInWatchlist) KelpIconType.CHECK else KelpIconType.PLUS,
-                onClick = onToggleWatchlist,
-                modifier = Modifier
-                    .focusRequester(secondaryActionFocusRequester)
-                    .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                        when (event.nativeKeyEvent.keyCode) {
-                            KeyEvent.KEYCODE_DPAD_UP -> {
-                                runCatching { backButtonFocusRequester.requestFocus() }
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                runCatching { primaryActionFocusRequester.requestFocus() }
-                                true
-                            }
-                            KeyEvent.KEYCODE_DPAD_DOWN,
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> true
-                            else -> false
-                        }
-                    }
-            )
+                )
+            }
         }
     }
 }
 
-/**
- * Step 2: Seasons List — Appears after pressing "Výběr epizody".
- * Clear Art, tags, and synopsis are hidden; displays a vertical list of seasons.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvDetailSeasonsStep(
@@ -477,10 +1007,12 @@ private fun TvDetailSeasonsStep(
     seasons: List<TvSeason>,
     selectedSeasonNumber: Int,
     seasonProgressMap: Map<Int, List<WatchedItem>>,
+    offlineSeasonCounts: Map<Int, Int>,
     isLoading: Boolean,
     firstItemFocusRequester: FocusRequester,
     backButtonFocusRequester: FocusRequester,
-    onSelectSeason: (TvSeason) -> Unit
+    onSelectSeason: (TvSeason) -> Unit,
+    onLongClickSeason: (TvSeason) -> Unit
 ) {
     val listState = rememberLazyListState()
     val itemRequesters = remember(seasons.size) { List(seasons.size) { FocusRequester() } }
@@ -497,7 +1029,7 @@ private fun TvDetailSeasonsStep(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(420.dp),
+            .width(460.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
@@ -513,6 +1045,7 @@ private fun TvDetailSeasonsStep(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .padding(vertical = 32.dp)
             ) {
                 Text(
@@ -525,6 +1058,7 @@ private fun TvDetailSeasonsStep(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .padding(vertical = 32.dp)
             ) {
                 Text(
@@ -536,9 +1070,11 @@ private fun TvDetailSeasonsStep(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(bottom = 32.dp)
+                contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 itemsIndexed(seasons, key = { _, s -> s.seasonNumber }) { index, season ->
                     val seasonTitle = season.name.ifBlank { "Série ${season.seasonNumber}" }
@@ -554,8 +1090,11 @@ private fun TvDetailSeasonsStep(
                         allWatched -> "Zhlédnuto"
                         else -> null
                     }
+                    val offCount = offlineSeasonCounts[season.seasonNumber] ?: 0
                     val trailingLabel = buildString {
+                        if (offCount > 0) append("Offline $offCount")
                         if (statusPart != null) {
+                            if (isNotEmpty()) append(" • ")
                             append(statusPart)
                         }
                         if (season.episodeCount > 0) {
@@ -571,6 +1110,7 @@ private fun TvDetailSeasonsStep(
                     ListItem(
                         selected = false,
                         onClick = { onSelectSeason(season) },
+                        onLongClick = { onLongClickSeason(season) },
                         headlineContent = {
                             Text(
                                 text = seasonTitle,
@@ -600,36 +1140,39 @@ private fun TvDetailSeasonsStep(
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                 when (event.nativeKeyEvent.keyCode) {
                                     KeyEvent.KEYCODE_DPAD_UP -> {
-                                        if (index > 0) {
-                                            runCatching { itemRequesters[index - 1].requestFocus() }
-                                        } else {
+                                        if (index == 0) {
                                             runCatching { backButtonFocusRequester.requestFocus() }
+                                            true
+                                        } else {
+                                            false
                                         }
-                                        true
                                     }
-                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                        if (index < seasons.lastIndex) {
-                                            runCatching { itemRequesters[index + 1].requestFocus() }
-                                        }
-                                        true
-                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> index == seasons.lastIndex
                                     KeyEvent.KEYCODE_DPAD_LEFT,
                                     KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                    KeyEvent.KEYCODE_MENU,
+                                    KeyEvent.KEYCODE_INFO,
+                                    KeyEvent.KEYCODE_BOOKMARK -> {
+                                        onLongClickSeason(season)
+                                        true
+                                    }
                                     else -> false
                                 }
                             }
                     )
                 }
             }
+
+            Text(
+                text = "Pro více možností podržte tlačítko OK",
+                color = Color.White.copy(alpha = 0.42f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Normal
+            )
         }
     }
 }
 
-/**
- * Step 3: Episodes List + Right Episode Preview.
- * Left column shows episodes of the selected season; right column displays the focused episode's
- * still image (16:9) and synopsis underneath.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvDetailEpisodesStep(
@@ -641,9 +1184,12 @@ private fun TvDetailEpisodesStep(
     httpClient: HttpClient,
     isLoading: Boolean,
     episodeProgressMap: Map<Int, WatchedItem>,
+    offlineEpisodeMap: Map<Int, OfflineDownloadItem>,
+    offlineLiveProgress: Map<String, OfflineDownloadLiveProgress>,
     firstItemFocusRequester: FocusRequester,
     backButtonFocusRequester: FocusRequester,
-    onSelectEpisode: (TvEpisode) -> Unit
+    onSelectEpisode: (TvEpisode) -> Unit,
+    onLongClickEpisode: (TvEpisode) -> Unit
 ) {
     val listState = rememberLazyListState()
     var focusedEpisodeIndex by remember(seasonNumber, episodes.size) { mutableIntStateOf(0) }
@@ -671,10 +1217,9 @@ private fun TvDetailEpisodesStep(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.spacedBy(36.dp)
     ) {
-        // Left Column: Vertical List of Episodes
         Column(
             modifier = Modifier
-                .width(420.dp)
+                .width(440.dp)
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -691,6 +1236,7 @@ private fun TvDetailEpisodesStep(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .padding(vertical = 32.dp)
                 ) {
                     Text(
@@ -703,6 +1249,7 @@ private fun TvDetailEpisodesStep(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
                         .padding(vertical = 32.dp)
                 ) {
                     Text(
@@ -714,12 +1261,16 @@ private fun TvDetailEpisodesStep(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp)
+                    contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     itemsIndexed(episodes, key = { _, ep -> ep.episodeNumber }) { index, ep ->
                         val epProgress = episodeProgressMap[ep.episodeNumber]
+                        val epOffline = offlineEpisodeMap[ep.episodeNumber]
+                        val epLive = epOffline?.let { offlineLiveProgress[it.id] }
                         val epResumeSec = if (epProgress?.status == WatchedStatus.IN_PROGRESS) {
                             epProgress.watchedDurationSeconds ?: 0
                         } else 0
@@ -727,10 +1278,26 @@ private fun TvDetailEpisodesStep(
                         val isWatched = epProgress?.status == WatchedStatus.WATCHED
                         val epName = ep.name.ifBlank { "Epizoda ${ep.episodeNumber}" }
                         val epRuntime = ep.runtime ?: 0
+                        val offlineTag = when {
+                            epOffline == null -> null
+                            epOffline.isCompleted -> "OFFLINE"
+                            epOffline.status == OfflineDownloadStatus.DOWNLOADING ->
+                                "${((epLive?.fraction ?: epOffline.progressFraction) * 100f).roundToInt()} %"
+                            epOffline.isActive -> "FRONTA"
+                            epOffline.status == OfflineDownloadStatus.PAUSED -> "PAUZA"
+                            else -> "CHYBA"
+                        }
                         val trailingInfo = buildString {
+                            if (offlineTag != null) append(offlineTag)
                             when {
-                                isInProgress -> append("Rozkoukáno")
-                                isWatched -> append("Zhlédnuto")
+                                isInProgress -> {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Rozkoukáno")
+                                }
+                                isWatched -> {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Zhlédnuto")
+                                }
                             }
                             if (epRuntime > 0) {
                                 if (isNotEmpty()) append(" • ")
@@ -739,8 +1306,9 @@ private fun TvDetailEpisodesStep(
                         }
 
                         ListItem(
-                            selected = false,
+                            selected = index == focusedEpisodeIndex,
                             onClick = { onSelectEpisode(ep) },
+                            onLongClick = { onLongClickEpisode(ep) },
                             headlineContent = {
                                 Text(
                                     text = "${ep.episodeNumber}. $epName",
@@ -765,7 +1333,7 @@ private fun TvDetailEpisodesStep(
                                     Text(
                                         text = trailingInfo,
                                         fontSize = 11.sp,
-                                        fontWeight = if (isInProgress) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (isInProgress || epOffline?.isCompleted == true) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
                             } else null,
@@ -786,48 +1354,57 @@ private fun TvDetailEpisodesStep(
                                     if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                     when (event.nativeKeyEvent.keyCode) {
                                         KeyEvent.KEYCODE_DPAD_UP -> {
-                                            if (index > 0) {
-                                                runCatching { itemRequesters[index - 1].requestFocus() }
-                                            } else {
+                                            if (index == 0) {
                                                 runCatching { backButtonFocusRequester.requestFocus() }
+                                                true
+                                            } else {
+                                                false
                                             }
-                                            true
                                         }
-                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                            if (index < episodes.lastIndex) {
-                                                runCatching { itemRequesters[index + 1].requestFocus() }
-                                            }
-                                            true
-                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> index == episodes.lastIndex
                                         KeyEvent.KEYCODE_DPAD_LEFT,
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        KeyEvent.KEYCODE_MENU,
+                                        KeyEvent.KEYCODE_INFO,
+                                        KeyEvent.KEYCODE_BOOKMARK -> {
+                                            onLongClickEpisode(ep)
+                                            true
+                                        }
                                         else -> false
                                     }
                                 }
                         )
                     }
                 }
+
+                Text(
+                    text = "Pro více možností podržte tlačítko OK",
+                    color = Color.White.copy(alpha = 0.42f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal
+                )
             }
         }
 
-        // Right Column: Focused Episode Preview (Still Image + Synopsis underneath)
+        // Right Column: Clean Focused Episode Preview ONLY (16:9 still image + title + metadata + synopsis, zero buttons)
         if (focusedEpisode != null) {
             val focusedProgress = episodeProgressMap[focusedEpisode.episodeNumber]
+            val focusedOffline = offlineEpisodeMap[focusedEpisode.episodeNumber]
             val focusedResumeSec = if (focusedProgress?.status == WatchedStatus.IN_PROGRESS) {
                 focusedProgress.watchedDurationSeconds ?: 0
             } else 0
             val focusedIsInProgress = focusedResumeSec > 0
             val focusedIsWatched = focusedProgress?.status == WatchedStatus.WATCHED
             val focusedProgressFraction = (focusedProgress?.progress?.toFloat() ?: 0f).coerceIn(0f, 1f)
+            val focusedIsOfflineReady = focusedOffline?.isCompleted == true
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(top = 28.dp),
+                    .padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Episode Still Image (16:9) + Progress bar if rozkoukáno
                 val stillUrl = focusedEpisode.fullStillUrl ?: fallbackBackdropUrl
                 Box(
                     modifier = Modifier
@@ -845,6 +1422,23 @@ private fun TvDetailEpisodesStep(
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
+                    if (focusedIsOfflineReady) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.White)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "OFFLINE • ${focusedOffline.sizeLabel}",
+                                color = Color.Black,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
                     if (focusedIsInProgress && focusedProgressFraction > 0f) {
                         Box(
                             modifier = Modifier
@@ -863,22 +1457,18 @@ private fun TvDetailEpisodesStep(
                     }
                 }
 
-                // 2. Episode Metadata Tags
                 val epCode = "S${seasonNumber.toString().padStart(2, '0')}E${focusedEpisode.episodeNumber.toString().padStart(2, '0')}"
                 val focusedRuntime = focusedEpisode.runtime ?: 0
                 val epMeta = buildList {
                     add(epCode)
+                    if (focusedIsOfflineReady) add("Uloženo offline (${focusedOffline.sizeLabel})")
                     when {
                         focusedIsInProgress -> add("Rozkoukáno (od ${formatResumeClock(focusedResumeSec)})")
                         focusedIsWatched -> add("Zhlédnuto")
                     }
-                    if (focusedRuntime > 0) {
-                        add("$focusedRuntime min")
-                    }
+                    if (focusedRuntime > 0) add("$focusedRuntime min")
                     val epYear = focusedEpisode.airDate?.take(4)?.takeIf { it.isNotBlank() }
-                    if (epYear != null) {
-                        add(epYear)
-                    }
+                    if (epYear != null) add(epYear)
                     if (focusedEpisode.voteAverage > 0.0) {
                         add("Hodnocení ${(focusedEpisode.voteAverage * 10).roundToInt()} %")
                     }
@@ -887,9 +1477,9 @@ private fun TvDetailEpisodesStep(
                 Text(
                     text = "${focusedEpisode.episodeNumber}. ${focusedEpisode.name.ifBlank { "Epizoda ${focusedEpisode.episodeNumber}" }}",
                     color = Color.White,
-                    fontSize = 18.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -900,17 +1490,103 @@ private fun TvDetailEpisodesStep(
                     fontWeight = FontWeight.Medium
                 )
 
-                // 3. Episode Synopsis / Popisek underneath
                 Text(
                     text = focusedEpisode.overview.ifBlank { "Popis tohoto dílu není k dispozici." },
                     color = Color.White.copy(alpha = 0.80f),
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     lineHeight = 20.sp,
-                    maxLines = 5,
+                    maxLines = 6,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvCompactActionChip(
+    label: String,
+    icon: KelpIconType,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.White.copy(alpha = 0.12f),
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), shape = RoundedCornerShape(6.dp)),
+            focusedBorder = Border.None
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier.onFocusChanged { isFocused = it.isFocused }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            KelpIcon(icon = icon, color = if (isFocused) Color.Black else Color.White, size = 13.dp)
+            Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun TvDetailCollectionPickerModal(
+    mediaTitle: String,
+    collections: List<MediaList>,
+    selectedIds: Set<String>,
+    onToggleCollection: (String) -> Unit,
+    onCreateCollection: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var showCreate by remember { mutableStateOf(false) }
+    if (!showCreate) {
+        val actions = buildList {
+            collections.forEach { list ->
+                val checked = list.id in selectedIds
+                add(
+                    TvSheetAction(
+                        id = "col_${list.id}",
+                        title = list.name,
+                        trailing = if (checked) "Přidáno" else "Přidat",
+                        icon = if (list.id == "favorites") KelpIconType.HEART else KelpIconType.COLLECTION,
+                        selected = checked
+                    ) { onToggleCollection(list.id) }
+                )
+            }
+            add(
+                TvSheetAction(
+                    id = "create_new",
+                    title = "Nová kolekce…",
+                    subtitle = "Vytvořit a ihned přidat tento titul",
+                    icon = KelpIconType.PLUS
+                ) { showCreate = true }
+            )
+        }
+        TvTrappedSideSheetDialog(
+            title = "Přidat do kolekce",
+            subtitle = mediaTitle,
+            actions = actions,
+            onDismiss = onDismiss
+        )
+    } else {
+        TvCreateCollectionDialog(
+            existingNames = collections.map { it.name.lowercase() }.toSet(),
+            onCreate = { newName ->
+                onCreateCollection(newName)
+                showCreate = false
+            },
+            onDismiss = { showCreate = false }
+        )
     }
 }
 
@@ -938,12 +1614,35 @@ fun TvStreamPickerOverlay(
     val detailState by controller.detailState.collectAsState()
     val currentDetail = detailState ?: return
     val streamSearchState by controller.streamSearchState.collectAsState()
-    val streams = streamSearchState?.streams ?: emptyList()
+    val offlineDownloads by controller.offlineDownloads.collectAsState()
+    val rawOnlineStreams = streamSearchState?.streams ?: emptyList()
     val isLoading = streamSearchState == null || !streamSearchState!!.isFinished
+    val pickerMode = currentDetail.streamPickerMode
+    var saveOfflineToggle by remember(pickerMode) { mutableStateOf(false) }
+    val effectiveDownloadOnClick = pickerMode == StreamPickerMode.PLAY && saveOfflineToggle
+
+    val completedOfflineItem = remember(offlineDownloads, currentDetail.summary, currentDetail.selectedSeason, currentDetail.selectedEpisode) {
+        val tmdbId = currentDetail.summary.tmdbId ?: currentDetail.summary.id.hashCode()
+        controller.getCompletedOfflineItem(
+            mediaType = currentDetail.summary.type,
+            tmdbId = tmdbId,
+            seasonNumber = if (currentDetail.summary.type == MediaType.SERIES) currentDetail.selectedSeason else null,
+            episodeNumber = if (currentDetail.summary.type == MediaType.SERIES) currentDetail.selectedEpisode else null
+        )
+    }
+
+    val streams = remember(rawOnlineStreams, completedOfflineItem, pickerMode, effectiveDownloadOnClick) {
+        if (pickerMode == StreamPickerMode.PLAY && !effectiveDownloadOnClick && completedOfflineItem != null) {
+            listOf(completedOfflineItem.toResolvedOfflineStream()) + rawOnlineStreams
+        } else {
+            rawOnlineStreams
+        }
+    }
 
     var activeFilter by remember { mutableStateOf(StreamFilterMode.ALL) }
     val filteredStreams = remember(streams, activeFilter) {
         streams.filter { s ->
+            if (s.sourceAddonId == "kelp_offline") return@filter true
             val combined = "${s.title} ${s.quality} ${s.resolution} ${s.codecs} ${s.language}".lowercase()
             when (activeFilter) {
                 StreamFilterMode.ALL -> true
@@ -957,6 +1656,7 @@ fun TvStreamPickerOverlay(
 
     val closeButtonFocusRequester = remember { FocusRequester() }
     val filterFocusRequesters = remember { List(StreamFilterMode.entries.size) { FocusRequester() } }
+    val modeToggleFocusRequester = remember { FocusRequester() }
     val streamItemRequesters = remember(filteredStreams.size) { List(filteredStreams.size) { FocusRequester() } }
 
     LaunchedEffect(filteredStreams.size, isLoading) {
@@ -976,6 +1676,34 @@ fun TvStreamPickerOverlay(
         ""
     }
 
+    val pickerSubtitle = when {
+        effectiveDownloadOnClick -> "Režim stahování: kliknutím na stream jej uložíte offline (${filteredStreams.size} zdrojů)"
+        pickerMode == StreamPickerMode.PLAY -> if (isLoading) {
+            "Prohledávám aktivní doplňky..."
+        } else {
+            "Vyberte stream k přehrání (${filteredStreams.size} zdrojů)"
+        }
+        pickerMode == StreamPickerMode.DOWNLOAD_SINGLE -> if (isLoading) {
+            "Hledám streamy k uložení pro offline přehrávání..."
+        } else {
+            "Vyberte stream pro stažení offline (${filteredStreams.size} zdrojů)"
+        }
+        pickerMode is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> if (isLoading) {
+            "Hledám vzorový stream pro dávkové stažení (${pickerMode.episodesToDownload.size} dílů)..."
+        } else {
+            "Vyberte vzorový stream pro ${pickerMode.episodesToDownload.size} dílů — ostatní se spárují automaticky"
+        }
+        else -> "Vyberte náhradní zdroj pro spuštění offline stahování (${filteredStreams.size} zdrojů)"
+    }
+
+    val primaryActionText = when {
+        effectiveDownloadOnClick -> "Stáhnout"
+        pickerMode == StreamPickerMode.PLAY -> "Přehrát"
+        pickerMode == StreamPickerMode.DOWNLOAD_SINGLE -> "Stáhnout"
+        pickerMode is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> "Použít vzor"
+        else -> "Stáhnout"
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -985,12 +1713,11 @@ fun TvStreamPickerOverlay(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(max = 760.dp)
+                .widthIn(max = 800.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 40.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Header Row: Title + Status + Close Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1009,11 +1736,7 @@ fun TvStreamPickerOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isLoading) {
-                            "Prohledávám aktivní doplňky..."
-                        } else {
-                            "Vyberte stream k přehrání (${filteredStreams.size} zdrojů)"
-                        },
+                        text = pickerSubtitle,
                         color = Color.White.copy(alpha = 0.65f),
                         fontSize = 13.sp
                     )
@@ -1041,7 +1764,7 @@ fun TvStreamPickerOverlay(
                 )
             }
 
-            // 2. Filter Chips Row
+            // 2. Filter Chips + Offline Mode Switch Pill (for easy D-pad access)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1089,6 +1812,8 @@ fun TvStreamPickerOverlay(
                                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                         if (idx < StreamFilterMode.entries.lastIndex) {
                                             runCatching { filterFocusRequesters[idx + 1].requestFocus() }
+                                        } else if (pickerMode == StreamPickerMode.PLAY) {
+                                            runCatching { modeToggleFocusRequester.requestFocus() }
                                         }
                                         true
                                     }
@@ -1104,9 +1829,40 @@ fun TvStreamPickerOverlay(
                         )
                     }
                 }
+
+                if (pickerMode == StreamPickerMode.PLAY) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    TvCompactActionChip(
+                        label = if (saveOfflineToggle) "Režim: Stáhnout offline" else "Uložit offline",
+                        icon = KelpIconType.DOWNLOAD,
+                        onClick = { saveOfflineToggle = !saveOfflineToggle },
+                        modifier = Modifier
+                            .focusRequester(modeToggleFocusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                        runCatching { closeButtonFocusRequester.requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (filteredStreams.isNotEmpty()) {
+                                            runCatching { streamItemRequesters[0].requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        runCatching { filterFocusRequesters.last().requestFocus() }
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                    else -> false
+                                }
+                            }
+                    )
+                }
             }
 
-            // 3. Streams List
             if (isLoading && filteredStreams.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1147,15 +1903,22 @@ fun TvStreamPickerOverlay(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     itemsIndexed(filteredStreams, key = { i, s -> "${s.id}_$i" }) { index, stream ->
+                        val isOfflineCopy = stream.sourceAddonId == "kelp_offline"
                         TvMonochromeStreamListItem(
                             stream = stream,
+                            actionLabel = if (isOfflineCopy) "Přehrát offline" else primaryActionText,
+                            isOfflinePinned = isOfflineCopy,
                             onClick = {
-                                controller.startPlayback(
-                                    summary = currentDetail.summary,
-                                    stream = stream,
-                                    season = currentDetail.selectedSeason,
-                                    episode = currentDetail.selectedEpisode
-                                )
+                                if (effectiveDownloadOnClick && !isOfflineCopy) {
+                                    controller.enqueueDownloadFromDetail(
+                                        stream = stream,
+                                        season = currentDetail.selectedSeason,
+                                        episode = currentDetail.selectedEpisode
+                                    )
+                                    controller.closeStreamSelectModal()
+                                } else {
+                                    controller.onStreamSelectedInPicker(stream)
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1164,19 +1927,14 @@ fun TvStreamPickerOverlay(
                                     if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                     when (event.nativeKeyEvent.keyCode) {
                                         KeyEvent.KEYCODE_DPAD_UP -> {
-                                            if (index > 0) {
-                                                runCatching { streamItemRequesters[index - 1].requestFocus() }
-                                            } else {
+                                            if (index == 0) {
                                                 runCatching { filterFocusRequesters[activeFilter.ordinal].requestFocus() }
+                                                true
+                                            } else {
+                                                false
                                             }
-                                            true
                                         }
-                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                            if (index < filteredStreams.lastIndex) {
-                                                runCatching { streamItemRequesters[index + 1].requestFocus() }
-                                            }
-                                            true
-                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> index == filteredStreams.lastIndex
                                         KeyEvent.KEYCODE_DPAD_LEFT,
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                         else -> false
@@ -1194,6 +1952,8 @@ fun TvStreamPickerOverlay(
 @Composable
 private fun TvMonochromeStreamListItem(
     stream: ResolvedStream,
+    actionLabel: String = "Přehrát",
+    isOfflinePinned: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1205,6 +1965,7 @@ private fun TvMonochromeStreamListItem(
     val isCz = combined.contains("cz") || combined.contains("sk") || combined.contains("dab")
 
     val resolutionTag = when {
+        isOfflinePinned -> "OFFLINE • ULOŽENO V APLIKACI"
         is4K -> "4K UHD"
         is1080p -> "1080p"
         stream.resolution.isNotBlank() -> stream.resolution
@@ -1217,11 +1978,11 @@ private fun TvMonochromeStreamListItem(
         if (isHdr) add("HDR")
         if (isHevc) add("HEVC")
         if (stream.sizeLabel.isNotBlank()) add(stream.sizeLabel)
-        if (stream.sourceAddonName.isNotBlank()) add(stream.sourceAddonName)
+        if (!isOfflinePinned && stream.sourceAddonName.isNotBlank()) add(stream.sourceAddonName)
     }.joinToString("  •  ")
 
     ListItem(
-        selected = false,
+        selected = isOfflinePinned,
         onClick = onClick,
         headlineContent = {
             Text(
@@ -1242,7 +2003,7 @@ private fun TvMonochromeStreamListItem(
         },
         trailingContent = {
             Text(
-                text = "Přehrát",
+                text = actionLabel,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )

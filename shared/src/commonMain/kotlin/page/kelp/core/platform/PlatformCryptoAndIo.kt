@@ -11,6 +11,16 @@ data class LocalMediaFileEntry(
     val parentDirPath: String
 )
 
+data class HttpDownloadResult(
+    val success: Boolean,
+    val httpStatusCode: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val contentType: String? = null,
+    val errorMessage: String? = null,
+    val cancelled: Boolean = false
+)
+
 expect fun currentTimeMillis(): Long
 
 expect fun currentClockHmString(offsetSeconds: Long = 0L): String
@@ -28,6 +38,30 @@ expect fun scanLocalMediaDirectory(
 expect fun readTextFileOrNull(path: String): String?
 
 expect fun writeTextFile(path: String, content: String): Boolean
+
+expect fun readBytesFileOrNull(path: String): ByteArray?
+
+expect fun writeBytesFile(path: String, bytes: ByteArray): Boolean
+
+expect fun fileExists(path: String): Boolean
+
+expect fun getFileSizeBytes(path: String): Long
+
+expect fun deleteFileOrDirectory(path: String): Boolean
+
+expect fun moveFileReplacing(sourcePath: String, targetPath: String): Boolean
+
+expect fun getAvailableDiskSpaceBytes(path: String): Long
+
+expect fun getDirectorySizeBytes(path: String): Long
+
+expect suspend fun streamHttpDownloadToFile(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+    partFilePath: String,
+    resumeFromBytes: Long = 0L,
+    onProgress: (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit = { _, _, _ -> }
+): HttpDownloadResult
 
 expect fun generateSecureRandomBytes(size: Int): ByteArray
 

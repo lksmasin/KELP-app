@@ -9,6 +9,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
 import page.kelp.core.addon.AddonProtocolType
 import page.kelp.core.addon.AddonRegistryManager
 import page.kelp.core.addon.ResolvedStream
@@ -16,12 +17,20 @@ import page.kelp.core.addon.StreamResolveRequest
 import page.kelp.core.addon.StremioAddonClient
 import page.kelp.core.addon.WebDavMediaSourceResolver
 import page.kelp.core.model.AppProfile
+import page.kelp.core.model.CastMember
 import page.kelp.core.model.M3uParser
+import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
+import page.kelp.core.model.OfflineDownloadItem
+import page.kelp.core.model.OfflineDownloadStatus
+import page.kelp.core.model.OfflineSubtitleEntry
+import page.kelp.core.model.TvEpisode
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
 import page.kelp.core.model.XmlTvParser
 import page.kelp.core.model.XtreamCodesParser
+import page.kelp.core.model.formatOfflineBytes
+import page.kelp.core.offline.OfflineDownloadManager
 import page.kelp.core.onboarding.BlindRelayClient
 import page.kelp.core.onboarding.BlindRelayCrypto
 import page.kelp.core.onboarding.InMemoryBlindRelayStore
@@ -683,5 +692,204 @@ class KelpArchitectureTest {
         assertEquals(1, matchedPrograms.size)
         assertEquals("Polední události", matchedPrograms.first().title)
         assertEquals("Přehled hlavních zpráv a živé vstupy.", matchedPrograms.first().description)
+    }
+
+    @Test
+    fun testExtendedLibraryWatchlistMigrationCollectionsAndDismissUpNext() {
+        val driver = createKelpSqlDriver(inMemory = true)
+        val repo = KelpStorageRepository(driver)
+
+        // 1. Default "Oblíbené" collection exists automatically and cannot be deleted
+        assertTrue(repo.mediaLists.value.any { it.id == KelpStorageRepository.FAVORITES_LIST_ID && it.name == "Oblíbené" })
+        repo.deleteMediaList(KelpStorageRepository.FAVORITES_LIST_ID)
+        assertTrue(repo.mediaLists.value.any { it.id == KelpStorageRepository.FAVORITES_LIST_ID })
+
+        // 2. Legacy watchlist migration from metadata_cache into SQLite watchlist_items
+        val legacyMovie = MediaSummary(
+            id = "tmdb:693134",
+            tmdbId = 693134,
+            title = "Duna: Část druhá",
+            type = MediaType.MOVIE,
+            year = "2024",
+            voteAverage = 8.4
+        )
+        val newProfile = AppProfile(id = "profile_migrate", name = "Test Migrace", createdAtEpochMs = 2000L)
+        repo.saveProfile(newProfile)
+        repo.putCachedMetadata(
+            "kelp_watchlist_${newProfile.id}",
+            StremioAddonClient.DefaultStremioJson.encodeToString(
+                ListSerializer(MediaSummary.serializer()),
+                listOf(legacyMovie)
+            ),
+            ttlMillis = 60_000L
+        )
+        repo.selectProfile(newProfile.id)
+        assertEquals(1, repo.watchlistItems.value.size)
+        assertEquals("tmdb:693134", repo.watchlistItems.value.first().id)
+        // Legacy watchlist is unified directly into the default "Oblíbené" collection
+        assertTrue(repo.isMediaInList(KelpStorageRepository.FAVORITES_LIST_ID, legacyMovie.id))
+        // Legacy key removed after one-time migration
+        assertNull(repo.getCachedMetadata("kelp_watchlist_${newProfile.id}"))
+
+        // 3. Custom Collections CRUD & membership
+        val scifi = repo.createMediaList("Sci-Fi Klasika", "Nejlepší vesmírné filmy")
+        assertTrue(repo.mediaLists.value.any { it.id == scifi.id && it.name == "Sci-Fi Klasika" })
+        repo.renameMediaList(scifi.id, "Sci-Fi TOP")
+        assertTrue(repo.mediaLists.value.any { it.id == scifi.id && it.name == "Sci-Fi TOP" })
+
+        assertTrue(repo.toggleMediaInList(scifi.id, legacyMovie))
+        assertTrue(repo.isMediaInList(scifi.id, legacyMovie.id))
+        assertTrue(scifi.id in repo.getListIdsContainingMedia(legacyMovie.id))
+
+        // 4. Fine-grained Continue Watching dismissal & season watched marking
+        val eps = listOf(
+            TvEpisode(episodeNumber = 1, seasonNumber = 1, name = "Pilot", runtime = 50),
+            TvEpisode(episodeNumber = 2, seasonNumber = 1, name = "Ep 2", runtime = 48)
+        )
+        repo.markSeasonWatched(1396, "Breaking Bad", null, 1, eps)
+        assertEquals(2, repo.watchedItems.value.count { it.showTmdbId == 1396 && it.status == WatchedStatus.WATCHED })
+        assertTrue(repo.upNextItems.value.any { it.showTmdbId == 1396 })
+
+        // Dismiss from Continue Watching WITHOUT erasing watched history
+        repo.dismissFromUpNext(WatchedType.EPISODE, 1396)
+        assertFalse(repo.upNextItems.value.any { it.showTmdbId == 1396 })
+        assertEquals(2, repo.watchedItems.value.count { it.showTmdbId == 1396 })
+
+        // Mark season unwatched removes only that season's watched items
+        repo.markSeasonUnwatched(1396, 1)
+        assertEquals(0, repo.watchedItems.value.count { it.showTmdbId == 1396 })
+
+        // Delete custom collection cleans up both list and items
+        repo.deleteMediaList(scifi.id)
+        assertFalse(repo.mediaLists.value.any { it.id == scifi.id })
+    }
+
+    @Test
+    fun testEpisodeStillAndCastProfileUrlResolution() {
+        val tmdbEpisode = TvEpisode(
+            episodeNumber = 1,
+            seasonNumber = 1,
+            name = "Pilot",
+            stillPath = "/xYzStill123.jpg"
+        )
+        assertEquals("https://image.tmdb.org/t/p/w500/xYzStill123.jpg", tmdbEpisode.fullStillUrl)
+
+        val offlineEpisode = TvEpisode(
+            episodeNumber = 2,
+            seasonNumber = 1,
+            name = "Offline",
+            stillPath = "file:///storage/kelp/offline/still_s1e2.jpg"
+        )
+        assertEquals("file:///storage/kelp/offline/still_s1e2.jpg", offlineEpisode.fullStillUrl)
+
+        val fullHttpEpisode = TvEpisode(
+            episodeNumber = 3,
+            seasonNumber = 1,
+            name = "Full",
+            stillPath = "https://cdn.example.com/ep3.jpg"
+        )
+        assertEquals("https://cdn.example.com/ep3.jpg", fullHttpEpisode.fullStillUrl)
+
+        val cast = CastMember(id = 1, name = "Actor", profilePath = "/actor1.jpg")
+        assertEquals("https://image.tmdb.org/t/p/w300/actor1.jpg", cast.fullProfileUrl)
+    }
+
+    @Test
+    fun testLibraryBackupExportImportRoundTrip() {
+        val sourceRepo = KelpStorageRepository(createKelpSqlDriver(inMemory = true))
+        val movie = MediaSummary(
+            id = "tmdb:872585",
+            tmdbId = 872585,
+            title = "Oppenheimer",
+            type = MediaType.MOVIE,
+            year = "2023",
+            voteAverage = 8.1
+        )
+        sourceRepo.addToWatchlist(movie)
+        val col = sourceRepo.createMediaList("Večerní filmy")
+        sourceRepo.toggleMediaInList(col.id, movie)
+        sourceRepo.updatePlaybackProgress(
+            type = WatchedType.MOVIE,
+            tmdbId = 872585,
+            title = "Oppenheimer",
+            positionSeconds = 10_200,
+            durationSeconds = 10_800
+        )
+
+        val backupJson = sourceRepo.exportLibraryBackupJson()
+        assertTrue(backupJson.contains("Oppenheimer"))
+        assertTrue(backupJson.contains("Večerní filmy"))
+
+        // Import into a brand new clean repository
+        val targetRepo = KelpStorageRepository(createKelpSqlDriver(inMemory = true))
+        val summary = targetRepo.importLibraryBackupJson(backupJson)
+        assertEquals(1, summary.watchlistImported)
+        assertTrue(summary.collectionsImported >= 2)
+        assertEquals(1, summary.watchedImported)
+        assertEquals(1, targetRepo.watchlistItems.value.size)
+        assertTrue(targetRepo.mediaLists.value.any { it.name == "Večerní filmy" })
+        assertTrue(targetRepo.isMediaInList(col.id, movie.id))
+        assertEquals(WatchedStatus.WATCHED, targetRepo.getWatchedItem("movie_872585")?.status)
+    }
+
+    @Test
+    fun testOfflineDownloadPersistenceAndModelHelpers() {
+        val repo = KelpStorageRepository(createKelpSqlDriver(inMemory = true))
+        val offlineEp = OfflineDownloadItem(
+            id = OfflineDownloadItem.itemId(MediaType.SERIES, 1396, 1, 1),
+            profileId = repo.activeProfile.value.id,
+            mediaType = MediaType.SERIES,
+            tmdbId = 1396,
+            imdbId = "tt0903747",
+            title = "Breaking Bad",
+            showTitle = "Breaking Bad",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            episodeTitle = "Pilot",
+            status = OfflineDownloadStatus.COMPLETED,
+            downloadedBytes = 1_500_000_000L,
+            totalBytes = 1_500_000_000L,
+            localDirPath = "/tmp/kelp_test/offline_tv_1396_s1_e1",
+            localVideoPath = "/tmp/kelp_test/offline_tv_1396_s1_e1/video.mkv",
+            localPosterPath = "/tmp/kelp_test/offline_tv_1396_s1_e1/poster.jpg",
+            localSubtitles = listOf(
+                OfflineSubtitleEntry("sub1", "cs", "srt", "/tmp/kelp_test/offline_tv_1396_s1_e1/sub_0_cs.srt")
+            ),
+            chapters = listOf(
+                VideoChapter("Intro", 12.0, 45.0),
+                VideoChapter("Outro", 3350.0, 3480.0)
+            ),
+            streamResolution = "1080p",
+            streamLanguage = "CZ",
+            updatedAtEpochMs = 5000L
+        )
+
+        repo.saveOfflineDownload(offlineEp)
+        assertEquals(1, repo.offlineDownloads.value.size)
+        val loaded = repo.offlineDownloads.value.first()
+        assertEquals("S01E01", loaded.episodeTag)
+        assertEquals("Breaking Bad • S01E01 • Pilot", loaded.displayTitle)
+        assertTrue(loaded.isCompleted)
+        assertEquals(2, loaded.chapters.size)
+
+        val resolved = loaded.toResolvedOfflineStream()
+        assertEquals("kelp_offline", resolved.sourceAddonId)
+        assertEquals("file:///tmp/kelp_test/offline_tv_1396_s1_e1/video.mkv", resolved.url)
+        assertEquals(1, resolved.externalSubtitles.size)
+        assertEquals("file:///tmp/kelp_test/offline_tv_1396_s1_e1/sub_0_cs.srt", resolved.externalSubtitles.first().url)
+
+        val summary = loaded.toMediaSummary()
+        assertEquals("file:///tmp/kelp_test/offline_tv_1396_s1_e1/poster.jpg", summary.posterUrl)
+
+        assertEquals(".mp4", OfflineDownloadManager.inferVideoExtension("Movie 1080p", "https://cdn.example/video.mp4?token=1"))
+        assertEquals(".avi", OfflineDownloadManager.inferVideoExtension("Movie.CZ.avi", "https://cdn.example/download"))
+        assertEquals(
+            "https://cdn.example/hls/seg_01.ts",
+            OfflineDownloadManager.resolveRelativeUrl("https://cdn.example/hls/master.m3u8", "seg_01.ts")
+        )
+        assertEquals("1.39 GB", formatOfflineBytes(1_500_000_000L))
+
+        repo.deleteOfflineDownload(offlineEp.id)
+        assertTrue(repo.offlineDownloads.value.isEmpty())
     }
 }

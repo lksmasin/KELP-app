@@ -59,8 +59,12 @@ data class Movie(
             originalTitle = originalTitle.ifBlank { title },
             type = MediaType.MOVIE,
             year = releaseYear,
-            posterUrl = posterPath?.let { "$imageBaseUrl$it" },
-            backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
+            posterUrl = posterPath?.let { path ->
+                if (path.startsWith("http") || path.startsWith("file://")) path else "$imageBaseUrl$path"
+            },
+            backdropUrl = backdropPath?.let { path ->
+                if (path.startsWith("http") || path.startsWith("file://")) path else "https://image.tmdb.org/t/p/w1280$path"
+            },
             overview = overview,
             voteAverage = voteAverage,
             genres = genres
@@ -97,8 +101,12 @@ data class TvShow(
             originalTitle = originalName.ifBlank { name },
             type = MediaType.SERIES,
             year = firstAirYear,
-            posterUrl = posterPath?.let { "$imageBaseUrl$it" },
-            backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" },
+            posterUrl = posterPath?.let { path ->
+                if (path.startsWith("http") || path.startsWith("file://")) path else "$imageBaseUrl$path"
+            },
+            backdropUrl = backdropPath?.let { path ->
+                if (path.startsWith("http") || path.startsWith("file://")) path else "https://image.tmdb.org/t/p/w1280$path"
+            },
             overview = overview,
             voteAverage = voteAverage,
             genres = genres
@@ -139,7 +147,9 @@ data class TvEpisode(
     val imdbId: String? = null
 ) {
     val fullStillUrl: String?
-        get() = stillPath?.let { if (it.startsWith("http")) it else "https://image.tmdb.org/t/p/w500$it" }
+        get() = stillPath?.let {
+            if (it.startsWith("http") || it.startsWith("file://")) it else "https://image.tmdb.org/t/p/w500$it"
+        }
 }
 
 @Serializable
@@ -160,7 +170,9 @@ data class CastMember(
     val profilePath: String? = null
 ) {
     val fullProfileUrl: String?
-        get() = profilePath?.let { if (it.startsWith("http")) it else "https://image.tmdb.org/t/p/w300$it" }
+        get() = profilePath?.let {
+            if (it.startsWith("http") || it.startsWith("file://")) it else "https://image.tmdb.org/t/p/w300$it"
+        }
 }
 
 @Serializable

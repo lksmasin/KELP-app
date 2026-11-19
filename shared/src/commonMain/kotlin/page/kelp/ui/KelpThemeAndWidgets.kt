@@ -20,6 +20,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import page.kelp.core.platform.decodeImageBitmapOrNull
+import page.kelp.core.platform.readBytesFileOrNull
 
 /**
  * Byte-bounded LRU memory cache with in-flight download deduplication.
@@ -87,11 +88,22 @@ object KelpImageMemoryCache {
         return try {
             val loaded = withContext(Dispatchers.Default) {
                 runCatching {
-                    val response = httpClient.get(url)
-                    if (response.status.isSuccess()) {
-                        val bytes = response.readRawBytes()
-                        decodeImageBitmapOrNull(bytes)
-                    } else null
+                    val bytes = when {
+                        url.startsWith("file://", ignoreCase = true) -> {
+                            readBytesFileOrNull(url.removePrefix("file://"))
+                        }
+                        url.startsWith("/") -> {
+                            readBytesFileOrNull(url) ?: run {
+                                val response = httpClient.get("https://image.tmdb.org/t/p/w500$url")
+                                if (response.status.isSuccess()) response.readRawBytes() else null
+                            }
+                        }
+                        else -> {
+                            val response = httpClient.get(url)
+                            if (response.status.isSuccess()) response.readRawBytes() else null
+                        }
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) decodeImageBitmapOrNull(bytes) else null
                 }.getOrNull()
             }
             if (loaded != null) {
