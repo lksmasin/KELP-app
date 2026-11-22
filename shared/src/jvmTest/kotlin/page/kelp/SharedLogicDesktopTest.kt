@@ -1,16 +1,28 @@
 package page.kelp
 
+import androidx.compose.ui.graphics.vector.PathParser
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import page.kelp.core.player.LibMpvJnaBackend
+import page.kelp.ui.KelpBrandPaths
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class SharedLogicDesktopTest {
+
+    @Test
+    fun testKelpBrandVectorPathsParseWithExpectedBounds() {
+        val playBounds = PathParser().parsePathString(KelpBrandPaths.PLAY_MARK_PATH).toPath().getBounds()
+        val wordmarkBounds = PathParser().parsePathString(KelpBrandPaths.WORDMARK_PATH).toPath().getBounds()
+
+        assertTrue(playBounds.width > 60f && playBounds.height > 70f, "Unexpected play mark bounds: $playBounds")
+        assertTrue(wordmarkBounds.width > 120f && wordmarkBounds.height > 30f, "Unexpected wordmark bounds: $wordmarkBounds")
+        assertTrue(playBounds.right < wordmarkBounds.left, "Play mark should sit to the left of KELP wordmark")
+    }
 
     @Test
     fun testLibMpvJnaRenderContextProducesVideoFramesAndPlaysMkv() = runBlocking {

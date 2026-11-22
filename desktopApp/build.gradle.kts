@@ -28,6 +28,19 @@ compose.desktop {
             packageName = "page.kelp"
             packageVersion = "2.0.0"
             description = "KELP - Neutral Open-Source Media Center"
+            vendor = "KELP"
+            copyright = "© 2026 KELP"
+            linux {
+                iconFile.set(project.file("src/main/resources/icons/kelp_icon.png"))
+                menuGroup = "AudioVideo"
+            }
+            windows {
+                iconFile.set(project.file("packaging/icons/kelp_icon.ico"))
+                menuGroup = "KELP"
+            }
+            macOS {
+                iconFile.set(project.file("packaging/icons/kelp_icon.icns"))
+            }
             modules(
                 "java.sql",
                 "java.naming",

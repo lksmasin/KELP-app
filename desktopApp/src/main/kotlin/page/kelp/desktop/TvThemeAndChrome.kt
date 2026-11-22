@@ -50,7 +50,9 @@ import io.ktor.client.HttpClient
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.UpNextItem
+import page.kelp.ui.KelpAppIcon
 import page.kelp.ui.KelpAsyncImage
+import page.kelp.ui.KelpBrandLogo
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 
@@ -144,7 +146,7 @@ fun KelpTvTheme(content: @Composable () -> Unit) {
  * - Left-aligned profile avatar icon (clicking it with mouse or pressing Left from SEARCH tab opens the side navigation drawer
  *   with Account Switching, Settings, and About Application).
  * - Center-aligned `TabRow` with Search magnifying glass, Domů, Filmy, Seriály, TV, Knihovna.
- * - Right-aligned minimal application icon (red K monogram).
+ * - Right-aligned official KELP brand logo (`KelpBrandLogo`).
  */
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -424,12 +426,9 @@ fun TvChromeScaffold(
                         }
                     }
 
-                    // RIGHT: Only the App Icon (monogram K, matching the red N in the reference image)
-                    Text(
-                        text = "K",
-                        color = TvPalette.Crimson,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
+                    // RIGHT: Official KELP Brand Logo
+                    KelpBrandLogo(
+                        height = 26.dp,
                         modifier = Modifier.align(Alignment.CenterEnd)
                     )
                 }
@@ -698,6 +697,28 @@ fun TvChromeScaffold(
                             focusedContentColor = Color.Black
                         )
                     )
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    // Subtle non-focusable brand footer at the bottom of the drawer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, start = 4.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        KelpBrandLogo(
+                            height = 18.dp,
+                            alpha = 0.85f
+                        )
+                        Text(
+                            text = "v2.0.0",
+                            color = TvPalette.TextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
@@ -933,12 +954,28 @@ private fun TvAboutAppModal(
                 .padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = "O aplikaci KELP",
-                color = Color.White,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                KelpAppIcon(
+                    size = 56.dp,
+                    cornerRadius = 14.dp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "KELP",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = "Kelp Entertains Lazy People",
+                        color = TvPalette.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+            }
 
             Box(
                 modifier = Modifier
