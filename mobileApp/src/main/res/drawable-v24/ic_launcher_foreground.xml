@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle shadow underneath the official KELP play glyph -->
+    <group
+        android:scaleX="0.52"
+        android:scaleY="0.52"
+        android:translateX="9.26"
+        android:translateY="9.06">
+        <path
+            android:fillColor="#55000000"
+            android:pathData="M115.7,78.5232C123.747,83.629 123.747,95.371 115.7,100.477L95.125,113.532L77.2149,124.896C68.5597,130.388 57.25,124.17 57.25,113.92L57.25,89.5L57.25,65.0804C57.25,54.8299 68.5598,48.6118 77.2149,54.1036L95.125,65.4678L115.7,78.5232Z" />
+    </group>
+    <!-- Official KELP play glyph scaled inside the 66dp adaptive safe zone -->
+    <group
+        android:scaleX="0.52"
+        android:scaleY="0.52"
+        android:translateX="9.26"
+        android:translateY="7.46">
+        <path android:pathData="M115.7,78.5232C123.747,83.629 123.747,95.371 115.7,100.477L95.125,113.532L77.2149,124.896C68.5597,130.388 57.25,124.17 57.25,113.92L57.25,89.5L57.25,65.0804C57.25,54.8299 68.5598,48.6118 77.2149,54.1036L95.125,65.4678L115.7,78.5232Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="103.091"
+                    android:endY="125.73"
+                    android:startX="57.7926"
+                    android:startY="57.7496"
+                    android:type="linear">
+                    <item
+                        android:color="#B80076"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#BA0736"
+                        android:offset="0.55" />
+                    <item
+                        android:color="#C20522"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

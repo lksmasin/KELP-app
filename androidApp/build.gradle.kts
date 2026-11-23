@@ -68,9 +68,18 @@ android {
         applicationId = "page.kelp"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        // Previous Flutter release used versionCode 9 (5.0.0-openbeta1+9); keep >= 10 for in-place updates
-        versionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 10
+        // Shared Google Play listing `page.kelp`: TV builds always end in `2` (e.g. 20002),
+        // Mobile builds always end in `1` (e.g. 20001). Strictly >= 10 for in-place updates.
+        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 2000
+        versionCode = baseVersionCode * 10 + 2
         versionName = providers.gradleProperty("kelpVersionName").orNull ?: "2.0.0"
+
+        // Automatically require leanback for Google Play AAB bundles (Android TV only track),
+        // while keeping sideload APKs compatible with uncertified Android boxes.
+        val isBundleTask = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
+        val leanbackRequired = providers.gradleProperty("kelpLeanbackRequired").orNull
+            ?: if (isBundleTask) "true" else "false"
+        manifestPlaceholders["leanbackRequired"] = leanbackRequired
     }
     packaging {
         resources {

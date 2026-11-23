@@ -897,6 +897,16 @@ class LibMpvJnaBackend(
         frameUpdatePending.set(true)
     }
 
+    override fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 3.0f)
+        mpvHandle?.let {
+            synchronized(mpvCoreLock) {
+                nativeLib?.mpv_set_property_string(it, "speed", clamped.toString())
+            }
+        }
+        _state.value = _state.value.copy(playbackSpeed = clamped)
+    }
+
     override fun stop() {
         frameUpdatePending.set(false)
         mpvHandle?.let { handle ->

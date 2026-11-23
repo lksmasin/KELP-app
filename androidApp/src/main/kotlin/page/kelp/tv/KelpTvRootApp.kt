@@ -3,23 +3,35 @@ package page.kelp.tv
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import page.kelp.core.model.MediaType
 import page.kelp.ui.AppScreenRoute
 import page.kelp.ui.KelpAppController
@@ -45,9 +57,33 @@ fun KelpTvRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
+    val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
+    val showOnboarding by controller.showOnboarding.collectAsState()
 
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
+    var remoteOpenToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(incomingRemoteOpen) {
+        val cmd = incomingRemoteOpen ?: return@LaunchedEffect
+        controller.syncCoordinator.consumeIncomingRemoteOpen()
+        if (activeStream != null) {
+            controller.stopPlaybackAndSaveProgress()
+        }
+        controller.openMediaDetail(
+            summary = cmd.summary,
+            season = cmd.seasonNumber,
+            episode = cmd.episodeNumber,
+            autoOpenStreamDialog = cmd.autoOpenStreams
+        )
+        remoteOpenToast = "Otevřeno z „${cmd.senderDeviceName}“: ${cmd.summary.title}"
+    }
+    LaunchedEffect(remoteOpenToast) {
+        if (remoteOpenToast != null) {
+            delay(3_200L)
+            remoteOpenToast = null
+        }
+    }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isMainChromeActive = activeStream == null && detailState == null
 
@@ -90,7 +126,7 @@ fun KelpTvRootApp(
             LocalDensity provides overriddenDensity
         ) {
             BackHandler(
-                enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
+                enabled = !showOnboarding && (activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME)
             ) {
                 when {
                     activeStream != null -> controller.stopPlaybackAndSaveProgress()
@@ -101,6 +137,12 @@ fun KelpTvRootApp(
             }
 
             KelpTvTheme {
+                if (showOnboarding) {
+                    KelpTvOnboardingScreen(
+                        controller = controller,
+                        onFinished = { activeTvTab = TvSectionTab.HOME }
+                    )
+                } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -224,6 +266,27 @@ fun KelpTvRootApp(
                         stream = activeStream!!
                     )
                 }
+
+                // 4. Subtle non-focusable notification for incoming LAN "Na TV" push
+                remoteOpenToast?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 24.dp, end = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xE6121212))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = msg,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
             }
         }
         }

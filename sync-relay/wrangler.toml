@@ -1,0 +1,7 @@
+name = "kelp-sync-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[kv_namespaces]]
+binding = "KELP_SYNC_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

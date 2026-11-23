@@ -361,6 +361,54 @@ actual fun md5Hex(input: String): String =
 actual fun md5Bytes(input: ByteArray): ByteArray =
     MessageDigest.getInstance("MD5").digest(input)
 
+actual fun sha256Bytes(input: ByteArray): ByteArray =
+    MessageDigest.getInstance("SHA-256").digest(input)
+
+actual fun sha256Hex(input: String): String =
+    sha256Bytes(input.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+actual fun gzipCompress(input: ByteArray): ByteArray {
+    val bos = java.io.ByteArrayOutputStream()
+    java.util.zip.GZIPOutputStream(bos).use { it.write(input) }
+    return bos.toByteArray()
+}
+
+actual fun gzipDecompress(input: ByteArray): ByteArray {
+    java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(input)).use { return it.readBytes() }
+}
+
+actual fun getLocalLanIpv4Addresses(): List<String> = runCatching {
+    val result = mutableListOf<String>()
+    val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+    while (interfaces.hasMoreElements()) {
+        val ni = interfaces.nextElement()
+        if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
+        val addrs = ni.inetAddresses
+        while (addrs.hasMoreElements()) {
+            val addr = addrs.nextElement()
+            if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                addr.hostAddress?.takeIf { it.isNotBlank() }?.let { result.add(it) }
+            }
+        }
+    }
+    result.distinct()
+}.getOrDefault(emptyList())
+
+actual fun defaultSyncDeviceName(): String {
+    val brand = android.os.Build.MANUFACTURER.orEmpty().trim()
+    val model = android.os.Build.MODEL.orEmpty().trim()
+    val combined = when {
+        model.isBlank() -> if (currentPlatformKind() == "ANDROID_TV") "Android TV" else "Android telefon"
+        brand.isNotBlank() && !model.startsWith(brand, ignoreCase = true) -> "$brand $model"
+        else -> model
+    }
+    return combined.replaceFirstChar { it.uppercaseChar() }.take(36)
+}
+
+actual fun currentPlatformKind(): String =
+    PlatformRuntimeHints.devicePlatformKindOverride ?: "ANDROID_TV"
+
 actual fun directoryExists(path: String): Boolean = runCatching {
     val file = File(path)
     file.exists() && file.isDirectory

@@ -1,24 +1,26 @@
 # KELP — Instrukce pro AI agenty
 
-Tento dokument (společně s modulovými soubory `shared/AGENTS.md`, `androidApp/AGENTS.md`, `desktopApp/AGENTS.md` a designovou specifikací [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)) je závazným technickým a designovým manuálem pro všechny AI agenty pracující na projektu **KELP**.
+Tento dokument (společně s modulovými soubory `shared/AGENTS.md`, `androidApp/AGENTS.md`, `mobileApp/AGENTS.md`, `desktopApp/AGENTS.md` a designovou specifikací [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)) je závazným technickým a designovým manuálem pro všechny AI agenty pracující na projektu **KELP**.
 
 ---
 
 ## 1. Přehled projektu a technologický stack
 
-**KELP** (*Kelp Entertains Lazy People*) je moderní, neutrální open-source mediální centrum pro **Android TV**, **Linux** a **Windows** postavené na **Kotlin Multiplatform (KMP)** a **Compose Multiplatform**.
+**KELP** (*Kelp Entertains Lazy People*) je moderní, neutrální open-source mediální centrum pro **Android TV**, **Android telefony a tablety**, **Linux** a **Windows** postavené na **Kotlin Multiplatform (KMP)** a **Compose Multiplatform**.
 
 | Technologie | Verze / Konfigurace |
 | --- | --- |
 | Kotlin / KMP | `2.4.21` |
 | Compose Multiplatform | `1.12.2` (Material3 `1.12.0-alpha03`) |
-| Android TV UI | `androidx.tv:tv-material:1.1.0`, `androidx.tv:tv-foundation:1.0.0` |
+| Android TV UI | `androidx.tv:tv-material:1.1.0`, `androidx.tv:tv-foundation:1.0.0` (pouze v `:androidApp`) |
+| Android Mobile UI | Material 3 + CameraX `1.4.2` + ZXing `3.5.3` + Media3 Session `1.11.1` (pouze v `:mobileApp`) |
 | Android Gradle Plugin / Gradle | AGP `9.1.1` / Gradle `9.5.1` (`JDK 21+`, `jvmTarget = 17` pro Android) |
 | Android SDK | `compileSdk = 37`, `targetSdk = 37`, `minSdk = 29` |
-| Android aplikace ID / Verze | `applicationId = "page.kelp"`, `versionCode >= 10`, `versionName = "2.0.0"` |
+| Android aplikace ID / Verze | Sdílené `applicationId = "page.kelp"`, unikátní `versionCode`: Mobile `base*10+1` (`20001`), TV `base*10+2` (`20002`), `versionName = "2.0.0"` |
 | Síť / Serializace / Korutiny | Ktor `3.6.1` (`CIO` + `OkHttp`), `kotlinx-serialization 1.12.0`, `kotlinx-coroutines 1.11.0` |
-| Databáze | SQLDelight `2.4.1` (`sqlite-jdbc 3.50.1.0` na JVM, `android-driver` na Androidu), raw schema bez `.sq` souborů |
-| Přehrávače | Android TV: `Media3 / ExoPlayer 1.11.1` (`SurfaceView` + AFR); Desktop: `libmpv` přes `JNA 5.19.1` |
+| Databáze | SQLDelight `2.4.1` (`sqlite-jdbc 3.50.1.0` na JVM, `android-driver` na Androidu), raw schema v3 (12 tabulek) bez `.sq` souborů |
+| Přehrávače | Android TV & Mobile: `Media3 / ExoPlayer 1.11.1` (`SurfaceView` + AFR / MediaSession / PiP); Desktop: `libmpv` přes `JNA 5.19.1` |
+| Synchronizace | Hybridní E2EE (AES-256-GCM + GZIP): LAN P2P (`ServerSocket` + UDP discovery + „Na TV“) + Zero-Knowledge Cloudflare Worker Relay (`sync-relay/`) |
 
 ---
 
@@ -84,13 +86,16 @@ Základní pilíře vizuálního jazyka KELP:
 │       ├── jvmMain/            # LibMpvJnaBackend, JdbcSqliteDriver, DiscordRichPresence IPC
 │       └── commonTest/jvmTest/ # Jednotkové testy parseru, skórování, škálování, DB a orchestrace
 ├── androidApp/                 # Nativní Android TV UI (viz androidApp/AGENTS.md)
+├── mobileApp/                  # Nativní Android Mobile & Tablet UI (viz mobileApp/AGENTS.md)
 ├── desktopApp/                 # Desktop UI pro Linux & Windows (viz desktopApp/AGENTS.md)
-└── .github/workflows/build.yml # CI: testy + podepsaný Android TV APK + Linux x64 + Windows x64 artefakty
+├── sync-relay/                 # Open-source Cloudflare Worker Zero-Knowledge Sync Relay (KV, E2EE)
+└── .github/workflows/build.yml # CI: testy + Android TV APK/AAB + Android Mobile APK/AAB + Linux x64 + Windows x64
 ```
 
 Při práci v konkrétním modulu respektuj i jeho lokální instrukce:
-- [shared/AGENTS.md](shared/AGENTS.md) — sdílená logika, protokoly, databáze, řazení streamů, testy.
+- [shared/AGENTS.md](shared/AGENTS.md) — sdílená logika, protokoly, databáze, synchronizace, řazení streamů, testy.
 - [androidApp/AGENTS.md](androidApp/AGENTS.md) — 10-foot Android TV ergonomie, D-pad focus, `androidx.tv.material3`, Media3, podepisování.
+- [mobileApp/AGENTS.md](mobileApp/AGENTS.md) — dotyková mobilní/tabletová ergonomie, Material 3, PiP, gesta, Foreground offline, CameraX+ZXing QR.
 - [desktopApp/AGENTS.md](desktopApp/AGENTS.md) — `DesktopTvCompat`, myš/klávesnice, Linux HiDPI sonda, `libmpv`, balení.
 
 ---
@@ -99,13 +104,15 @@ Při práci v konkrétním modulu respektuj i jeho lokální instrukce:
 
 ### Povinné ověření po změnách
 ```bash
-# 1. Jednotkové testy sdílené logiky (rychlé — spouštěj vždy po změně v shared/)
+# 1. Jednotkové testy sdílené logiky a sync relay workeru
 ./gradlew :shared:jvmTest
+node sync-relay/test/relay.test.mjs
 
-# 2. Android TV sestavení (po změně v androidApp/ nebo shared/)
-./gradlew :androidApp:assembleDebug
-# Případně release kontrola (lokálně spadne na debug klíč, pokud neexistuje key.properties):
-./gradlew :androidApp:assembleRelease
+# 2. Android TV a Android Mobile sestavení
+./gradlew :androidApp:assembleDebug :mobileApp:assembleDebug
+# Případně release/Play AAB:
+./gradlew :androidApp:bundleRelease -PkelpLeanbackRequired=true
+./gradlew :mobileApp:bundleRelease
 
 # 3. Desktop sestavení (po změně v desktopApp/ nebo shared/)
 ./gradlew :desktopApp:createDistributable
@@ -118,10 +125,10 @@ Při práci v konkrétním modulu respektuj i jeho lokální instrukce:
 - **Windows:** vyžaduje `mpv-2.dll` / `libmpv-2.dll` v `PATH` nebo vedle `page.kelp.exe`.
 
 ### GitHub Actions CI (`.github/workflows/build.yml`)
-- Běží paralelně pro `test`, `build-android`, `build-linux`, `build-windows` (Node 24 nativní verze: `checkout@v7`, `setup-java@v6`, `setup-gradle@v6`, `upload-artifact@v7`, Temurin JDK 21).
+- Běží paralelně pro `test`, `build-android`, `build-android-mobile`, `build-linux`, `build-windows` (Node 24 nativní verze: `checkout@v7`, `setup-java@v6`, `setup-gradle@v6`, `upload-artifact@v7`, Temurin JDK 21).
 - **Kritické pravidlo CI:** Na `ubuntu-latest` / `windows-latest` **nikdy nemazat** předinstalovaný Android SDK (`/usr/local/lib/android`), protože KMP `:shared` vyžaduje Android konfiguraci během Gradle configuration fáze i při desktopovém buildu. Nepoužívat zastaralou akci `android-actions/setup-android@v3` — používat předinstalovaný `$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses`.
 - Android release podepisování v CI používá již existující GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_ALIAS_PASSWORD`) předávané přímo přes `env:` bez zápisu hesel na disk.
-- Workflow zatím pouze nahrává build artefakty (`KELP-android-tv-apk`, `KELP-linux-x64`, `KELP-windows-x64`) — nepublikuje release na web, dokud o to uživatel výslovně nepožádá.
+- Workflow zatím pouze nahrává build artefakty (`KELP-android-tv-apk`, `KELP-android-mobile`, `KELP-linux-x64`, `KELP-windows-x64`) — nepublikuje release na web, dokud o to uživatel výslovně nepožádá.
 
 ---
 

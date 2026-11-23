@@ -36,12 +36,18 @@ Tento modul obsahuje veškerou byznys logiku, modely, síťovou vrstvu, neutrál
 
 ---
 
-## 4. Databáze SQLDelight (`core/storage/KelpRepository.kt`)
+## 4. Databáze SQLDelight (`core/storage/KelpRepository.kt`) a Synchronizace (`core/sync/`)
 
-- Repozitář **nepoužívá `.sq` soubory** — schéma je definováno přímo přes `KelpDatabaseSchema` (`version = 2L`, 9 tabulek + 6 indexů: `user_profiles`, `watched_items`, `sync_queue`, `metadata_cache`, `installed_addons`, `watchlist_items`, `media_lists`, `media_list_items`, `offline_downloads`).
+- Repozitář **nepoužívá `.sq` soubory** — schéma je definováno přímo přes `KelpDatabaseSchema` (`version = 3L`, 12 tabulek + 7 indexů: `user_profiles`, `watched_items`, `sync_queue`, `metadata_cache`, `installed_addons`, `watchlist_items`, `media_lists`, `media_list_items`, `offline_downloads`, `sync_tombstones`, `sync_peers`, `sync_remote_etags`).
 - Veškerý přístup k DB chrání `dbLock`; všechna data jsou izolována per-profile (`profile_id`).
 - Při změně schématu zvyš `version` a přidej bezestratovou migraci v `migrate(...)`.
-- Periodické ukládání postupu každých 10 s nesmí zbytečně spouštět plný reload tabulek na UI vlákně.
+- Periodické ukládání postupu každých 10 s nesmí zbytečně spouštět plný reload tabulek na UI vlákně ani odpalovat sync mutation hook.
+- **Hybridní Zero-Knowledge Synchronizace (`core/sync/`):**
+  - `SyncCrypto.kt`: z jednoho 256bitového `SyncKey` odvozuje doménově oddělené `vaultId`, `authToken`, `lanGroupHash` a lokální `encKey256` (AES-256-GCM + GZIP).
+  - `SyncMergeEngine.kt`: čisté, deterministické LWW + 90denní tombstones sloučení napříč profily, `watched_items`, kolekcemi, doplňky (vynechává `LOCAL_DISK`), zdroji Živé TV (vynechává `isLocal`) a sdílenými nastaveními.
+  - `LanSyncTransport` (`androidMain` / `jvmMain`): lehký `ServerSocket` HTTP/1.1 + UDP multicast/broadcast discovery + šifrované vzdálené otevření (`remote-open`, „Na TV“).
+  - `RelaySyncClient.kt`: komunikace se slepou šifrovanou schránkou `sync-relay/` (per-device bloby s ETag cache + 5minutové jednorázové 6znakové párovací kódy).
+  - `:shared` nesmí záviset na `androidx.tv.*` (zůstává neutrální pro `:androidApp` i `:mobileApp`).
 
 ---
 

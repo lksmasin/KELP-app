@@ -11,6 +11,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import page.kelp.core.platform.AndroidAppContextHolder
+import page.kelp.core.platform.PlatformRuntimeHints
 import page.kelp.core.storage.AndroidSqlDriverContext
 import page.kelp.ui.KelpAppController
 
@@ -23,6 +24,7 @@ class TvActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AndroidSqlDriverContext.appContext = applicationContext
         AndroidAppContextHolder.filesDirPath = applicationContext.filesDir.absolutePath
+        PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_TV"
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)

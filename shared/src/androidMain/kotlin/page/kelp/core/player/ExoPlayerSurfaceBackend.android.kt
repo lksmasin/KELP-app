@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -60,8 +61,12 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     internal var exoPlayer: ExoPlayer? = null
         private set
 
+    val currentExoPlayer: ExoPlayer?
+        get() = exoPlayer
+
     internal var attachedPlayerView: PlayerView? = null
     var autoFrameRateEnabled: Boolean = true
+    var handleAudioFocus: Boolean = true
     var videoResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
         private set
 
@@ -178,8 +183,15 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 .build()
         }
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         return ExoPlayer.Builder(ctx, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
+            .setHandleAudioBecomingNoisy(handleAudioFocus)
             .build()
             .also { player ->
                 player.addListener(object : Player.Listener {
@@ -534,6 +546,14 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                     }
                 }
             }
+        }
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 3.0f)
+        runOnMain {
+            exoPlayer?.setPlaybackSpeed(clamped)
+            _state.value = _state.value.copy(playbackSpeed = clamped)
         }
     }
 

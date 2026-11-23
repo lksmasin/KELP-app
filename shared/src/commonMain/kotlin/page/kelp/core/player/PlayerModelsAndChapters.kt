@@ -95,6 +95,7 @@ data class PlayerState(
     val activeIntroChapter: VideoChapter? = null,
     val showUpNextPrompt: Boolean = false,
     val upNextCountdownSeconds: Int = 10,
+    val playbackSpeed: Float = 1.0f,
     val errorMessage: String? = null
 ) {
     val progress: Double
@@ -625,6 +626,7 @@ interface MediaPlayerBackend {
     fun skipIntro()
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
+    fun setPlaybackSpeed(speed: Float) {}
     fun addExternalSubtitle(track: ExternalSubtitleTrack, rawSubtitleContent: String? = null)
     fun release()
 }

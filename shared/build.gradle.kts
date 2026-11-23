@@ -65,8 +65,7 @@ kotlin {
             implementation(libs.androidx.media3.exoplayer.dash)
             implementation(libs.androidx.media3.ui)
             implementation(libs.androidx.media3.common)
-            implementation(libs.androidx.tv.foundation)
-            implementation(libs.androidx.tv.material)
+            implementation(libs.zxing.core)
         }
         jvmMain.dependencies {
             implementation(compose.desktop.currentOs)
@@ -75,6 +74,7 @@ kotlin {
             implementation(libs.sqlite.jdbc)
             implementation(libs.jna)
             implementation(libs.jna.platform)
+            implementation(libs.zxing.core)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

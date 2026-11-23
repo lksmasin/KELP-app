@@ -58,11 +58,28 @@ fun KelpTvRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
+    val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
+    val showOnboarding by controller.showOnboarding.collectAsState()
 
     val displayProbe = remember { DesktopDisplayScale.probe() }
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     var zoomToastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(incomingRemoteOpen) {
+        val cmd = incomingRemoteOpen ?: return@LaunchedEffect
+        controller.syncCoordinator.consumeIncomingRemoteOpen()
+        if (activeStream != null) {
+            controller.stopPlaybackAndSaveProgress()
+        }
+        controller.openMediaDetail(
+            summary = cmd.summary,
+            season = cmd.seasonNumber,
+            episode = cmd.episodeNumber,
+            autoOpenStreamDialog = cmd.autoOpenStreams
+        )
+        zoomToastMessage = "Otevřeno z „${cmd.senderDeviceName}“: ${cmd.summary.title}"
+    }
 
     LaunchedEffect(zoomToastMessage) {
         if (zoomToastMessage != null) {
@@ -116,7 +133,7 @@ fun KelpTvRootApp(
             LocalDensity provides overriddenDensity
         ) {
             BackHandler(
-                enabled = activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME
+                enabled = !showOnboarding && (activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME)
             ) {
                 when {
                     activeStream != null -> controller.stopPlaybackAndSaveProgress()
@@ -192,6 +209,12 @@ fun KelpTvRootApp(
                             }
                         }
                 ) {
+                if (showOnboarding) {
+                    KelpDesktopOnboardingScreen(
+                        controller = controller,
+                        onFinished = { activeTvTab = TvSectionTab.HOME }
+                    )
+                } else {
                 // 1. Main TV Chrome & Discovery/Tabs (kept in composition so scroll & focus state are preserved)
                 Box(
                     modifier = Modifier
@@ -296,6 +319,7 @@ fun KelpTvRootApp(
                             stream = activeStream!!
                         )
                     }
+                }
 
                     // 4. Subtle non-focusable Zoom Feedback Toast (Ctrl +/-/0)
                     zoomToastMessage?.let { msg ->

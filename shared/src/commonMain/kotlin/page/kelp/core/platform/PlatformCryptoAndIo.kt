@@ -75,4 +75,25 @@ expect fun md5Hex(input: String): String
 
 expect fun md5Bytes(input: ByteArray): ByteArray
 
+expect fun sha256Bytes(input: ByteArray): ByteArray
+
+expect fun sha256Hex(input: String): String
+
+expect fun gzipCompress(input: ByteArray): ByteArray
+
+expect fun gzipDecompress(input: ByteArray): ByteArray
+
+expect fun getLocalLanIpv4Addresses(): List<String>
+
+expect fun defaultSyncDeviceName(): String
+
+expect fun currentPlatformKind(): String
+
+object PlatformRuntimeHints {
+    /**
+     * Explicit runtime form-factor hint set by entry modules (`ANDROID_TV`, `ANDROID_MOBILE`, `DESKTOP`).
+     */
+    var devicePlatformKindOverride: String? = null
+}
+
 expect fun directoryExists(path: String): Boolean

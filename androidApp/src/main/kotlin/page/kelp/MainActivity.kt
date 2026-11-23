@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import page.kelp.core.platform.AndroidAppContextHolder
+import page.kelp.core.platform.PlatformRuntimeHints
 import page.kelp.core.storage.AndroidSqlDriverContext
 import page.kelp.tv.KelpTvRootApp
 import page.kelp.ui.KelpAppController
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AndroidSqlDriverContext.appContext = applicationContext
         AndroidAppContextHolder.filesDirPath = applicationContext.filesDir.absolutePath
+        PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_TV"
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 

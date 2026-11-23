@@ -32,5 +32,6 @@ plugins {
 }
 
 include(":androidApp")
+include(":mobileApp")
 include(":desktopApp")
 include(":shared")

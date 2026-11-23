@@ -57,9 +57,12 @@ import kotlinx.coroutines.launch
 import page.kelp.core.addon.InstalledAddonEntry
 import page.kelp.core.model.formatOfflineBytes
 import page.kelp.core.platform.getAppDataDirectoryPath
+import page.kelp.core.sync.SyncConfig
+import page.kelp.core.sync.SyncRunState
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.KelpQrCodeCanvas
 import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.SettingsCategory
 
@@ -77,6 +80,7 @@ private enum class TvWorkingCategory(
     val icon: KelpIconType
 ) {
     ADDONS(SettingsCategory.ADDONS, "Doplňky", KelpIconType.EXTENSION_ADDON),
+    SYNC(SettingsCategory.QR_SYNC, "Synchronizace", KelpIconType.SYNC),
     PLAYER(SettingsCategory.PLAYER, "Přehrávač", KelpIconType.PLAY),
     SUBTITLES(SettingsCategory.SUBTITLES, "Titulky", KelpIconType.SUBTITLES),
     OFFLINE(SettingsCategory.DATA, "Offline a záloha", KelpIconType.HARD_DRIVE),
@@ -103,6 +107,10 @@ fun TvSettingsScreen(
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val offlineStorageStats by controller.offlineStorageStats.collectAsState()
+    val syncConfig by controller.syncConfig.collectAsState()
+    val syncStatus by controller.syncStatus.collectAsState()
+    val syncPeers by controller.syncPeers.collectAsState()
+    val clipboardManager = LocalClipboardManager.current
 
     var activeTvCategory by remember { mutableStateOf(TvWorkingCategory.ADDONS) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -137,10 +145,11 @@ fun TvSettingsScreen(
                 1 + addons.size
             }
         }
+        TvWorkingCategory.SYNC -> if (syncConfig.isConfigured) 9 else 2
         TvWorkingCategory.PLAYER -> 4
         TvWorkingCategory.SUBTITLES -> 5
         TvWorkingCategory.OFFLINE -> 8
-        TvWorkingCategory.APP -> 5
+        TvWorkingCategory.APP -> 6
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -407,6 +416,241 @@ fun TvSettingsScreen(
                                 onRequestTextInput = { activeTextInputRequest = it },
                                 onSelectAddon = { selectedAddonForDetail = it }
                             )
+                        }
+                    }
+
+                    TvWorkingCategory.SYNC -> {
+                        val qrUri = remember(
+                            syncConfig.syncKeyBase64Url,
+                            syncConfig.relayBaseUrl,
+                            syncStatus.lanPort,
+                            syncStatus.lanIps
+                        ) {
+                            controller.syncCoordinator.buildCurrentPairingQrUri()
+                        }
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xFF101010), RoundedCornerShape(10.dp))
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!qrUri.isNullOrBlank()) {
+                                        KelpQrCodeCanvas(content = qrUri, size = 156.dp, quietZonePadding = 10.dp)
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (syncConfig.isConfigured) "Šifrovaná synchronizace aktivní (E2EE)" else "Synchronizace vypnutá",
+                                            color = Color.White,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = syncStatus.statusText,
+                                            color = Color(0xFFB3B3B3),
+                                            fontSize = 13.sp
+                                        )
+                                        if (!syncStatus.activeShortPairCode.isNullOrBlank()) {
+                                            Text(
+                                                text = "Párovací kód: ${syncStatus.activeShortPairCode}",
+                                                color = Color.White,
+                                                fontSize = 22.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
+                                        val peersText = if (syncPeers.isEmpty()) {
+                                            "Naskenujte QR kód v mobilní aplikaci KELP nebo použijte 6znakový kód pro připojení TV a telefonu."
+                                        } else {
+                                            "Spárovaná zařízení (${syncPeers.size}): " + syncPeers.joinToString(", ") {
+                                                if (it.isOnlineOnLan) "${it.name} (LAN)" else it.name
+                                            }
+                                        }
+                                        Text(
+                                            text = peersText,
+                                            color = Color(0xFF8E8E8E),
+                                            fontSize = 12.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!syncConfig.isConfigured) {
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Zapnout synchronizaci a zobrazit QR kód",
+                                        subtitle = "Vygeneruje lokální 256bitový šifrovací klíč bez účtů a hesel",
+                                        trailingText = "Zapnout",
+                                        icon = KelpIconType.QR_CODE,
+                                        onClick = {
+                                            controller.syncCoordinator.enableNewSyncGroup()
+                                            statusBanner = "Synchronizace zapnuta. Naskenujte QR kód v mobilní aplikaci KELP."
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(0, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Připojit zadáním 6znakového kódu nebo klíče",
+                                        subtitle = "Vložte 6znakový kód z telefonu/TV (např. K7M-4P9) nebo 256bitový klíč (Ctrl+V)",
+                                        trailingText = "Zadat kód",
+                                        icon = KelpIconType.KEY,
+                                        onClick = {
+                                            activeTextInputRequest = TvPendingTextInputRequest(
+                                                title = "Párovací kód z telefonu / TV",
+                                                subtitle = "Zadejte 6znakový kód (např. K7M-4P9) nebo vložte 256bitový klíč (Ctrl+V)",
+                                                onConfirm = { raw ->
+                                                    controller.syncCoordinator.pairFromQrOrCode(raw) { _, msg ->
+                                                        statusBanner = msg
+                                                    }
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(1, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                            } else {
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = if (syncStatus.runState == SyncRunState.SYNCING) "Probíhá synchronizace…" else "Synchronizovat nyní",
+                                        subtitle = "Okamžitá synchronizace přes domácí Wi-Fi i šifrovanou schránku",
+                                        trailingText = "Spustit",
+                                        icon = KelpIconType.SYNC,
+                                        onClick = { controller.syncCoordinator.syncNow() },
+                                        modifier = Modifier.tvSettingsRightItemNav(0, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Vygenerovat 6znakový párovací kód",
+                                        subtitle = "Krátký jednorázový kód (platí 5 min) pro rychlé připojení Android TV nebo telefonu",
+                                        trailingText = syncStatus.activeShortPairCode ?: "Vytvořit",
+                                        icon = KelpIconType.KEY,
+                                        onClick = {
+                                            controller.syncCoordinator.generateShortPairCode { _, msg ->
+                                                statusBanner = msg
+                                            }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(1, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Kopírovat 256bitový synchronizační klíč",
+                                        subtitle = "Zkopíruje klíč do systémové schránky pro zálohu nebo přenos na jiný počítač",
+                                        trailingText = "Kopírovat",
+                                        icon = KelpIconType.COPY,
+                                        onClick = {
+                                            clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(syncConfig.syncKeyBase64Url))
+                                            statusBanner = "256bitový synchronizační klíč zkopírován do schránky."
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(2, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Připojit k jiné skupině zadáním kódu",
+                                        subtitle = "Zadejte 6znakový kód nebo klíč z jiného zařízení (Ctrl+V)",
+                                        trailingText = "Zadat kód",
+                                        icon = KelpIconType.LINK,
+                                        onClick = {
+                                            activeTextInputRequest = TvPendingTextInputRequest(
+                                                title = "Párovací kód",
+                                                subtitle = "Zadejte 6znakový kód nebo 256bitový klíč",
+                                                onConfirm = { raw ->
+                                                    controller.syncCoordinator.pairFromQrOrCode(raw) { _, msg ->
+                                                        statusBanner = msg
+                                                    }
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(3, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeSwitchItem(
+                                        title = "Lokální synchronizace v domácí Wi-Fi + vzdálené otevření",
+                                        subtitle = "Povolí okamžitou LAN synchronizaci a otevírání filmů z telefonu",
+                                        checked = syncConfig.lanSyncEnabled && syncConfig.allowRemoteOpen,
+                                        onToggle = {
+                                            val next = !(syncConfig.lanSyncEnabled && syncConfig.allowRemoteOpen)
+                                            controller.syncCoordinator.updateConfig {
+                                                it.copy(lanSyncEnabled = next, allowRemoteOpen = next)
+                                            }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(4, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeSwitchItem(
+                                        title = "Vzdálená šifrovaná synchronizace (Relay)",
+                                        subtitle = "Umožní synchronizaci i mimo domácí síť bez účtů a hesel",
+                                        checked = syncConfig.remoteRelayEnabled,
+                                        onToggle = {
+                                            controller.syncCoordinator.updateConfig { it.copy(remoteRelayEnabled = !it.remoteRelayEnabled) }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(5, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeSwitchItem(
+                                        title = "Synchronizovat doplňky a Živou TV",
+                                        subtitle = "Sdílí nainstalované doplňky (vč. přihlášení) a zdroje Živé TV",
+                                        checked = syncConfig.syncAddons && syncConfig.syncLiveTv,
+                                        onToggle = {
+                                            val next = !(syncConfig.syncAddons && syncConfig.syncLiveTv)
+                                            controller.syncCoordinator.updateConfig {
+                                                it.copy(syncAddons = next, syncLiveTv = next)
+                                            }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(6, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Adresa sync serveru (Relay)",
+                                        subtitle = syncConfig.relayBaseUrl,
+                                        trailingText = "Změnit",
+                                        icon = KelpIconType.SLIDERS,
+                                        onClick = {
+                                            activeTextInputRequest = TvPendingTextInputRequest(
+                                                title = "Adresa sync relay serveru",
+                                                subtitle = "Výchozí: ${SyncConfig.DEFAULT_RELAY_BASE_URL}",
+                                                initialValue = syncConfig.relayBaseUrl,
+                                                onConfirm = { url ->
+                                                    val clean = url.trim().trimEnd('/').ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL }
+                                                    controller.syncCoordinator.updateConfig { it.copy(relayBaseUrl = clean) }
+                                                    statusBanner = "Adresa sync serveru uložena: $clean"
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(7, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                                item {
+                                    TvMonochromeActionItem(
+                                        title = "Odpojit tento počítač od synchronizace",
+                                        subtitle = "Lokální knihovna a historie zůstanou zachovány",
+                                        trailingText = "Odpojit",
+                                        icon = KelpIconType.TRASH,
+                                        onClick = {
+                                            controller.syncCoordinator.disconnectSync(clearKey = true)
+                                            statusBanner = "Zařízení bylo odpojeno od synchronizace."
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(8, rightRequesters, returnToLeftColumn)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -877,6 +1121,20 @@ fun TvSettingsScreen(
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 4,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = "Spustit úvodního průvodce",
+                                    subtitle = "Znovu otevře nastavení profilu, jazyka, zdrojů a párování zařízení",
+                                    trailingText = "Spustit",
+                                    icon = KelpIconType.HOME,
+                                    onClick = { controller.restartOnboarding() },
+                                    modifier = Modifier.tvSettingsRightItemNav(
+                                        index = 5,
                                         requesters = rightRequesters,
                                         onLeft = returnToLeftColumn
                                     )

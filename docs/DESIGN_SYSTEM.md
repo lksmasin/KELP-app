@@ -330,4 +330,30 @@ Všechny 3 kroky (`OVERVIEW`, `SEASONS`, `EPISODES`) sdílí celoobrazovkový ba
 - **NIKDY** nepoužívej `onFocusChanged { isFocused = it.isFocused }` pro barvení obsahu na Desktopu — použij `.tvActiveState` / `LocalTvItemActive`, jinak se barvy textu a pozadí rozjedou při hoveru myší.
 - **NIKDY** nepoužívej prosté `item.id` jako klíč v `LazyVerticalGrid` / `LazyRow` — vždy zahrň `item.type.name`.
 - **NIKDY** nedávej `BoxWithConstraints` až dovnitř přepsaného `LocalDensity` — výpočet měřítka musí stát vně, jinak dojde k nekonečné rekompozici.
-- **NIKDY** nekombinuj 2:3 plakáty s roztažením bez `aspectRatio(2f / 3f)` ani nekopíruj TV spotlight dimming na Desktop karty.
+- **NIKDY** nekombinuj 2:3 plakáty s roztažením bez `aspectRatio(2f / 3f)` ani nekopíruj TV spotlight dimming na Desktop nebo Mobile karty.
+
+---
+
+## 10. Specifikace pro Android telefony a tablety (`mobileApp/`)
+
+Mobilní aplikace sdílí 100 % vizuální identity KELP (čistá OLED černá `#000000`, monochromatická inverze `#FFFFFF`/`#000000`, akcent pouze na logu a avataru, nula emoji, čeština), ale je ergonomicky navržena čistě pro dotyk bez TV závislostí:
+
+- **Nulové ztmavování (`alpha = 1.0f`):** Stejně jako Desktop nepoužívá spotlight ztmavování neaktivních karet.
+- **Adaptivní navigace (`MobileChromeScaffold`):**
+  - **Telefon (`< 600.dp`):** Horní OLED lišta (`KelpBrandLogo(22.dp)`, tlačítko synchronizace, profilový avatar otevírající profilový sheet) + spodní 4položková lišta (`#0A0A0A`, `1.dp White@10%` linka): *Domů*, *Hledat*, *TV*, *Knihovna*.
+  - **Tablet / Foldable (`>= 600.dp`):** Levý `NavigationRail` (`78.dp`) + adaptivní mřížky (`GridCells.Adaptive`).
+- **Domů:** Pilulkový přepínač *Vše / Filmy / Seriály*, celoširoká Hero spotlight karta s Clear Art logem, Pull-to-Refresh (obnoví katalog i spustí synchronizaci), širokoúhlé `16:9` karty *Pokračovat ve sledování* a řady `2:3` plakátů (`118×177.dp`).
+- **Detail & Stream Picker:** Jedna vertikálně scrollovatelná obrazovka (backdrop, Clear Art, celoširoké bílé CTA, kompaktní akční řada včetně tlačítka *Na TV* při spárování v LAN, inline pilulky sérií a seznam epizod s `16:9` náhledy). Výběr streamů běží v `ModalBottomSheet` při přísném zachování oddělení `PLAY` vs. `DOWNLOAD_*`.
+- **Přehrávač (`MobilePlayerScreen`):** Dotyková gesta (dvojklik `±10 s`, tah vlevo = jas, tah vpravo = hlasitost, horizontální tah = scrub, dlouhé podržení = `2×` rychlost, pinch-to-zoom `Přizpůsobit / Vyplnit`), zámek obrazovky, Picture-in-Picture s ovládacími tlačítky, Media3 `MediaSession`, Canvas časová osa s kapitolami a `ModalBottomSheet` panely pro Audio/Titulky/Rychlost/Díly.
+- **Synchronizace (sdílená napříč Mobile, TV i Desktopem):** V *Nastavení → Synchronizace* je vektorový QR kód (`KelpQrCodeCanvas`), 6znakový jednorázový párovací kód, CameraX + ZXing QR skener (v `:mobileApp`), seznam LAN zařízení a přepínače LAN/Relay/Doplňky/Živá TV.
+
+---
+
+## 11. Úvodní průvodce (Onboarding napříč všemi platformami)
+
+Čistá instalace KELP na **Android TV** (`KelpTvOnboardingScreen.kt`), **Android Mobile & Tablet** (`MobileOnboardingScreen.kt`) i **Desktopu** (`KelpDesktopOnboardingScreen.kt`) zobrazí 4krokového monochromatického průvodce řízeného stavem `KelpAppController.showOnboarding` (existující instalace s uloženými daty jej automaticky přeskočí; kdykoliv lze spustit z *Nastavení → Vzhled a aplikace → Spustit úvodního průvodce*):
+
+1. **Vítejte (`WELCOME`):** Brandové logo `KelpBrandLogo` (jediný barevný prvek), 3 neutrální karty schopností a 2 větve: *Začít nové nastavení* nebo *Už mám KELP na jiném zařízení* (přímý skok na krok 4 — párování), plus trvale dostupné *Přeskočit*.
+2. **Jazyk a profil (`PROFILE_LANGUAGE`):** Volba jazyka katalogu (`cs-CZ`, `sk-SK`, `en-US`), živý náhled profilového avataru (`Crimson` / `MatchGreen`), přejmenování hlavního profilu (presety + OSK na TV / `BasicTextField` na Desktopu a Mobilu) a přepínač *Dětský profil*.
+3. **Zdroje obsahu (`SOURCES`):** Přísně neutrální instalace doplňků z URL (`manifest.json` / `addon.json`) a volitelného M3U playlistu Živé TV; na Android TV včetně nápovědy k pohodlnému spárování s telefonem v dalším kroku.
+4. **Synchronizace zařízení (`SYNC_PAIR`):** Nativní QR skener CameraX + ZXing na mobilu, vektorový `KelpQrCodeCanvas` + 6znakový párovací kód na všech platformách a přímé spuštění aplikace tlačítkem *Spustit KELP*.

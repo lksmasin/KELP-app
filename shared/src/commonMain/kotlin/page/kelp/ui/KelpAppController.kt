@@ -58,6 +58,7 @@ import page.kelp.core.network.TraktDeviceCodeResponse
 import page.kelp.core.offline.OfflineDownloadManager
 import page.kelp.core.onboarding.BlindRelayClient
 import page.kelp.core.onboarding.InMemoryBlindRelayStore
+import page.kelp.core.onboarding.OnboardingCatalogData
 import page.kelp.core.onboarding.OnboardingSyncBundle
 import page.kelp.core.onboarding.QrOnboardingSession
 import page.kelp.core.platform.currentTimeMillis
@@ -77,6 +78,13 @@ import page.kelp.core.search.StreamSearchUpdate
 import page.kelp.core.search.StreamSortMode
 import page.kelp.core.storage.KelpStorageRepository
 import page.kelp.core.storage.createKelpSqlDriver
+import page.kelp.core.sync.RemoteOpenCommand
+import page.kelp.core.sync.SyncConfig
+import page.kelp.core.sync.SyncCoordinator
+import page.kelp.core.sync.SyncEntityType
+import page.kelp.core.sync.SyncPeerInfo
+import page.kelp.core.sync.SyncSharedSettings
+import page.kelp.core.sync.SyncStatusUiState
 import kotlin.math.ln
 
 enum class AppScreenRoute {
@@ -249,7 +257,14 @@ data class KelpAppSettings(
     val subtitlePaddingDp: Int = 12,
     val subtitleLetterSpacingSp: Float = 0.0f,
     val subtitleWordSpacingSp: Float = 0.0f,
-    val subtitleLineHeightMultiplier: Float = 1.3f
+    val subtitleLineHeightMultiplier: Float = 1.3f,
+    // Mobilní nastavení (Android telefon & tablet)
+    val mobileDownloadWifiOnly: Boolean = true,
+    val mobilePlayerGesturesEnabled: Boolean = true,
+    val mobilePlayerAutoLandscape: Boolean = true,
+    val mobilePipEnabled: Boolean = true,
+    // Sync metadata timestamp pro sdílená nastavení
+    val sharedSettingsUpdatedAtMs: Long = 0L
 )
 
 class KelpAppController(
@@ -281,6 +296,9 @@ class KelpAppController(
 
     private val _screenRoute = MutableStateFlow(AppScreenRoute.MAIN)
     val screenRoute: StateFlow<AppScreenRoute> = _screenRoute.asStateFlow()
+
+    private val _showOnboarding = MutableStateFlow(false)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
 
     private val _currentTab = MutableStateFlow(MainNavTab.HOME)
     val currentTab: StateFlow<MainNavTab> = _currentTab.asStateFlow()
@@ -361,6 +379,71 @@ class KelpAppController(
     private val _traktStatusMessage = MutableStateFlow<String?>(null)
     val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
 
+    private var liveTvSourcesUpdatedAtMs: Long = 0L
+
+    val syncCoordinator: SyncCoordinator = SyncCoordinator(
+        scope = scope,
+        storage = storage,
+        httpClient = httpClient,
+        liveTvSourcesProvider = { _liveTvState.value.sources to liveTvSourcesUpdatedAtMs },
+        sharedSettingsProvider = {
+            val s = _appSettings.value
+            SyncSharedSettings(
+                updatedAtEpochMs = s.sharedSettingsUpdatedAtMs,
+                language = s.language,
+                subtitleFontSizeSp = s.subtitleFontSizeSp,
+                subtitleColorHex = s.subtitleColorHex,
+                subtitleBgColorHex = s.subtitleBgColorHex,
+                subtitleBgOpacity = s.subtitleBgOpacity,
+                subtitleFontWeight = s.subtitleFontWeight,
+                subtitleBottomOffsetDp = s.subtitleBottomOffsetDp,
+                skipIntroEnabled = s.skipIntroEnabled,
+                upNextPopupEnabled = s.upNextPopupEnabled,
+                autoPlayNextEpisodeEnabled = s.autoPlayNextEpisodeEnabled
+            )
+        },
+        onRemoteLiveTvSourcesApplied = { syncedSources, updatedAt ->
+            liveTvSourcesUpdatedAtMs = updatedAt
+            _liveTvState.value = _liveTvState.value.copy(sources = syncedSources, errorMessage = null)
+            persistLiveTvSources(syncedSources)
+            if (syncedSources.isNotEmpty()) {
+                refreshAllLiveTvSources()
+            }
+        },
+        onRemoteSharedSettingsApplied = { shared ->
+            val current = _appSettings.value
+            val merged = current.copy(
+                language = shared.language,
+                subtitleFontSizeSp = shared.subtitleFontSizeSp,
+                subtitleColorHex = shared.subtitleColorHex,
+                subtitleBgColorHex = shared.subtitleBgColorHex,
+                subtitleBgOpacity = shared.subtitleBgOpacity,
+                subtitleFontWeight = shared.subtitleFontWeight,
+                subtitleBottomOffsetDp = shared.subtitleBottomOffsetDp,
+                skipIntroEnabled = shared.skipIntroEnabled,
+                upNextPopupEnabled = shared.upNextPopupEnabled,
+                autoPlayNextEpisodeEnabled = shared.autoPlayNextEpisodeEnabled,
+                sharedSettingsUpdatedAtMs = shared.updatedAtEpochMs
+            )
+            _appSettings.value = merged
+            tmdbClient.language = merged.language
+            persistSettings(merged)
+            if (current.language != merged.language) {
+                refreshDiscoveryFeeds()
+            }
+        },
+        onAddonsReloadRequested = {
+            scope.launch {
+                val persisted = storage.loadInstalledAddons()
+                addonRegistry.restorePersistedAddons(persisted)
+            }
+        }
+    )
+    val syncConfig: StateFlow<SyncConfig> = syncCoordinator.config
+    val syncStatus: StateFlow<SyncStatusUiState> = syncCoordinator.status
+    val syncPeers: StateFlow<List<SyncPeerInfo>> = syncCoordinator.peers
+    val incomingRemoteOpen: StateFlow<RemoteOpenCommand?> = syncCoordinator.incomingRemoteOpen
+
     private var discoveryJob: Job? = null
     private var detailJob: Job? = null
     private var seasonJob: Job? = null
@@ -378,7 +461,9 @@ class KelpAppController(
             storage.deleteInstalledAddon(addonId)
         }
 
+        var hasSavedSettings = false
         storage.getCachedMetadata("kelp_app_settings")?.let { rawSettings ->
+            hasSavedSettings = true
             runCatching {
                 StremioAddonClient.DefaultStremioJson.decodeFromString(KelpAppSettings.serializer(), rawSettings)
             }.getOrNull()?.let { savedSettings ->
@@ -412,6 +497,21 @@ class KelpAppController(
             }
         }
 
+        val onboardingCompletedFlag = storage.getCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY) == "1"
+        val shouldDisplayOnboarding = OnboardingCatalogData.shouldShowOnStartup(
+            explicitlyCompleted = onboardingCompletedFlag,
+            hasSavedSettings = hasSavedSettings,
+            hasInstalledAddons = storage.loadInstalledAddons().isNotEmpty(),
+            hasSyncConfigured = syncCoordinator.config.value.isConfigured,
+            hasWatchedHistory = storage.watchedItems.value.isNotEmpty(),
+            hasLiveTvSources = _liveTvState.value.sources.isNotEmpty(),
+            profileCount = storage.profiles.value.size
+        )
+        _showOnboarding.value = shouldDisplayOnboarding
+        if (!shouldDisplayOnboarding && !onboardingCompletedFlag) {
+            storage.putCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY, "1", ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
+
         scope.launch {
             storage.activeProfile.collect {
                 val persistedAddons = storage.loadInstalledAddons()
@@ -425,19 +525,46 @@ class KelpAppController(
                 _discoveryFeed.value = _discoveryFeed.value.copy(upNext = upNextList)
             }
         }
+
+        storage.onSyncableDataMutated = {
+            syncCoordinator.scheduleAutoSync()
+        }
+        syncCoordinator.startIfEnabled()
+    }
+
+    private fun persistSettings(settings: KelpAppSettings) {
+        runCatching {
+            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
+                KelpAppSettings.serializer(),
+                settings
+            )
+            storage.putCachedMetadata("kelp_app_settings", serialized, ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
     }
 
     fun updateSettings(transform: (KelpAppSettings) -> KelpAppSettings) {
         val previous = _appSettings.value
-        val updated = transform(previous)
+        val candidate = transform(previous)
+        val sharedChanged = previous.language != candidate.language ||
+            previous.subtitleFontSizeSp != candidate.subtitleFontSizeSp ||
+            previous.subtitleColorHex != candidate.subtitleColorHex ||
+            previous.subtitleBgColorHex != candidate.subtitleBgColorHex ||
+            previous.subtitleBgOpacity != candidate.subtitleBgOpacity ||
+            previous.subtitleFontWeight != candidate.subtitleFontWeight ||
+            previous.subtitleBottomOffsetDp != candidate.subtitleBottomOffsetDp ||
+            previous.skipIntroEnabled != candidate.skipIntroEnabled ||
+            previous.upNextPopupEnabled != candidate.upNextPopupEnabled ||
+            previous.autoPlayNextEpisodeEnabled != candidate.autoPlayNextEpisodeEnabled
+        val updated = if (sharedChanged) {
+            candidate.copy(sharedSettingsUpdatedAtMs = currentTimeMillis())
+        } else {
+            candidate
+        }
         _appSettings.value = updated
         tmdbClient.language = updated.language
-        runCatching {
-            val serialized = StremioAddonClient.DefaultStremioJson.encodeToString(
-                KelpAppSettings.serializer(),
-                updated
-            )
-            storage.putCachedMetadata("kelp_app_settings", serialized, ttlMillis = 3650L * 24 * 3600 * 1000)
+        persistSettings(updated)
+        if (sharedChanged) {
+            syncCoordinator.scheduleAutoSync()
         }
         if (previous.language != updated.language) {
             refreshDiscoveryFeeds()
@@ -1291,8 +1418,10 @@ class KelpAppController(
             type = LiveTvSourceType.M3U
         )
         val updatedSources = _liveTvState.value.sources + source
+        liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
+        syncCoordinator.scheduleAutoSync()
         refreshAllLiveTvSources()
     }
 
@@ -1317,8 +1446,10 @@ class KelpAppController(
             password = trimmedPass
         )
         val updatedSources = _liveTvState.value.sources + source
+        liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
+        syncCoordinator.scheduleAutoSync()
         refreshAllLiveTvSources()
     }
 
@@ -1333,15 +1464,21 @@ class KelpAppController(
             type = LiveTvSourceType.EPG
         )
         val updatedSources = _liveTvState.value.sources + source
+        liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
+        syncCoordinator.scheduleAutoSync()
         refreshAllLiveTvSources()
     }
 
     fun removeLiveTvSource(sourceId: String) {
         val updatedSources = _liveTvState.value.sources.filterNot { it.id == sourceId }
+        val now = currentTimeMillis()
+        liveTvSourcesUpdatedAtMs = now
+        storage.recordSyncTombstone(SyncEntityType.LIVE_TV_SOURCE, "", sourceId, now)
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
+        syncCoordinator.scheduleAutoSync()
         if (updatedSources.isEmpty()) {
             _liveTvState.value = _liveTvState.value.copy(
                 channels = emptyList(),
@@ -1878,6 +2015,7 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         liveTvJob?.cancel()
+        runCatching { syncCoordinator.shutdown() }
         runCatching { offlineManager.shutdown() }
         runCatching { playerBackend.release() }
         runCatching { discordRpc.clearActivity() }
@@ -1932,6 +2070,30 @@ class KelpAppController(
         storage.selectProfile(profile.id)
     }
 
+    fun updateActiveProfile(name: String, isKids: Boolean) {
+        val current = storage.activeProfile.value
+        val trimmed = name.trim().ifBlank { current.name }
+        if (trimmed == current.name && isKids == current.isKids) return
+        storage.saveProfile(current.copy(name = trimmed, isKids = isKids))
+    }
+
+    fun completeOnboarding() {
+        _showOnboarding.value = false
+        runCatching {
+            storage.putCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY, "1", ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
+        persistSettings(_appSettings.value)
+        if (syncCoordinator.config.value.isConfigured) {
+            syncCoordinator.scheduleAutoSync(delayMs = 500L)
+        }
+        refreshDiscoveryFeeds()
+    }
+
+    fun restartOnboarding() {
+        _isSettingsOpen.value = false
+        _showOnboarding.value = true
+    }
+
     fun moveHomeWidget(index: Int, delta: Int) {
         val list = _homeWidgets.value.toMutableList()
         val target = index + delta
@@ -1970,6 +2132,10 @@ class KelpAppController(
         _homeWidgets.value = defaultHomeWidgets()
         _isSettingsOpen.value = false
         _screenRoute.value = AppScreenRoute.WELCOME
+        _showOnboarding.value = true
+        runCatching {
+            storage.putCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY, "0", ttlMillis = 3650L * 24 * 3600 * 1000)
+        }
     }
 
     fun exportHistoryToTrakt() {
@@ -1982,6 +2148,8 @@ class KelpAppController(
     }
 
     companion object {
+        private const val ONBOARDING_COMPLETED_CACHE_KEY = "kelp_onboarding_completed_v1"
+
         fun defaultHomeWidgets(): List<HomeWidgetConfig> = listOf(
             HomeWidgetConfig(id = "hero", title = "Hlavní Hero banner", dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.HERO),
             HomeWidgetConfig(id = "up_next", title = "Pokračovat ve sledování", dataSource = DataSourceType.UP_NEXT, visualType = WidgetVisualType.LANDSCAPE_LIST),
