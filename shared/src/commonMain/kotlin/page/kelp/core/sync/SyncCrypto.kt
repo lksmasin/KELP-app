@@ -4,6 +4,7 @@ import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.Json
 import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.platform.aesGcmDecrypt
 import page.kelp.core.platform.aesGcmEncrypt
 import page.kelp.core.platform.currentTimeMillis
@@ -74,7 +75,7 @@ object SyncCrypto {
     fun deriveVaultMaterial(syncKeyBase64Url: String): SyncVaultMaterial {
         val trimmed = syncKeyBase64Url.trim()
         val keyBytes = b64.decode(trimmed)
-        require(keyBytes.size == 32) { "Synchronizační klíč musí mít 256 bitů (32 bajtů)." }
+        require(keyBytes.size == 32) { KelpI18n.current.syncCryptoErrKeyLen }
 
         val vaultId = sha256Hex("kelp-sync-v1:vault:$trimmed").take(32)
         val authToken = sha256Hex("kelp-sync-v1:auth:$trimmed")
@@ -121,7 +122,7 @@ object SyncCrypto {
         envelope: EncryptedSyncEnvelope,
         material: SyncVaultMaterial
     ): KelpSyncDocument {
-        require(envelope.vaultId == material.vaultId) { "Vault ID nesouhlasí" }
+        require(envelope.vaultId == material.vaultId) { KelpI18n.current.syncCryptoErrVaultMismatch }
         val iv96 = b64.decode(envelope.ivBase64Url)
         val ciphertext = b64.decode(envelope.ciphertextBase64Url)
         val aad = "${material.vaultId}:${envelope.deviceId}".encodeToByteArray()
@@ -157,7 +158,7 @@ object SyncCrypto {
         envelope: EncryptedRemoteOpenEnvelope,
         material: SyncVaultMaterial
     ): RemoteOpenCommand {
-        require(envelope.vaultId == material.vaultId) { "Vault ID nesouhlasí" }
+        require(envelope.vaultId == material.vaultId) { KelpI18n.current.syncCryptoErrVaultMismatch }
         val iv96 = b64.decode(envelope.ivBase64Url)
         val ciphertext = b64.decode(envelope.ciphertextBase64Url)
         val aad = "remote-open:${material.vaultId}".encodeToByteArray()
@@ -170,7 +171,7 @@ object SyncCrypto {
         shortCode: String
     ): EncryptedShortPairDrop {
         val norm = normalizeShortPairCode(shortCode)
-        require(norm.length == 6) { "Párovací kód musí mít 6 znaků." }
+        require(norm.length == 6) { KelpI18n.current.syncCryptoErrCodeLen }
         val key = sha256Bytes("kelp-pair-v1:enc:$norm".encodeToByteArray())
         val iv96 = generateSecureRandomBytes(12)
         val plaintext = json.encodeToString(SyncPairingInfo.serializer(), info).encodeToByteArray()
@@ -220,7 +221,7 @@ object SyncCrypto {
     fun parsePairingInput(rawInput: String): ParsedPairingInput {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) {
-            return ParsedPairingInput.Invalid("Zadejte párovací kód nebo naskenujte QR kód.")
+            return ParsedPairingInput.Invalid(KelpI18n.current.syncCryptoErrEmptyInput)
         }
 
         if (trimmed.startsWith("kelp://pair?", ignoreCase = true)) {
@@ -233,7 +234,7 @@ object SyncCrypto {
             val key = params["key"]?.trim().orEmpty()
             val validKey = runCatching { b64.decode(key).size == 32 }.getOrDefault(false)
             if (!validKey) {
-                return ParsedPairingInput.Invalid("Neplatný šifrovací klíč v QR kódu.")
+                return ParsedPairingInput.Invalid(KelpI18n.current.syncCryptoErrInvalidQrKey)
             }
             val relay = params["relay"]?.trim()?.takeIf { it.isNotBlank() } ?: SyncConfig.DEFAULT_RELAY_BASE_URL
             val host = params["host"]?.trim()?.takeIf { it.isNotBlank() }
@@ -267,6 +268,6 @@ object SyncCrypto {
             return ParsedPairingInput.ShortRelayCode(normalizedShort)
         }
 
-        return ParsedPairingInput.Invalid("Nerozpoznaný párovací kód. Použijte QR kód, 6znakový kód nebo 256bitový klíč.")
+        return ParsedPairingInput.Invalid(KelpI18n.current.syncCryptoErrUnrecognized)
     }
 }

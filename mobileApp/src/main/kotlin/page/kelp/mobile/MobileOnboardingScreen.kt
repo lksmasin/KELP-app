@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.AppProfile
 import page.kelp.core.onboarding.OnboardingCatalogData
 import page.kelp.core.onboarding.OnboardingStep
@@ -72,6 +74,7 @@ fun MobileOnboardingScreen(
     onOpenQrScanner: () -> Unit,
     onFinished: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val settings by controller.appSettings.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
@@ -167,7 +170,7 @@ fun MobileOnboardingScreen(
                 }
 
                 Text(
-                    text = "Přeskočit",
+                    text = s.commonSkip,
                     color = MobilePalette.TextSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -196,13 +199,13 @@ fun MobileOnboardingScreen(
                         KelpBrandLogo(height = 46.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = currentStep.title,
+                                text = currentStep.localizedTitle(s),
                                 color = Color.White,
                                 fontSize = 28.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = currentStep.subtitle,
+                                text = currentStep.localizedSubtitle(s),
                                 color = MobilePalette.TextSecondary,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp
@@ -212,18 +215,18 @@ fun MobileOnboardingScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             MobileOnboardingFeatureCard(
                                 icon = KelpIconType.EXTENSION_ADDON,
-                                title = "Otevřené protokoly a zdroje",
-                                subtitle = "Doplňky Stremio v3, JSON manifesty, WebDAV a Živá TV (M3U / Xtream / EPG)."
+                                title = s.onboardingFeatSourcesTitleMobile,
+                                subtitle = s.onboardingFeatSourcesDescMobile
                             )
                             MobileOnboardingFeatureCard(
                                 icon = KelpIconType.SYNC,
-                                title = "Šifrovaná synchronizace bez účtu",
-                                subtitle = "Propojte telefon, Android TV i počítač přes QR kód — funguje v LAN i na cestách."
+                                title = s.onboardingFeatSyncTitleMobile,
+                                subtitle = s.onboardingFeatSyncDescMobile
                             )
                             MobileOnboardingFeatureCard(
                                 icon = KelpIconType.PLAY,
-                                title = "Nativní přehrávač a offline režim",
-                                subtitle = "Gesta, Obraz v obraze (PiP), titulky a stahování na pozadí na cesty."
+                                title = s.onboardingFeatPlayerTitleMobile,
+                                subtitle = s.onboardingFeatPlayerDescMobile
                             )
                         }
                     }
@@ -234,7 +237,7 @@ fun MobileOnboardingScreen(
                         // Language selection
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Jazyk katalogu a metadat",
+                                text = s.onboardingLanguageHeading,
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -256,6 +259,9 @@ fun MobileOnboardingScreen(
                         }
 
                         // Profile live preview card
+                        val previewName = profileName.takeIf { it.isNotBlank() }?.let {
+                            if (KelpI18n.isDefaultMainProfileName(it)) s.profileMainDefault else it
+                        } ?: s.profileMainDefault
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -268,14 +274,14 @@ fun MobileOnboardingScreen(
                         ) {
                             MobileProfileAvatarSquare(
                                 profile = activeProfile.copy(
-                                    name = profileName.ifBlank { activeProfile.name },
+                                    name = previewName,
                                     isKids = profileIsKids
                                 ),
                                 size = 48.dp
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = profileName.ifBlank { "Hlavní profil" },
+                                    text = previewName,
                                     color = Color.White,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
@@ -283,7 +289,7 @@ fun MobileOnboardingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = (if (profileIsKids) "Dětský profil" else "Standardní profil") +
+                                    text = (if (profileIsKids) s.profileKidsProfile else s.profileStandardProfile) +
                                         "  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}",
                                     color = MobilePalette.TextSecondary,
                                     fontSize = 12.sp
@@ -294,7 +300,7 @@ fun MobileOnboardingScreen(
                         // Profile name input
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Název profilu",
+                                text = s.onboardingProfileNameHeading,
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -302,19 +308,19 @@ fun MobileOnboardingScreen(
                             MobileOnboardingTextField(
                                 value = profileName,
                                 onValueChange = { profileName = it },
-                                placeholder = "Např. Lukáš, Obývák, Rodina…"
+                                placeholder = s.onboardingProfileNamePlaceholderMobile
                             )
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OnboardingCatalogData.profileNamePresets.forEach { preset ->
+                                OnboardingCatalogData.localizedProfileNamePresets(s).forEach { preset ->
                                     MobilePill(
                                         text = preset,
                                         selected = profileName.equals(preset, ignoreCase = true),
                                         onClick = {
                                             profileName = preset
-                                            if (preset == "Děti") profileIsKids = true
+                                            if (preset == s.onboardingProfilePresetKids) profileIsKids = true
                                         }
                                     )
                                 }
@@ -333,9 +339,9 @@ fun MobileOnboardingScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Dětský profil", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(s.profileKidsProfile, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Oddělená knihovna a zelený profilový avatar.",
+                                    s.onboardingKidsProfileDesc,
                                     color = MobilePalette.TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -373,14 +379,14 @@ fun MobileOnboardingScreen(
                             ) {
                                 KelpIcon(icon = KelpIconType.EXTENSION_ADDON, color = Color.White, size = 16.dp)
                                 Text(
-                                    "Přidat doplněk z URL",
+                                    s.settingsInstallAddonUrl,
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
-                                "Zadejte adresu manifest.json (Stremio v3) nebo addon.json (KELP).",
+                                s.onboardingInstallAddonDescMobile,
                                 color = MobilePalette.TextSecondary,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp
@@ -392,7 +398,7 @@ fun MobileOnboardingScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 MobileSecondaryButton(
-                                    text = "Vložit",
+                                    text = s.commonPaste,
                                     icon = KelpIconType.PASTE,
                                     onClick = {
                                         val pasted = clipboardManager.getText()?.text.orEmpty().trim()
@@ -405,15 +411,15 @@ fun MobileOnboardingScreen(
                                         val url = addonUrlInput.trim()
                                         if (url.isBlank() || isInstallingAddon) return@Surface
                                         isInstallingAddon = true
-                                        sourceStatusMessage = "Ověřuji a instaluji doplněk…"
+                                        sourceStatusMessage = s.settingsAddonVerifyingAndInstalling
                                         controller.scope.launch {
                                             runCatching {
                                                 controller.addonRegistry.installAddonAutoDetectFromUrl(url)
                                             }.onSuccess { entry ->
                                                 addonUrlInput = ""
-                                                sourceStatusMessage = "Doplněk „${entry.manifest.name}“ byl úspěšně nainstalován."
+                                                sourceStatusMessage = s.settingsAddonInstalledToast(entry.manifest.name)
                                             }.onFailure { err ->
-                                                sourceStatusMessage = "Instalace selhala: ${err.message ?: "neplatná adresa"}"
+                                                sourceStatusMessage = s.settingsAddonInstallError(err.message ?: s.playerErrInvalidAddress)
                                             }
                                             isInstallingAddon = false
                                         }
@@ -438,7 +444,7 @@ fun MobileOnboardingScreen(
                                             KelpIcon(icon = KelpIconType.PLUS, color = Color.Black, size = 15.dp)
                                         }
                                         Text(
-                                            text = if (isInstallingAddon) "Instaluji…" else "Nainstalovat",
+                                            text = if (isInstallingAddon) s.commonInstalling else s.commonInstall,
                                             color = Color.Black,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
@@ -467,14 +473,14 @@ fun MobileOnboardingScreen(
                             ) {
                                 KelpIcon(icon = KelpIconType.LIVE_TV, color = Color.White, size = 16.dp)
                                 Text(
-                                    text = "Přidat Živou TV (M3U playlist)",
+                                    text = s.onboardingAddLiveTvM3u,
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = if (showM3uField) "Skrýt" else "Rozbalit",
+                                    text = if (showM3uField) s.commonHide else s.commonExpand,
                                     color = MobilePalette.TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -487,7 +493,7 @@ fun MobileOnboardingScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     MobileSecondaryButton(
-                                        text = "Vložit",
+                                        text = s.commonPaste,
                                         icon = KelpIconType.PASTE,
                                         onClick = {
                                             val pasted = clipboardManager.getText()?.text.orEmpty().trim()
@@ -496,14 +502,14 @@ fun MobileOnboardingScreen(
                                         height = 38.dp
                                     )
                                     MobilePrimaryButton(
-                                        text = "Přidat M3U",
+                                        text = s.liveTvAddM3uShort,
                                         icon = KelpIconType.PLUS,
                                         onClick = {
                                             val url = m3uUrlInput.trim()
                                             if (url.isNotBlank()) {
                                                 controller.addLiveTvM3uSource(name = "M3U Playlist", urlOrPath = url)
                                                 m3uUrlInput = ""
-                                                sourceStatusMessage = "Zdroj Živé TV byl přidán."
+                                                sourceStatusMessage = s.onboardingLiveTvAddedToast
                                             }
                                         },
                                         height = 38.dp,
@@ -521,7 +527,9 @@ fun MobileOnboardingScreen(
                         if (installedAddons.isNotEmpty() || liveTvState.sources.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Přidané zdroje (${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)})",
+                                    text = s.onboardingAddedSourcesHeading(
+                                        OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)
+                                    ),
                                     color = MobilePalette.TextSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -529,13 +537,13 @@ fun MobileOnboardingScreen(
                                 installedAddons.forEach { entry ->
                                     MobileOnboardingAddedRow(
                                         title = entry.manifest.name,
-                                        subtitle = "Doplněk  •  v${entry.manifest.version}"
+                                        subtitle = s.onboardingAddonVersionSub(entry.manifest.version)
                                     )
                                 }
                                 liveTvState.sources.forEach { src ->
                                     MobileOnboardingAddedRow(
                                         title = src.name,
-                                        subtitle = "Živá TV  •  ${src.type.name}"
+                                        subtitle = "${s.navLiveTv}  •  ${src.type.name}"
                                     )
                                 }
                             }
@@ -547,7 +555,7 @@ fun MobileOnboardingScreen(
 
                         // Primary phone superpower: CameraX + ZXing QR scanner
                         MobilePrimaryButton(
-                            text = "Naskenovat QR kód z TV nebo PC",
+                            text = s.syncScanQrFromTvPc,
                             icon = KelpIconType.QR_SCAN,
                             onClick = onOpenQrScanner,
                             height = 48.dp,
@@ -565,7 +573,7 @@ fun MobileOnboardingScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                "Zadat 6znakový párovací kód nebo odkaz",
+                                s.onboardingEnterCodeOrLinkMobile,
                                 color = Color.White,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
@@ -573,11 +581,11 @@ fun MobileOnboardingScreen(
                             MobileOnboardingTextField(
                                 value = pairCodeInput,
                                 onValueChange = { pairCodeInput = it },
-                                placeholder = "Např. K7P-9M2 nebo kelp://pair?…"
+                                placeholder = s.syncPairInputPlaceholder
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 MobileSecondaryButton(
-                                    text = "Vložit",
+                                    text = s.commonPaste,
                                     icon = KelpIconType.PASTE,
                                     onClick = {
                                         val pasted = clipboardManager.getText()?.text.orEmpty().trim()
@@ -586,7 +594,7 @@ fun MobileOnboardingScreen(
                                     height = 40.dp
                                 )
                                 MobileSecondaryButton(
-                                    text = "Spárovat",
+                                    text = s.syncPairActionBtn,
                                     icon = KelpIconType.LINK,
                                     onClick = {
                                         val input = pairCodeInput.trim()
@@ -619,7 +627,7 @@ fun MobileOnboardingScreen(
                             ) {
                                 KelpIcon(icon = KelpIconType.QR_CODE, color = Color.White, size = 16.dp)
                                 Text(
-                                    text = if (syncConfig.isConfigured) "Synchronizace je aktivní" else "Vytvořit novou synchronizační skupinu",
+                                    text = if (syncConfig.isConfigured) s.syncActiveBanner else s.onboardingCreateNewSyncGroup,
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
@@ -633,11 +641,11 @@ fun MobileOnboardingScreen(
 
                             if (!syncConfig.isConfigured) {
                                 MobileSecondaryButton(
-                                    text = "Zapnout a zobrazit QR / kód pro TV",
+                                    text = s.onboardingEnableShowQrMobile,
                                     icon = KelpIconType.SYNC,
                                     onClick = {
                                         controller.syncCoordinator.enableNewSyncGroup()
-                                        syncFeedbackMessage = "Synchronizace zapnuta. Nyní můžete spárovat TV nebo PC."
+                                        syncFeedbackMessage = s.syncStatusEnabledMobileOnboarding
                                     },
                                     height = 40.dp,
                                     modifier = Modifier.fillMaxWidth()
@@ -682,7 +690,7 @@ fun MobileOnboardingScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     MobileSecondaryButton(
-                                        text = "Vygenerovat kód",
+                                        text = s.syncGenerateCodeShort,
                                         icon = KelpIconType.KEY,
                                         onClick = {
                                             controller.syncCoordinator.generateShortPairCode { _, msg ->
@@ -693,7 +701,7 @@ fun MobileOnboardingScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     MobileSecondaryButton(
-                                        text = "Synchronizovat",
+                                        text = s.syncNowShort,
                                         icon = KelpIconType.REFRESH,
                                         onClick = { controller.syncCoordinator.syncNow() },
                                         height = 38.dp
@@ -701,7 +709,7 @@ fun MobileOnboardingScreen(
                                 }
                                 if (syncPeers.isNotEmpty()) {
                                     Text(
-                                        text = "Spárovaná zařízení: ${syncPeers.joinToString(", ") { it.name }}",
+                                        text = s.syncPairedDevicesInline(syncPeers.joinToString(", ") { it.name }),
                                         color = MobilePalette.TextSecondary,
                                         fontSize = 12.sp
                                     )
@@ -715,12 +723,15 @@ fun MobileOnboardingScreen(
 
                         // Compact setup summary
                         val syncBadge = when {
-                            syncStatus.runState == SyncRunState.SYNCING -> "Synchronizuji…"
-                            syncConfig.isConfigured -> "Synchronizace aktivní"
-                            else -> "Bez synchronizace"
+                            syncStatus.runState == SyncRunState.SYNCING -> s.syncSyncing
+                            syncConfig.isConfigured -> s.syncActive
+                            else -> s.syncWithoutSync
                         }
+                        val summaryProfileName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+                            s.profileMainDefault
+                        } else activeProfile.name
                         Text(
-                            text = "${activeProfile.name}  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)}  •  $syncBadge",
+                            text = "$summaryProfileName  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)}  •  $syncBadge",
                             color = MobilePalette.TextMuted,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center,
@@ -743,7 +754,7 @@ fun MobileOnboardingScreen(
                 when (currentStep) {
                     OnboardingStep.WELCOME -> {
                         MobilePrimaryButton(
-                            text = "Začít nové nastavení",
+                            text = s.onboardingStartNewSetup,
                             icon = KelpIconType.ARROW_RIGHT,
                             onClick = {
                                 enteredSyncDirectly = false
@@ -753,7 +764,7 @@ fun MobileOnboardingScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         MobileSecondaryButton(
-                            text = "Už mám KELP na jiném zařízení",
+                            text = s.onboardingAlreadyHaveKelp,
                             icon = KelpIconType.QR_SCAN,
                             onClick = {
                                 enteredSyncDirectly = true
@@ -767,13 +778,13 @@ fun MobileOnboardingScreen(
                     OnboardingStep.PROFILE_LANGUAGE -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             MobileSecondaryButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 onClick = navigateBack,
                                 height = 46.dp
                             )
                             MobilePrimaryButton(
-                                text = "Pokračovat",
+                                text = s.commonContinue,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 onClick = {
                                     controller.updateActiveProfile(profileName, profileIsKids)
@@ -789,13 +800,13 @@ fun MobileOnboardingScreen(
                         val hasAnySource = installedAddons.isNotEmpty() || liveTvState.sources.isNotEmpty()
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             MobileSecondaryButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 onClick = navigateBack,
                                 height = 46.dp
                             )
                             MobilePrimaryButton(
-                                text = if (hasAnySource) "Pokračovat" else "Pokračovat bez doplňků",
+                                text = if (hasAnySource) s.commonContinue else s.onboardingContinueWithoutAddons,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 onClick = { currentStep = OnboardingStep.SYNC_PAIR },
                                 height = 46.dp,
@@ -807,13 +818,13 @@ fun MobileOnboardingScreen(
                     OnboardingStep.SYNC_PAIR -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             MobileSecondaryButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 onClick = navigateBack,
                                 height = 46.dp
                             )
                             MobilePrimaryButton(
-                                text = "Spustit KELP",
+                                text = s.onboardingLaunchKelp,
                                 icon = KelpIconType.CHECK,
                                 onClick = {
                                     controller.completeOnboarding()
@@ -832,22 +843,23 @@ fun MobileOnboardingScreen(
 
 @Composable
 private fun MobileOnboardingStepHeader(step: OnboardingStep) {
+    val s = LocalKelpStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "KROK ${step.stepNumber} ZE ${OnboardingStep.TOTAL_STEPS}",
+            text = s.onboardingStepCounterUpper(step.stepNumber, OnboardingStep.TOTAL_STEPS),
             color = MobilePalette.TextMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp
         )
         Text(
-            text = step.title,
+            text = step.localizedTitle(s),
             color = Color.White,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = step.subtitle,
+            text = step.localizedSubtitle(s),
             color = MobilePalette.TextSecondary,
             fontSize = 13.sp,
             lineHeight = 19.sp

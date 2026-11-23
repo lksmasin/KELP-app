@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.ui.AppScreenRoute
 import page.kelp.ui.KelpAppController
@@ -59,6 +61,11 @@ fun KelpTvRootApp(
     val settings by controller.appSettings.collectAsState()
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
+    val strings = remember(settings.language) { KelpI18n.stringsFor(settings.language) }
+
+    LaunchedEffect(settings.language) {
+        KelpI18n.setLanguageCode(settings.language)
+    }
 
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
@@ -76,7 +83,7 @@ fun KelpTvRootApp(
             episode = cmd.episodeNumber,
             autoOpenStreamDialog = cmd.autoOpenStreams
         )
-        remoteOpenToast = "Otevřeno z „${cmd.senderDeviceName}“: ${cmd.summary.title}"
+        remoteOpenToast = strings.syncRemoteOpenedToast(cmd.senderDeviceName, cmd.summary.title)
     }
     LaunchedEffect(remoteOpenToast) {
         if (remoteOpenToast != null) {
@@ -122,6 +129,7 @@ fun KelpTvRootApp(
         }
 
         CompositionLocalProvider(
+            LocalKelpStrings provides strings,
             LocalUiScaleDiagnostics provides scaleDiag,
             LocalDensity provides overriddenDensity
         ) {

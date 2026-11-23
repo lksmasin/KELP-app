@@ -10,15 +10,24 @@ import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.WatchedItem
 
 @Serializable
-enum class SyncPlatformKind(val displayLabel: String) {
+enum class SyncPlatformKind {
     @SerialName("ANDROID_TV")
-    ANDROID_TV("Android TV"),
+    ANDROID_TV,
 
     @SerialName("ANDROID_MOBILE")
-    ANDROID_MOBILE("Android telefon"),
+    ANDROID_MOBILE,
 
     @SerialName("DESKTOP")
-    DESKTOP("Desktop");
+    DESKTOP;
+
+    fun localizedLabel(strings: page.kelp.core.i18n.KelpStrings = page.kelp.core.i18n.KelpI18n.current): String = when (this) {
+        ANDROID_TV -> strings.syncPlatformTv
+        ANDROID_MOBILE -> strings.syncPlatformMobile
+        DESKTOP -> strings.syncPlatformDesktop
+    }
+
+    val displayLabel: String
+        get() = localizedLabel()
 
     companion object {
         fun fromWireName(raw: String?): SyncPlatformKind = when (raw?.uppercase()) {
@@ -186,7 +195,7 @@ enum class SyncRunState {
 
 data class SyncStatusUiState(
     val runState: SyncRunState = SyncRunState.DISABLED,
-    val statusText: String = "Synchronizace je vypnutá",
+    val statusText: String = page.kelp.core.i18n.KelpI18n.current.syncDisabled,
     val lastSyncEpochMs: Long = 0L,
     val lanPort: Int = 0,
     val lanIps: List<String> = emptyList(),

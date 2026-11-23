@@ -69,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.i18n.kelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
@@ -128,6 +129,7 @@ fun TvPlayerScreen(
     controller: KelpAppController,
     stream: ResolvedStream
 ) {
+    val s = kelpStrings()
     val playerState by controller.playerBackend.state.collectAsState()
     val settings by controller.appSettings.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
@@ -296,20 +298,20 @@ fun TvPlayerScreen(
     }
 
     val resizeModeLabel = when (resizeMode) {
-        RESIZE_MODE_ZOOM -> "Vyplnit (ořez)"
-        RESIZE_MODE_FILL -> "Roztáhnout"
-        else -> "Přizpůsobit"
+        RESIZE_MODE_ZOOM -> s.playerResizeFillCrop
+        RESIZE_MODE_FILL -> s.playerResizeStretch
+        else -> s.playerResizeFit
     }
 
     // Compute chapter markers along the timeline (prefers real chapters from container/IntroDB)
-    val chapters = remember(playerState.durationMs, playerState.chapters) {
+    val chapters = remember(playerState.durationMs, playerState.chapters, s) {
         val dur = playerState.durationMs
         if (playerState.chapters.isNotEmpty() && dur > 0L) {
             playerState.chapters.mapIndexed { idx, ch ->
                 val startMs = (ch.startSeconds * 1000.0).toLong().coerceIn(0L, dur)
                 TvPlayerChapter(
                     index = idx + 1,
-                    title = ch.title.ifBlank { "Kapitola ${idx + 1}" },
+                    title = ch.title.ifBlank { s.playerChapterNumber(idx + 1) },
                     startMs = startMs,
                     fraction = (startMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 )
@@ -323,7 +325,7 @@ fun TvPlayerScreen(
                 val start = idx * stepMs
                 TvPlayerChapter(
                     index = idx + 1,
-                    title = "Kapitola ${idx + 1}",
+                    title = s.playerChapterNumber(idx + 1),
                     startMs = start,
                     fraction = (start.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 )
@@ -339,7 +341,8 @@ fun TvPlayerScreen(
         playerState.isPlaying,
         isTvEpisode,
         currentSeason,
-        currentEpisode
+        currentEpisode,
+        s
     ) {
         buildList {
             add(
@@ -355,7 +358,7 @@ fun TvPlayerScreen(
             add(
                 TvBottomControlItem(
                     id = "play_pause",
-                    label = if (playerState.isPlaying) "Pauza" else "Přehrát",
+                    label = if (playerState.isPlaying) s.playerPause else s.playerPlay,
                     icon = if (playerState.isPlaying) KelpIconType.PAUSE else KelpIconType.PLAY,
                     onClick = {
                         controller.playerBackend.togglePlayPause()
@@ -375,7 +378,7 @@ fun TvPlayerScreen(
             add(
                 TvBottomControlItem(
                     id = "stop",
-                    label = "Stop",
+                    label = s.playerStop,
                     icon = KelpIconType.STOP,
                     onClick = {
                         controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
@@ -386,7 +389,7 @@ fun TvPlayerScreen(
                 add(
                     TvBottomControlItem(
                         id = "episodes",
-                        label = "Díly",
+                        label = s.playerEpisodes,
                         icon = KelpIconType.SERIES,
                         onClick = {
                             activeModal = TvPlayerModal.EPISODES
@@ -397,7 +400,7 @@ fun TvPlayerScreen(
             add(
                 TvBottomControlItem(
                     id = "options",
-                    label = "Možnosti přehrávače",
+                    label = s.playerOptions,
                     icon = KelpIconType.SLIDERS,
                     onClick = {
                         activeModal = TvPlayerModal.OPTIONS
@@ -549,7 +552,7 @@ fun TvPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     Text(
-                        text = playerState.errorMessage ?: "Chyba přehrávání",
+                        text = playerState.errorMessage ?: s.playerPlaybackError,
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -560,7 +563,7 @@ fun TvPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TvPlayerPillButton(
-                            label = "Vybrat jiný stream",
+                            label = s.playerSelectOtherStream,
                             icon = KelpIconType.MOVIE,
                             dimmed = false,
                             onClick = {
@@ -584,7 +587,7 @@ fun TvPlayerScreen(
                                 }
                         )
                         TvPlayerPillButton(
-                            label = "Zpět",
+                            label = s.commonBack,
                             icon = KelpIconType.ARROW_LEFT,
                             dimmed = false,
                             onClick = { controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode) },
@@ -612,7 +615,7 @@ fun TvPlayerScreen(
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 Text(
-                    text = "Načítání streamu...",
+                    text = s.playerLoadingStream,
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
@@ -994,12 +997,12 @@ fun TvPlayerScreen(
             }
         }
 
-        // 4b. Foreground Floating "Přeskočit intro" Button & "Další díl" Card (rendered ABOVE the OSD gradient)
+        // 4b. Foreground Floating "Skip Intro" Button & "Up Next" Card (rendered ABOVE the OSD gradient)
         if (showSkipIntroButton && !showUpNextCard) {
             val skipLabel = if (activeIntro.title.equals("Recap", ignoreCase = true)) {
-                "Přeskočit shrnutí"
+                s.playerSkipRecap
             } else {
-                "Přeskočit intro"
+                s.playerSkipIntro
             }
             Box(
                 modifier = Modifier
@@ -1056,14 +1059,14 @@ fun TvPlayerScreen(
                     matched.sizeLabel.takeIf { it.isNotBlank() },
                     matched.sourceAddonName.takeIf { it.isNotBlank() }
                 ).joinToString("  •  ")
-                currentNextTarget.isSearchingStream -> "Hledám nejvhodnější stream (podle velikosti a kvality)…"
-                else -> "Vyberte stream ručně"
+                currentNextTarget.isSearchingStream -> s.playerSearchingBestNextStream
+                else -> s.playerSelectStreamManual
             }
 
             val playButtonLabel = if (isUpNextCountdownActive) {
-                "Přehrát (${upNextCountdownSec} s)"
+                s.playerNextEpisodeCountdown(upNextCountdownSec)
             } else {
-                "Přehrát další díl"
+                s.playerPlayNextEpisode
             }
 
             Column(
@@ -1081,14 +1084,14 @@ fun TvPlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "DALŠÍ DÍL  •  S${currentNextTarget.seasonNumber}, E${currentNextTarget.episodeNumber}",
+                    text = s.playerNextEpisodeHeader(currentNextTarget.seasonNumber, currentNextTarget.episodeNumber),
                     color = Color.White.copy(alpha = 0.76f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = currentNextTarget.episodeTitle?.takeIf { it.isNotBlank() }
-                        ?: "Epizoda ${currentNextTarget.episodeNumber}",
+                        ?: s.episodeNumberLabel(currentNextTarget.episodeNumber),
                     color = Color.White,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -1149,7 +1152,7 @@ fun TvPlayerScreen(
                     )
 
                     TvPlayerPillButton(
-                        label = "Jiný stream",
+                        label = s.playerOtherStream,
                         icon = KelpIconType.SLIDERS,
                         dimmed = false,
                         onClick = {
@@ -1194,7 +1197,7 @@ fun TvPlayerScreen(
 
                     if (isUpNextCountdownActive) {
                         TvPlayerPillButton(
-                            label = "Zrušit",
+                            label = s.commonCancel,
                             icon = KelpIconType.CLOSE,
                             dimmed = false,
                             onClick = {
@@ -1239,10 +1242,10 @@ fun TvPlayerScreen(
         if (activeModal != TvPlayerModal.NONE) {
             val watchedItems by controller.storage.watchedItems.collectAsState()
             val modalTitle = when (activeModal) {
-                TvPlayerModal.AUDIO -> "Zvuková stopa"
-                TvPlayerModal.SUBTITLES -> "Titulky"
-                TvPlayerModal.EPISODES -> "Díly (${currentSeason}. série)"
-                TvPlayerModal.OPTIONS -> "Možnosti přehrávače"
+                TvPlayerModal.AUDIO -> s.playerAudioTrack
+                TvPlayerModal.SUBTITLES -> s.playerSubtitles
+                TvPlayerModal.EPISODES -> s.playerEpisodesModalTitle(currentSeason)
+                TvPlayerModal.OPTIONS -> s.playerOptions
                 TvPlayerModal.NONE -> ""
             }
 
@@ -1261,7 +1264,8 @@ fun TvPlayerScreen(
                 resizeModeLabel,
                 settings.autoFrameRateEnabled,
                 chapters,
-                activeChapter
+                activeChapter,
+                s
             ) {
                 when (activeModal) {
                     TvPlayerModal.AUDIO -> {
@@ -1288,8 +1292,8 @@ fun TvPlayerScreen(
                             add(
                                 TvPlayerModalEntry(
                                     id = "sub_off",
-                                    title = "Vypnout titulky",
-                                    subtitle = "Bez zobrazení titulků",
+                                    title = s.playerSubtitlesOff,
+                                    subtitle = s.playerSubtitlesOffDesc,
                                     selected = playerState.selectedSubtitleIndex < 0,
                                     onSelect = {
                                         controller.playerBackend.selectSubtitleTrack(-1)
@@ -1326,8 +1330,8 @@ fun TvPlayerScreen(
                                 }
                                 val epStatusLabel = when {
                                     epProgress?.status == WatchedStatus.IN_PROGRESS && (epProgress.watchedDurationSeconds ?: 0) > 0 ->
-                                        "Rozkoukáno (${formatTvDurationMs((epProgress.watchedDurationSeconds ?: 0) * 1000L)})"
-                                    epProgress?.status == WatchedStatus.WATCHED -> "Zhlédnuto"
+                                        s.playerInProgressClock(formatTvDurationMs((epProgress.watchedDurationSeconds ?: 0) * 1000L))
+                                    epProgress?.status == WatchedStatus.WATCHED -> s.mediaWatched
                                     else -> null
                                 }
                                 val epRuntime = ep.runtime
@@ -1337,7 +1341,7 @@ fun TvPlayerScreen(
                                     }
                                     if (epRuntime != null && epRuntime > 0) {
                                         if (isNotEmpty()) append("  •  ")
-                                        append("$epRuntime min")
+                                        append(s.durationMinutes(epRuntime))
                                     }
                                     if (ep.overview.isNotBlank()) {
                                         if (isNotEmpty()) append("  •  ")
@@ -1346,7 +1350,7 @@ fun TvPlayerScreen(
                                 }
                                 TvPlayerModalEntry(
                                     id = "ep_${ep.seasonNumber}_${ep.episodeNumber}",
-                                    title = "E${ep.episodeNumber}  •  ${ep.name.ifBlank { "${ep.episodeNumber}. díl" }}",
+                                    title = "E${ep.episodeNumber}  •  ${ep.name.ifBlank { s.episodeNumberLabel(ep.episodeNumber) }}",
                                     subtitle = epSubtitle,
                                     selected = ep.episodeNumber == currentEpisode,
                                     onSelect = {
@@ -1362,8 +1366,8 @@ fun TvPlayerScreen(
                             listOf(
                                 TvPlayerModalEntry(
                                     id = "ep_next",
-                                    title = "Přehrát další díl (S$currentSeason, E${currentEpisode + 1})",
-                                    subtitle = "Vyhledat streamy pro následující epizodu",
+                                    title = s.playerPlayNextEpisodeTarget(currentSeason, currentEpisode + 1),
+                                    subtitle = s.playerSearchNextEpisodeStreams,
                                     selected = false,
                                     onSelect = {
                                         activeModal = TvPlayerModal.NONE
@@ -1379,8 +1383,8 @@ fun TvPlayerScreen(
                             add(
                                 TvPlayerModalEntry(
                                     id = "opt_aspect",
-                                    title = "Poměr stran obrazu: $resizeModeLabel",
-                                    subtitle = "Přepnout mezi Přizpůsobit, Vyplnit (ořez) a Roztáhnout",
+                                    title = s.playerAspectRatioTitle(resizeModeLabel),
+                                    subtitle = s.playerAspectRatioDesc,
                                     selected = false,
                                     onSelect = {
                                         val nextMode = when (resizeMode) {
@@ -1396,8 +1400,8 @@ fun TvPlayerScreen(
                             add(
                                 TvPlayerModalEntry(
                                     id = "opt_afr",
-                                    title = "Automatická snímková frekvence (AFR)",
-                                    subtitle = if (settings.autoFrameRateEnabled) "Zapnuto" else "Vypnuto",
+                                    title = s.playerAfrLabel,
+                                    subtitle = if (settings.autoFrameRateEnabled) s.commonOn else s.commonOff,
                                     selected = settings.autoFrameRateEnabled,
                                     onSelect = {
                                         controller.updateSettings { current ->
@@ -1409,7 +1413,7 @@ fun TvPlayerScreen(
                             add(
                                 TvPlayerModalEntry(
                                     id = "opt_change_stream",
-                                    title = "Vybrat jiný stream",
+                                    title = s.playerSelectOtherStream,
                                     subtitle = listOfNotNull(
                                         stream.resolution.takeIf { it.isNotBlank() },
                                         stream.codecs.takeIf { it.isNotBlank() },
@@ -1428,7 +1432,7 @@ fun TvPlayerScreen(
                                     TvPlayerModalEntry(
                                         id = "opt_chap_${chapter.index}",
                                         title = chapter.title,
-                                        subtitle = "Přeskočit na čas ${formatTvDurationMs(chapter.startMs)}",
+                                        subtitle = s.playerJumpToChapter(formatTvDurationMs(chapter.startMs)),
                                         selected = activeChapter?.index == chapter.index,
                                         onSelect = {
                                             controller.playerBackend.seekTo(chapter.startMs)
@@ -1483,7 +1487,7 @@ fun TvPlayerScreen(
                         )
 
                         TvPlayerPillButton(
-                            label = "Zavřít",
+                            label = s.commonClose,
                             icon = KelpIconType.CLOSE,
                             dimmed = false,
                             onClick = { activeModal = TvPlayerModal.NONE },
@@ -1514,7 +1518,7 @@ fun TvPlayerScreen(
                                 .padding(vertical = 32.dp)
                         ) {
                             Text(
-                                text = "Pro tento stream nejsou k dispozici žádné položky.",
+                                text = s.playerNoItemsForStream,
                                 color = Color.White.copy(alpha = 0.7f),
                                 fontSize = 14.sp
                             )
@@ -1551,7 +1555,7 @@ fun TvPlayerScreen(
                                     trailingContent = if (entry.selected) {
                                         {
                                             Text(
-                                                text = "Aktivní",
+                                                text = s.commonActive,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
                                             )

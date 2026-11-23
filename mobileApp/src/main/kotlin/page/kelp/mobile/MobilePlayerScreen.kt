@@ -68,6 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.core.player.ExoPlayerSurfaceBackend
 import page.kelp.core.player.PlatformVideoSurface
@@ -95,6 +96,7 @@ fun MobilePlayerScreen(
     onToggleOrientation: () -> Unit,
     onSetWindowBrightness: (Float) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val context = LocalContext.current
     val playerState by controller.playerBackend.state.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
@@ -235,7 +237,7 @@ fun MobilePlayerScreen(
                                     isHold2xActive = true
                                     controller.playerBackend.setPlaybackSpeed(2.0f)
                                     gestureHudIcon = KelpIconType.SPEED
-                                    gestureHudLabel = "2× rychlost"
+                                    gestureHudLabel = s.playerSpeed2x
                                 }
                             }
                         )
@@ -272,14 +274,14 @@ fun MobilePlayerScreen(
                                         brightnessLevel = (brightnessLevel - dragAmount.y / (h * 0.8f)).coerceIn(0.02f, 1.0f)
                                         onSetWindowBrightness(brightnessLevel)
                                         gestureHudIcon = KelpIconType.BRIGHTNESS
-                                        gestureHudLabel = "Jas ${(brightnessLevel * 100f).roundToInt()} %"
+                                        gestureHudLabel = s.playerBrightnessOverlay((brightnessLevel * 100f).roundToInt())
                                     }
                                     PlayerGestureAxis.VOLUME -> {
                                         startVol = (startVol - dragAmount.y / (h * 0.8f)).coerceIn(0f, 1f)
                                         val volIdx = (startVol * maxVol).roundToInt().coerceIn(0, maxVol)
                                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volIdx, 0)
                                         gestureHudIcon = if (volIdx == 0) KelpIconType.VOLUME_MUTE else KelpIconType.VOLUME
-                                        gestureHudLabel = "Hlasitost ${(startVol * 100f).roundToInt()} %"
+                                        gestureHudLabel = s.playerVolumeOverlay((startVol * 100f).roundToInt())
                                     }
                                     PlayerGestureAxis.SEEK -> {
                                         val deltaMs = (dragAmount.x / w * 90_000f).toLong()
@@ -306,12 +308,12 @@ fun MobilePlayerScreen(
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                 exoBackend?.setResizeMode(resizeMode)
                                 gestureHudIcon = KelpIconType.ASPECT_RATIO
-                                gestureHudLabel = "Vyplnit obrazovku"
+                                gestureHudLabel = s.playerResizeFillScreen
                             } else if (zoom < 0.92f && resizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT) {
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 exoBackend?.setResizeMode(resizeMode)
                                 gestureHudIcon = KelpIconType.ASPECT_RATIO
-                                gestureHudLabel = "Přizpůsobit"
+                                gestureHudLabel = s.playerResizeFit
                             }
                         }
                     }
@@ -381,7 +383,7 @@ fun MobilePlayerScreen(
             val isRecap = activeIntro.title.contains("recap", ignoreCase = true) ||
                 activeIntro.title.contains("shrnut", ignoreCase = true)
             MobilePrimaryButton(
-                text = if (isRecap) "Přeskočit shrnutí" else "Přeskočit intro",
+                text = if (isRecap) s.playerSkipRecap else s.playerSkipIntro,
                 icon = KelpIconType.SKIP_NEXT,
                 onClick = { controller.playerBackend.skipIntro() },
                 height = 40.dp,
@@ -409,7 +411,7 @@ fun MobilePlayerScreen(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("DALŠÍ DÍL", color = MobilePalette.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text(s.playerNextEpisodeUpper, color = MobilePalette.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = "$epTag  •  ${nxt.episodeTitle ?: nxt.summary.title}",
                     color = Color.White,
@@ -420,19 +422,19 @@ fun MobilePlayerScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     MobilePrimaryButton(
-                        text = if (settings.autoPlayNextEpisodeEnabled) "Přehrát (${upNextCountdown}s)" else "Přehrát",
+                        text = if (settings.autoPlayNextEpisodeEnabled) s.playerNextEpisodeCountdown(upNextCountdown) else s.playerPlay,
                         icon = KelpIconType.PLAY,
                         onClick = { controller.playNextEpisodeImmediate(currentSeason, currentEpisode) },
                         height = 38.dp,
                         modifier = Modifier.weight(1f)
                     )
                     MobileSecondaryButton(
-                        text = "Jiný stream",
+                        text = s.playerOtherStream,
                         onClick = { controller.openNextEpisodeStreamSelection(currentSeason, currentEpisode) },
                         height = 38.dp
                     )
                     MobileSecondaryButton(
-                        text = "Zrušit",
+                        text = s.commonCancel,
                         onClick = { upNextDismissed = true },
                         height = 38.dp
                     )
@@ -451,7 +453,7 @@ fun MobilePlayerScreen(
                 // Screen Lock mode: only Unlock button visible
                 Box(modifier = Modifier.fillMaxSize()) {
                     MobilePrimaryButton(
-                        text = "Odemknout",
+                        text = s.playerUnlock,
                         icon = KelpIconType.UNLOCK,
                         onClick = { isLocked = false },
                         height = 42.dp,
@@ -611,26 +613,26 @@ fun MobilePlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             MobilePill(
-                                text = "Rychlost ${playerState.playbackSpeed}×",
+                                text = s.playerSpeedChip("${playerState.playbackSpeed}"),
                                 selected = playerState.playbackSpeed != 1.0f,
                                 icon = KelpIconType.SPEED,
                                 onClick = { activeModal = MobilePlayerModal.SPEED }
                             )
                             MobilePill(
-                                text = "Audio",
+                                text = s.playerAudio,
                                 selected = false,
                                 icon = KelpIconType.AUDIO_WAVE,
                                 onClick = { activeModal = MobilePlayerModal.AUDIO }
                             )
                             MobilePill(
-                                text = "Titulky",
+                                text = s.playerSubtitles,
                                 selected = playerState.selectedSubtitleIndex >= 0,
                                 icon = KelpIconType.SUBTITLES,
                                 onClick = { activeModal = MobilePlayerModal.SUBTITLES }
                             )
                             if (selectedMedia?.type == MediaType.SERIES && detailState?.episodes?.isNotEmpty() == true) {
                                 MobilePill(
-                                    text = "Díly",
+                                    text = s.playerEpisodes,
                                     selected = false,
                                     icon = KelpIconType.TIMELINE_LIST,
                                     onClick = { activeModal = MobilePlayerModal.EPISODES }
@@ -650,9 +652,9 @@ fun MobilePlayerScreen(
                                     exoBackend?.setResizeMode(resizeMode)
                                     gestureHudIcon = KelpIconType.ASPECT_RATIO
                                     gestureHudLabel = when (resizeMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Vyplnit"
-                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Roztáhnout"
-                                        else -> "Přizpůsobit"
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> s.playerResizeFill
+                                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> s.playerResizeStretch
+                                        else -> s.playerResizeFit
                                     }
                                 }
                             )
@@ -676,11 +678,11 @@ fun MobilePlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     KelpIcon(icon = KelpIconType.WARNING, color = Color.White, size = 32.dp)
-                    Text("Přehrávání selhalo", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(s.playerPlaybackFailed, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Text(err, color = MobilePalette.TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MobilePrimaryButton(
-                            text = "Zavřít",
+                            text = s.commonClose,
                             onClick = { controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode) }
                         )
                     }
@@ -705,9 +707,9 @@ fun MobilePlayerScreen(
             ) {
                 when (activeModal) {
                     MobilePlayerModal.AUDIO -> {
-                        Text("Zvuková stopa", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(s.playerAudioTrack, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         if (playerState.audioTracks.isEmpty()) {
-                            Text("Žádné další zvukové stopy.", color = MobilePalette.TextSecondary, fontSize = 13.sp)
+                            Text(s.playerNoMoreAudioTracks, color = MobilePalette.TextSecondary, fontSize = 13.sp)
                         } else {
                             playerState.audioTracks.forEach { track ->
                                 MobileSheetActionRow(
@@ -725,9 +727,9 @@ fun MobilePlayerScreen(
                     }
 
                     MobilePlayerModal.SUBTITLES -> {
-                        Text("Titulky", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(s.playerSubtitles, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         MobileSheetActionRow(
-                            title = "Vypnuto",
+                            title = s.commonOff,
                             trailingIcon = if (playerState.selectedSubtitleIndex < 0) KelpIconType.CHECK else null,
                             onClick = {
                                 controller.playerBackend.selectSubtitleTrack(-1)
@@ -748,10 +750,10 @@ fun MobilePlayerScreen(
                     }
 
                     MobilePlayerModal.SPEED -> {
-                        Text("Rychlost přehrávání", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(s.playerPlaybackSpeed, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { spd ->
                             MobileSheetActionRow(
-                                title = if (spd == 1.0f) "1.0× (Normální)" else "${spd}×",
+                                title = if (spd == 1.0f) s.playerSpeedNormal else "${spd}×",
                                 trailingIcon = if (abs(playerState.playbackSpeed - spd) < 0.02f) KelpIconType.CHECK else null,
                                 onClick = {
                                     controller.playerBackend.setPlaybackSpeed(spd)
@@ -762,7 +764,7 @@ fun MobilePlayerScreen(
                     }
 
                     MobilePlayerModal.EPISODES -> {
-                        Text("Epizody • Série $currentSeason", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(s.playerEpisodesSheetTitle(currentSeason), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         val eps = detailState?.episodes.orEmpty()
                         LazyColumn(
                             modifier = Modifier.fillMaxHeight(0.55f),
@@ -771,7 +773,7 @@ fun MobilePlayerScreen(
                             itemsIndexed(eps, key = { idx, e -> "pl_ep_${e.episodeNumber}_$idx" }) { _, ep ->
                                 MobileSheetActionRow(
                                     title = "${ep.episodeNumber}. ${ep.name}",
-                                    subtitle = ep.runtime?.let { "$it min" },
+                                    subtitle = ep.runtime?.let { s.durationMinutes(it) },
                                     trailingIcon = if (ep.episodeNumber == currentEpisode) KelpIconType.PLAY else null,
                                     onClick = {
                                         activeModal = MobilePlayerModal.NONE

@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedType
@@ -87,6 +89,11 @@ fun KelpMobileRootApp(
         }
     }
 
+    val strings = remember(settings.language) { KelpI18n.stringsFor(settings.language) }
+    LaunchedEffect(settings.language) {
+        KelpI18n.setLanguageCode(settings.language)
+    }
+
     val isStreamPickerOpen = detailState?.showStreamSelectDialog == true
 
     // Handle incoming "Remote Open" pushed from another paired KELP device
@@ -101,7 +108,7 @@ fun KelpMobileRootApp(
             episode = cmd.episodeNumber,
             autoOpenStreamDialog = cmd.autoOpenStreams
         )
-        globalToast = "Otevřeno ze zařízení „${cmd.senderDeviceName}“: ${cmd.summary.title}"
+        globalToast = strings.syncRemoteOpenedMobileToast(cmd.senderDeviceName, cmd.summary.title)
     }
 
     LaunchedEffect(globalToast) {
@@ -126,7 +133,10 @@ fun KelpMobileRootApp(
             )
         }
 
-        CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+        CompositionLocalProvider(
+            LocalDensity provides effectiveDensity,
+            LocalKelpStrings provides strings
+        ) {
             BackHandler(
                 enabled = showQrScanner ||
                     (!showOnboarding && (
@@ -178,7 +188,7 @@ fun KelpMobileRootApp(
                         onOpenSyncSettings = { settingsPage = MobileSettingsPage.SYNC },
                         onTriggerQuickSync = {
                             controller.syncCoordinator.syncNow()
-                            globalToast = "Synchronizuji knihovnu a rozkoukané tituly…"
+                            globalToast = strings.syncSyncingLibraryBanner
                         }
                     ) { layoutClass, _ ->
                         when (activeTab) {

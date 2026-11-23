@@ -1,6 +1,8 @@
 package page.kelp.ui
 
 import androidx.compose.runtime.compositionLocalOf
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -23,8 +25,17 @@ data class UiScaleDiagnostics(
     val effectivePercent: Int
         get() = (appliedDensityFactor * 100f).roundToInt()
 
+    fun summaryLabel(strings: KelpStrings = KelpI18n.current): String =
+        strings.uiScaleDiagnosticsSummary(
+            physW = physicalWidthPx,
+            physH = physicalHeightPx,
+            effectivePct = effectivePercent,
+            logW = logicalWidthDp,
+            logH = logicalHeightDp
+        )
+
     val summaryLabel: String
-        get() = "${physicalWidthPx}×${physicalHeightPx} • měřítko $effectivePercent % (${logicalWidthDp}×${logicalHeightDp} dp)"
+        get() = summaryLabel(KelpI18n.current)
 }
 
 val LocalUiScaleDiagnostics = compositionLocalOf<UiScaleDiagnostics?> { null }

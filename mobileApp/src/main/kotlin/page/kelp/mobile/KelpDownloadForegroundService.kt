@@ -19,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.OfflineDownloadLiveProgress
 import page.kelp.core.model.formatOfflineBytes
@@ -52,9 +53,10 @@ class KelpDownloadForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        val s = KelpI18n.current
         val initialNotification = buildNotification(
-            title = "KELP • Příprava offline obsahu…",
-            text = "Probíhá stahování na pozadí",
+            title = s.notifPreparingTitle,
+            text = s.notifBackgroundText,
             progressPercent = -1
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -99,7 +101,7 @@ class KelpDownloadForegroundService : Service() {
         val fraction = live?.fraction ?: primary.progressFraction
         val pct = (fraction * 100f).roundToInt().coerceIn(0, 100)
         val title = if (activeCount > 1) {
-            "${primary.displayTitle} (+${activeCount - 1} další)"
+            KelpI18n.current.notifMoreActive(primary.displayTitle, activeCount - 1)
         } else {
             primary.displayTitle
         }
@@ -150,25 +152,23 @@ class KelpDownloadForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setProgress(100, progressPercent.coerceAtLeast(0), progressPercent < 0)
-            .addAction(0, "Pozastavit vše", pausePi)
+            .addAction(0, KelpI18n.current.offlinePauseAll, pausePi)
             .build()
     }
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Offline stahování",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Průběh stahování filmů a seriálů do zařízení"
-                    setShowBadge(false)
-                }
-                nm.createNotificationChannel(channel)
+            val s = KelpI18n.current
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                s.notifChannelName,
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = s.notifChannelDesc
+                setShowBadge(false)
             }
+            nm.createNotificationChannel(channel)
         }
     }
 

@@ -53,7 +53,8 @@ class DesktopDiscordRichPresenceService(
                         put("large_image", activity.posterUrl ?: "kelp_logo")
                         put("large_text", "KELP Media Center")
                         put("small_image", if (activity.isPlaying) "play_icon" else "pause_icon")
-                        put("small_text", if (activity.isPlaying) "Přehrává se" else "Pozastaveno")
+                        val s = page.kelp.core.i18n.KelpI18n.current
+                        put("small_text", if (activity.isPlaying) s.discordPlaying else s.discordPaused)
                     }
                 }
             }

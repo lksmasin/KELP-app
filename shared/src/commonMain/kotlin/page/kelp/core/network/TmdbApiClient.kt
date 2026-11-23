@@ -297,8 +297,9 @@ class TmdbApiClient(
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
         val genres = explicitGenres.ifEmpty {
+            val strings = page.kelp.core.i18n.KelpI18n.stringsFor(language)
             (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
-                el.jsonPrimitive.intOrNull?.let { GENRE_NAMES_CS[it] }
+                el.jsonPrimitive.intOrNull?.let { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
             }.orEmpty()
         }
         val videos = ((obj["videos"] as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull {
@@ -337,8 +338,9 @@ class TmdbApiClient(
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
         val genres = explicitGenres.ifEmpty {
+            val strings = page.kelp.core.i18n.KelpI18n.stringsFor(language)
             (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
-                el.jsonPrimitive.intOrNull?.let { GENRE_NAMES_CS[it] }
+                el.jsonPrimitive.intOrNull?.let { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
             }.orEmpty()
         }
         val seasons = (obj["seasons"] as? JsonArray)?.mapNotNull {
@@ -385,35 +387,5 @@ class TmdbApiClient(
 
         private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB")
         private val PREFERRED_ALIAS_LANGUAGES = setOf("cs", "sk", "en")
-
-        private val GENRE_NAMES_CS = mapOf(
-            28 to "Akční",
-            12 to "Dobrodružný",
-            16 to "Animovaný",
-            35 to "Komedie",
-            80 to "Krimi",
-            99 to "Dokumentární",
-            18 to "Drama",
-            10751 to "Rodinný",
-            14 to "Fantasy",
-            36 to "Historický",
-            27 to "Horor",
-            10402 to "Hudební",
-            9648 to "Mysteriózní",
-            10749 to "Romantický",
-            878 to "Sci-Fi",
-            10770 to "TV film",
-            53 to "Thriller",
-            10752 to "Válečný",
-            37 to "Western",
-            10759 to "Akční a dobrodružný",
-            10762 to "Dětský",
-            10763 to "Zpravodajství",
-            10764 to "Reality",
-            10765 to "Sci-Fi a fantasy",
-            10766 to "Telenovela",
-            10767 to "Talk-show",
-            10768 to "Válečný a politický"
-        )
     }
 }

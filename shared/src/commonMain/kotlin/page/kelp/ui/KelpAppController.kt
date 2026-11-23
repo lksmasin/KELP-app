@@ -25,6 +25,9 @@ import page.kelp.core.addon.ExternalSubtitleTrack
 import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.addon.StreamResolveRequest
 import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.detectSystemLanguageCode
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.DataSourceType
 import page.kelp.core.model.EpgProgram
@@ -96,28 +99,69 @@ enum class AppScreenRoute {
     HOME_EDIT
 }
 
-enum class MainNavTab(val label: String) {
-    HOME("Domů"),
-    LIVE_TV("TV"),
-    LIBRARY("Knihovna")
+enum class MainNavTab {
+    HOME,
+    LIVE_TV,
+    LIBRARY;
+
+    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        HOME -> strings.navHome
+        LIVE_TV -> strings.navLiveTv
+        LIBRARY -> strings.navLibrary
+    }
+
+    val label: String
+        get() = localizedLabel()
 }
 
-enum class ThemeModeStyle(val label: String, val subtitle: String) {
-    MODERN("Moderní", "Domovská obrazovka s Hero bannerem a horizontálními řádky plakátů"),
-    CLASSIC_MC("Klasický (Media Center)", "Tradiční televizní menu inspirované XMB / Windows Media Center")
+enum class ThemeModeStyle {
+    MODERN,
+    CLASSIC_MC;
+
+    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        MODERN -> strings.themeModern
+        CLASSIC_MC -> strings.themeClassicMc
+    }
+
+    fun localizedSubtitle(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        MODERN -> strings.themeModernDesc
+        CLASSIC_MC -> strings.themeClassicMcDesc
+    }
+
+    val label: String
+        get() = localizedLabel()
+
+    val subtitle: String
+        get() = localizedSubtitle()
 }
 
-enum class SettingsCategory(val label: String, val iconType: KelpIconType) {
-    APP("Aplikace", KelpIconType.SETTINGS),
-    PLAYER("Přehrávač", KelpIconType.PLAY),
-    ADDONS("Doplňky (Add-ons)", KelpIconType.EXTENSION_ADDON),
-    LOCAL_STORAGE("Lokální úložiště", KelpIconType.FOLDER),
-    LIVE_TV("Živá TV (Live TV)", KelpIconType.LIVE_TV),
-    TRAKT("Trakt.tv", KelpIconType.CLOUD_TRAKT),
-    QR_SYNC("QR Synchronizace", KelpIconType.QR_CODE),
-    DATA("Data a úložiště", KelpIconType.DATABASE),
-    SUBTITLES("Titulky", KelpIconType.SUBTITLES),
-    APPEARANCE("Vzhled", KelpIconType.PALETTE)
+enum class SettingsCategory(val iconType: KelpIconType) {
+    APP(KelpIconType.SETTINGS),
+    PLAYER(KelpIconType.PLAY),
+    ADDONS(KelpIconType.EXTENSION_ADDON),
+    LOCAL_STORAGE(KelpIconType.FOLDER),
+    LIVE_TV(KelpIconType.LIVE_TV),
+    TRAKT(KelpIconType.CLOUD_TRAKT),
+    QR_SYNC(KelpIconType.QR_CODE),
+    DATA(KelpIconType.DATABASE),
+    SUBTITLES(KelpIconType.SUBTITLES),
+    APPEARANCE(KelpIconType.PALETTE);
+
+    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        APP -> strings.settingsCatApp
+        PLAYER -> strings.settingsCatPlayer
+        ADDONS -> strings.settingsCatAddonsLong
+        LOCAL_STORAGE -> strings.settingsCatLocalStorage
+        LIVE_TV -> strings.settingsCatLiveTvLong
+        TRAKT -> "Trakt.tv"
+        QR_SYNC -> strings.settingsCatQrSync
+        DATA -> strings.settingsCatDataStorage
+        SUBTITLES -> strings.settingsCatSubtitles
+        APPEARANCE -> strings.settingsCatAppearance
+    }
+
+    val label: String
+        get() = localizedLabel()
 }
 
 data class DiscoveryFeedState(
@@ -173,11 +217,15 @@ data class LiveTvViewState(
     val sources: List<LiveTvSource> = emptyList(),
     val channels: List<LiveChannel> = emptyList(),
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
-    val selectedGroup: String = "Všechny kanály",
+    val selectedGroup: String = ALL_CHANNELS_GROUP,
     val isTimelineMode: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    companion object {
+        const val ALL_CHANNELS_GROUP = "__KELP_ALL_CHANNELS__"
+    }
+}
 
 data class NextEpisodeTarget(
     val summary: MediaSummary,
@@ -370,7 +418,7 @@ class KelpAppController(
     private val _qrSession = MutableStateFlow(QrOnboardingSession.generate())
     val qrSession: StateFlow<QrOnboardingSession> = _qrSession.asStateFlow()
 
-    private val _qrSyncStatusMessage = MutableStateFlow("Naskenujte QR kód v mobilní aplikaci KELP pro okamžitý E2EE přenos nastavení a doplňků.")
+    private val _qrSyncStatusMessage = MutableStateFlow(KelpI18n.current.qrLegacyPrompt)
     val qrSyncStatusMessage: StateFlow<String> = _qrSyncStatusMessage.asStateFlow()
 
     private val _traktDeviceCode = MutableStateFlow<TraktDeviceCodeResponse?>(null)
@@ -426,9 +474,11 @@ class KelpAppController(
                 sharedSettingsUpdatedAtMs = shared.updatedAtEpochMs
             )
             _appSettings.value = merged
+            KelpI18n.setLanguageCode(merged.language)
             tmdbClient.language = merged.language
             persistSettings(merged)
             if (current.language != merged.language) {
+                _homeWidgets.value = defaultHomeWidgets()
                 refreshDiscoveryFeeds()
             }
         },
@@ -468,8 +518,19 @@ class KelpAppController(
                 StremioAddonClient.DefaultStremioJson.decodeFromString(KelpAppSettings.serializer(), rawSettings)
             }.getOrNull()?.let { savedSettings ->
                 _appSettings.value = savedSettings
+                KelpI18n.setLanguageCode(savedSettings.language)
                 tmdbClient.language = savedSettings.language
             }
+        }
+        if (!hasSavedSettings && !inMemoryDatabase) {
+            val detectedLang = detectSystemLanguageCode()
+            val initialSettings = _appSettings.value.copy(language = detectedLang)
+            _appSettings.value = initialSettings
+            KelpI18n.setLanguageCode(detectedLang)
+            tmdbClient.language = detectedLang
+        } else if (!hasSavedSettings) {
+            KelpI18n.setLanguageCode(_appSettings.value.language)
+            tmdbClient.language = _appSettings.value.language
         }
 
         storage.getCachedMetadata("kelp_search_history")?.let { rawHistory ->
@@ -561,12 +622,14 @@ class KelpAppController(
             candidate
         }
         _appSettings.value = updated
+        KelpI18n.setLanguageCode(updated.language)
         tmdbClient.language = updated.language
         persistSettings(updated)
         if (sharedChanged) {
             syncCoordinator.scheduleAutoSync()
         }
         if (previous.language != updated.language) {
+            _homeWidgets.value = defaultHomeWidgets()
             refreshDiscoveryFeeds()
         }
         if (previous.offlineStorageDir != updated.offlineStorageDir) {
@@ -823,7 +886,7 @@ class KelpAppController(
                 TvSeason(
                     id = seasonNum,
                     seasonNumber = seasonNum,
-                    name = "Série $seasonNum",
+                    name = KelpI18n.current.seasonNumberLabel(seasonNum),
                     episodeCount = eps.size
                 )
             }
@@ -851,7 +914,7 @@ class KelpAppController(
                     id = (ep.tmdbId * 10000) + ((ep.seasonNumber ?: 1) * 100) + (ep.episodeNumber ?: 1),
                     episodeNumber = ep.episodeNumber ?: 1,
                     seasonNumber = ep.seasonNumber ?: 1,
-                    name = ep.episodeTitle ?: "Epizoda ${ep.episodeNumber ?: 1}",
+                    name = ep.episodeTitle ?: KelpI18n.current.episodeNumberLabel(ep.episodeNumber ?: 1),
                     overview = ep.episodeOverview.orEmpty(),
                     stillPath = ep.localStillPath?.let { OfflineDownloadItem.toFileUri(it) } ?: ep.remoteStillUrl,
                     runtime = ep.runtimeMinutes
@@ -926,7 +989,7 @@ class KelpAppController(
                 }
             }
             if (eps.isEmpty()) {
-                _libraryStatusMessage.value = "Pro sérii $seasonNumber nebyly nalezeny žádné epizody."
+                _libraryStatusMessage.value = KelpI18n.current.detailNoEpisodesFoundForSeason(seasonNumber)
                 return@launch
             }
             val watchedEpNums = storage.watchedItems.value
@@ -943,7 +1006,7 @@ class KelpAppController(
                 target = target.take(maxCount)
             }
             if (target.isEmpty()) {
-                _libraryStatusMessage.value = "V sérii $seasonNumber nejsou žádné nezhlédnuté díly."
+                _libraryStatusMessage.value = KelpI18n.current.detailNoUnwatchedInSeason(seasonNumber)
                 return@launch
             }
             _detailState.value = _detailState.value?.copy(
@@ -968,7 +1031,7 @@ class KelpAppController(
                 val fetched = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, seasonNumber) }.getOrDefault(emptyList())
                 fetched.ifEmpty {
                     val count = current.tvDetail?.seasons?.firstOrNull { it.seasonNumber == seasonNumber }?.episodeCount ?: 0
-                    (1..count).map { num -> TvEpisode(episodeNumber = num, seasonNumber = seasonNumber, name = "Epizoda $num") }
+                    (1..count).map { num -> TvEpisode(episodeNumber = num, seasonNumber = seasonNumber, name = KelpI18n.current.episodeNumberLabel(num)) }
                 }
             }
             if (eps.isNotEmpty()) {
@@ -1024,14 +1087,17 @@ class KelpAppController(
                     clearLogoUrl = detail.clearLogoUrl,
                     referenceEpisodeNumber = detail.selectedEpisode
                 )
-                _libraryStatusMessage.value =
-                    "Přidáno do offline fronty: ${enqueued.size} epizod (${detail.summary.title} • Série ${detail.selectedSeason})."
+                _libraryStatusMessage.value = KelpI18n.current.offlineToastBatchEnqueued(
+                    count = enqueued.size,
+                    title = detail.summary.title,
+                    season = detail.selectedSeason
+                )
                 closeStreamSelectModal()
             }
 
             is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> {
                 offlineManager.assignStreamAndStart(mode.offlineItemId, stream)
-                _libraryStatusMessage.value = "Zdroj přiřazen, stahování bylo spuštěno."
+                _libraryStatusMessage.value = KelpI18n.current.offlineToastSourceAssigned
                 closeStreamSelectModal()
             }
         }
@@ -1050,7 +1116,7 @@ class KelpAppController(
                 movieDetail = detail.movieDetail,
                 clearLogoUrl = detail.clearLogoUrl
             )
-            _libraryStatusMessage.value = "Film „${detail.summary.title}“ přidán do offline stahování."
+            _libraryStatusMessage.value = KelpI18n.current.offlineToastMovieEnqueued(detail.summary.title)
         } else {
             val epObj = detail.episodes.firstOrNull { it.episodeNumber == episode }
             offlineManager.enqueueEpisodeDownload(
@@ -1063,7 +1129,7 @@ class KelpAppController(
                 clearLogoUrl = detail.clearLogoUrl
             )
             val tag = "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
-            _libraryStatusMessage.value = "Epizoda „${detail.summary.title} $tag“ přidána do offline stahování."
+            _libraryStatusMessage.value = KelpI18n.current.offlineToastEpisodeEnqueued(detail.summary.title, tag)
         }
     }
 
@@ -1234,14 +1300,14 @@ class KelpAppController(
         return runCatching {
             val payload = storage.exportLibraryBackupJson()
             if (writeTextFile(targetPath, payload)) {
-                _libraryStatusMessage.value = "Záloha knihovny uložena do: $targetPath"
+                _libraryStatusMessage.value = KelpI18n.current.settingsExportSavedToast(targetPath)
                 targetPath
             } else {
-                _libraryStatusMessage.value = "Nepodařilo se zapsat soubor zálohy: $targetPath"
+                _libraryStatusMessage.value = KelpI18n.current.errBackupWriteFailed(targetPath)
                 null
             }
         }.getOrElse { e ->
-            _libraryStatusMessage.value = "Chyba při exportu zálohy: ${e.message}"
+            _libraryStatusMessage.value = KelpI18n.current.errBackupExportError(e.message.orEmpty())
             null
         }
     }
@@ -1252,7 +1318,7 @@ class KelpAppController(
         }
         val raw = readTextFileOrNull(cleanPath)
         if (raw.isNullOrBlank()) {
-            _libraryStatusMessage.value = "Soubor zálohy nebyl nalezen nebo je prázdný: $cleanPath"
+            _libraryStatusMessage.value = KelpI18n.current.errBackupFileMissing(cleanPath)
             return null
         }
         return importLibraryBackupFromJson(raw)
@@ -1261,11 +1327,13 @@ class KelpAppController(
     fun importLibraryBackupFromJson(rawJson: String): LibraryImportSummary? =
         runCatching {
             val result = storage.importLibraryBackupJson(rawJson)
-            _libraryStatusMessage.value =
-                "Import dokončen: ${result.collectionsImported} kolekcí, ${result.watchedImported} v historii."
+            _libraryStatusMessage.value = KelpI18n.current.settingsImportSuccessToast(
+                collections = result.collectionsImported,
+                watched = result.watchedImported
+            )
             result
         }.getOrElse { e ->
-            _libraryStatusMessage.value = "Neplatný formát zálohy JSON: ${e.message}"
+            _libraryStatusMessage.value = KelpI18n.current.errBackupInvalidJson(e.message.orEmpty())
             null
         }
 
@@ -1483,7 +1551,7 @@ class KelpAppController(
             _liveTvState.value = _liveTvState.value.copy(
                 channels = emptyList(),
                 epgByChannel = emptyMap(),
-                selectedGroup = "Všechny kanály",
+                selectedGroup = LiveTvViewState.ALL_CHANNELS_GROUP,
                 isLoading = false
             )
         } else {
@@ -1523,7 +1591,7 @@ class KelpAppController(
                             loadedChannels += M3uParser.parse(content)
                             M3uParser.extractHeaderEpgUrl(content)?.let { discoveredEpgUrls += it }
                         } else {
-                            lastError = "Nepodařilo se načíst M3U playlist: ${source.name}"
+                            lastError = KelpI18n.current.liveTvFailedLoadM3u(source.name)
                         }
                     }
 
@@ -1556,7 +1624,7 @@ class KelpAppController(
                                 loadedChannels += parsed
                                 discoveredEpgUrls += "$base/xmltv.php?username=$user&password=$pass"
                             } else {
-                                lastError = "Nepodařilo se načíst kanály ze serveru Xtream: ${source.name}"
+                                lastError = KelpI18n.current.liveTvFailedLoadXtream(source.name)
                             }
                         }
                     }
@@ -1600,8 +1668,8 @@ class KelpAppController(
             }
 
             val currentSelectedGroup = _liveTvState.value.selectedGroup
-            val validGroups = setOf("Všechny kanály") + dedupedChannels.mapNotNull { it.group }
-            val resolvedGroup = if (currentSelectedGroup in validGroups) currentSelectedGroup else "Všechny kanály"
+            val validGroups = setOf(LiveTvViewState.ALL_CHANNELS_GROUP) + dedupedChannels.mapNotNull { it.group }
+            val resolvedGroup = if (currentSelectedGroup in validGroups) currentSelectedGroup else LiveTvViewState.ALL_CHANNELS_GROUP
 
             _liveTvState.value = _liveTvState.value.copy(
                 channels = dedupedChannels,
@@ -1628,10 +1696,11 @@ class KelpAppController(
         } else {
             channel.url
         }
+        val s = KelpI18n.current
         val summary = MediaSummary(
             id = "livetv:${channel.id}",
             title = if (catchupProgram != null) "${channel.name} • ${catchupProgram.title}" else channel.name,
-            originalTitle = channel.group ?: "Živé vysílání",
+            originalTitle = channel.group ?: s.liveTvLiveBroadcast,
             type = MediaType.MOVIE,
             posterUrl = channel.logo,
             backdropUrl = channel.logo
@@ -1641,7 +1710,7 @@ class KelpAppController(
             url = playUrl,
             title = summary.title,
             sourceAddonId = "livetv",
-            sourceAddonName = "Živá TV",
+            sourceAddonName = s.liveTvTitle,
             quality = "LIVE STREAM",
             resolution = "1080p",
             codecs = "H.264 / AAC",
@@ -1779,7 +1848,7 @@ class KelpAppController(
                         state = if (summary.type == MediaType.SERIES) {
                             "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
                         } else {
-                            "Film (${summary.year})"
+                            KelpI18n.current.discordMovieYear(summary.year)
                         },
                         posterUrl = summary.posterUrl,
                         isPlaying = true,
@@ -2024,20 +2093,21 @@ class KelpAppController(
 
     fun startTraktDeviceAuth() {
         scope.launch {
-            _traktStatusMessage.value = "Generování párovacího kódu pro Trakt.tv…"
+            val s = KelpI18n.current
+            _traktStatusMessage.value = s.traktGeneratingCode
             val code = traktClient.startDeviceCodeFlow()
             if (code != null) {
                 _traktDeviceCode.value = code
-                _traktStatusMessage.value = "Zadejte kód ${code.userCode} na adrese ${code.verificationUrl}"
+                _traktStatusMessage.value = s.traktEnterCode(code.userCode, code.verificationUrl)
             } else {
-                _traktStatusMessage.value = "Nelze kontaktovat Trakt.tv API (zkontrolujte připojení)."
+                _traktStatusMessage.value = s.traktApiError
             }
         }
     }
 
     fun regenerateQrOnboardingSession() {
         _qrSession.value = QrOnboardingSession.generate()
-        _qrSyncStatusMessage.value = "Nový E2EE klíč (AES-256-GCM) a Session ID vygenerovány."
+        _qrSyncStatusMessage.value = KelpI18n.current.qrLegacyKeyGenerated
     }
 
     fun runSelfTestQrBlindRelaySync() {
@@ -2049,11 +2119,11 @@ class KelpAppController(
             )
             blindRelayClient.pushOnboardingBundle(session.qrUri, bundle)
             val decrypted = blindRelayClient.pollAndDecryptBundle(session)
+            val s = KelpI18n.current
             if (decrypted != null) {
-                _qrSyncStatusMessage.value =
-                    "E2EE synchronizace úspěšná! Přeneseno profilů: ${decrypted.profiles.size}, doplňků: ${decrypted.installedAddons.size}."
+                _qrSyncStatusMessage.value = s.qrLegacySuccess(decrypted.profiles.size, decrypted.installedAddons.size)
             } else {
-                _qrSyncStatusMessage.value = "Chyba při ověření E2EE přenosu."
+                _qrSyncStatusMessage.value = s.qrLegacyError
             }
         }
     }
@@ -2128,7 +2198,10 @@ class KelpAppController(
         storage.clearWatchlistForActiveProfile()
         offlineManager.deleteAllDownloads()
         _searchState.value = SearchViewState(history = emptyList())
-        _appSettings.value = KelpAppSettings()
+        val resetSettings = KelpAppSettings(language = detectSystemLanguageCode())
+        _appSettings.value = resetSettings
+        KelpI18n.setLanguageCode(resetSettings.language)
+        tmdbClient.language = resetSettings.language
         _homeWidgets.value = defaultHomeWidgets()
         _isSettingsOpen.value = false
         _screenRoute.value = AppScreenRoute.WELCOME
@@ -2140,98 +2213,98 @@ class KelpAppController(
 
     fun exportHistoryToTrakt() {
         val count = storage.watchedItems.value.size
-        _traktStatusMessage.value = "Synchronizováno $count zhlédnutých položek do Trakt.tv."
+        _traktStatusMessage.value = KelpI18n.current.traktExportedCount(count)
     }
 
     fun importHistoryFromTrakt() {
-        _traktStatusMessage.value = "Historie a rozkoukané tituly z Trakt.tv byly staženy do aktivního profilu."
+        _traktStatusMessage.value = KelpI18n.current.traktImported
     }
 
     companion object {
         private const val ONBOARDING_COMPLETED_CACHE_KEY = "kelp_onboarding_completed_v1"
 
-        fun defaultHomeWidgets(): List<HomeWidgetConfig> = listOf(
-            HomeWidgetConfig(id = "hero", title = "Hlavní Hero banner", dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.HERO),
-            HomeWidgetConfig(id = "up_next", title = "Pokračovat ve sledování", dataSource = DataSourceType.UP_NEXT, visualType = WidgetVisualType.LANDSCAPE_LIST),
-            HomeWidgetConfig(id = "trending", title = "Trendy tituly", dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.POSTER_LIST),
-            HomeWidgetConfig(id = "catalog_new", title = "Právě přidané novinky z katalogů", dataSource = DataSourceType.CATALOG_NEWLY_ADDED, visualType = WidgetVisualType.POSTER_LIST),
-            HomeWidgetConfig(id = "popular_movies", title = "Populární filmy", dataSource = DataSourceType.TMDB_POPULAR_MOVIES, visualType = WidgetVisualType.POSTER_LIST),
-            HomeWidgetConfig(id = "popular_tv", title = "Populární seriály", dataSource = DataSourceType.TMDB_POPULAR_SHOWS, visualType = WidgetVisualType.POSTER_LIST),
-            HomeWidgetConfig(id = "recommended", title = "Doporučené pro vás", dataSource = DataSourceType.TRAKT_RECOMMENDATIONS_MOVIES, visualType = WidgetVisualType.LANDSCAPE_LIST)
+        fun defaultHomeWidgets(s: KelpStrings = KelpI18n.current): List<HomeWidgetConfig> = listOf(
+            HomeWidgetConfig(id = "hero", title = s.homeRowHeroBanner, dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.HERO),
+            HomeWidgetConfig(id = "up_next", title = s.homeRowContinueWatching, dataSource = DataSourceType.UP_NEXT, visualType = WidgetVisualType.LANDSCAPE_LIST),
+            HomeWidgetConfig(id = "trending", title = s.homeRowTrendingWeek, dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "catalog_new", title = s.homeRowCatalogNewlyAdded, dataSource = DataSourceType.CATALOG_NEWLY_ADDED, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "popular_movies", title = s.homeRowPopularMovies, dataSource = DataSourceType.TMDB_POPULAR_MOVIES, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "popular_tv", title = s.homeRowPopularSeries, dataSource = DataSourceType.TMDB_POPULAR_SHOWS, visualType = WidgetVisualType.POSTER_LIST),
+            HomeWidgetConfig(id = "recommended", title = s.homeRowRecommendedForYou, dataSource = DataSourceType.TRAKT_RECOMMENDATIONS_MOVIES, visualType = WidgetVisualType.LANDSCAPE_LIST)
         )
 
-        fun fallbackDiscoveryCatalog(): List<MediaSummary> = listOf(
+        fun fallbackDiscoveryCatalog(s: KelpStrings = KelpI18n.current): List<MediaSummary> = listOf(
             MediaSummary(
                 id = "tmdb:693134",
                 tmdbId = 693134,
                 imdbId = "tt15239678",
-                title = "Duna: Část druhá",
+                title = s.fallbackDune2Title,
                 originalTitle = "Dune: Part Two",
                 type = MediaType.MOVIE,
                 year = "2024",
-                overview = "Paul Atreides se spojuje s Chani a Fremeny na cestě za odplatou proti spiklencům, kteří zničili jeho rodinu.",
+                overview = s.fallbackDune2Overview,
                 voteAverage = 8.4,
-                genres = listOf("Sci-Fi", "Dobrodružný")
+                genres = listOf(s.genreName(878), s.genreName(12))
             ),
             MediaSummary(
                 id = "tmdb:438631",
                 tmdbId = 438631,
                 imdbId = "tt1160419",
-                title = "Duna",
+                title = s.fallbackDuneTitle,
                 originalTitle = "Dune",
                 type = MediaType.MOVIE,
                 year = "2021",
-                overview = "Paul Atreides se vydává na nejnebezpečnější planetu ve vesmíru, aby zajistil budoucnost svého lidu.",
+                overview = s.fallbackDuneOverview,
                 voteAverage = 8.0,
-                genres = listOf("Sci-Fi", "Dobrodružný")
+                genres = listOf(s.genreName(878), s.genreName(12))
             ),
             MediaSummary(
                 id = "tmdb:1396",
                 tmdbId = 1396,
                 imdbId = "tt0903747",
-                title = "Perníkový táta",
+                title = s.fallbackBreakingBadTitle,
                 originalTitle = "Breaking Bad",
                 type = MediaType.SERIES,
                 year = "2008",
-                overview = "Středoškolský učitel chemie Walter White se po vážné diagnóze vydává na dráhu výrobce metamfetaminu.",
+                overview = s.fallbackBreakingBadOverview,
                 voteAverage = 8.9,
-                genres = listOf("Drama", "Krimi")
+                genres = listOf(s.genreName(18), s.genreName(80))
             ),
             MediaSummary(
                 id = "tmdb:95396",
                 tmdbId = 95396,
                 imdbId = "tt11280740",
-                title = "Odloučení",
+                title = s.fallbackSeveranceTitle,
                 originalTitle = "Severance",
                 type = MediaType.SERIES,
                 year = "2022",
-                overview = "Zaměstnanci společnosti Lumon Industries podstoupili chirurgický zákrok oddělující pracovní a soukromé vzpomínky.",
+                overview = s.fallbackSeveranceOverview,
                 voteAverage = 8.7,
-                genres = listOf("Sci-Fi", "Thriller", "Drama")
+                genres = listOf(s.genreName(878), s.genreName(53), s.genreName(18))
             ),
             MediaSummary(
                 id = "tmdb:872585",
                 tmdbId = 872585,
                 imdbId = "tt15398776",
-                title = "Oppenheimer",
+                title = s.fallbackOppenheimerTitle,
                 originalTitle = "Oppenheimer",
                 type = MediaType.MOVIE,
                 year = "2023",
-                overview = "Příběh amerického vědce J. Roberta Oppenheimera a jeho role při vývoji první atomové bomby.",
+                overview = s.fallbackOppenheimerOverview,
                 voteAverage = 8.1,
-                genres = listOf("Drama", "Historický")
+                genres = listOf(s.genreName(18), s.genreName(36))
             ),
             MediaSummary(
                 id = "tmdb:100088",
                 tmdbId = 100088,
                 imdbId = "tt3581920",
-                title = "The Last of Us",
+                title = s.fallbackLastOfUsTitle,
                 originalTitle = "The Last of Us",
                 type = MediaType.SERIES,
                 year = "2023",
-                overview = "Dvacet let po zničení moderní civilizace je Joel najat, aby propašoval čtrnáctiletou Ellie z karanténní zóny.",
+                overview = s.fallbackLastOfUsOverview,
                 voteAverage = 8.6,
-                genres = listOf("Drama", "Akční", "Sci-Fi")
+                genres = listOf(s.genreName(18), s.genreName(28), s.genreName(878))
             )
         )
 

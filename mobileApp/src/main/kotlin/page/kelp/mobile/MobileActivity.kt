@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.session.MediaSession
+import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.player.ExoPlayerSurfaceBackend
 
 /**
@@ -111,7 +112,8 @@ class MobileActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(activeStream != null, playerState.isPlaying, appSettings.mobilePipEnabled) {
+            LaunchedEffect(activeStream != null, playerState.isPlaying, appSettings.mobilePipEnabled, appSettings.language) {
+                KelpI18n.setLanguageCode(appSettings.language)
                 if (activeStream != null && appSettings.mobilePipEnabled) {
                     updatePipParams(isPlaying = playerState.isPlaying)
                 }
@@ -223,10 +225,11 @@ class MobileActivity : ComponentActivity() {
     }
 
     private fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
+        val s = KelpI18n.current
         val backAction = RemoteAction(
             Icon.createWithResource(this, android.R.drawable.ic_media_rew),
-            "Zpět 10 s",
-            "Posunout o 10 sekund zpět",
+            s.pipBack10,
+            s.pipBack10Desc,
             PendingIntent.getBroadcast(
                 this,
                 201,
@@ -239,8 +242,8 @@ class MobileActivity : ComponentActivity() {
                 this,
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
             ),
-            if (isPlaying) "Pozastavit" else "Přehrát",
-            if (isPlaying) "Pozastavit přehrávání" else "Spustit přehrávání",
+            if (isPlaying) s.pipPause else s.pipPlay,
+            if (isPlaying) s.pipPauseDesc else s.pipPlayDesc,
             PendingIntent.getBroadcast(
                 this,
                 202,
@@ -250,8 +253,8 @@ class MobileActivity : ComponentActivity() {
         )
         val fwdAction = RemoteAction(
             Icon.createWithResource(this, android.R.drawable.ic_media_ff),
-            "Vpřed 10 s",
-            "Posunout o 10 sekund vpřed",
+            s.pipForward10,
+            s.pipForward10Desc,
             PendingIntent.getBroadcast(
                 this,
                 203,

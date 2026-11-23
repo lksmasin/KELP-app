@@ -87,11 +87,11 @@ class AddonRegistryManager(
     ): InstalledAddonEntry {
         val cleanUrl = url.trim()
         require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
-            "Neplatná URL – musí začínat http:// nebo https://"
+            page.kelp.core.i18n.KelpI18n.current.errInvalidUrlScheme
         }
         val response = httpClient.get(cleanUrl)
         require(response.status.value == 200) {
-            "Server vrátil chybu ${response.status.value}"
+            page.kelp.core.i18n.KelpI18n.current.errServerHttp(response.status.value)
         }
         val rawDefinitionJson = response.bodyAsText()
         return installDeclarativeJsonAddon(
@@ -111,7 +111,7 @@ class AddonRegistryManager(
         credentials: Map<String, String> = emptyMap()
     ): InstalledAddonEntry {
         val rawDefinitionJson = readTextFileOrNull(filePath.trim())
-            ?: throw IllegalArgumentException("Soubor nelze přečíst nebo neexistuje: $filePath")
+            ?: throw IllegalArgumentException(page.kelp.core.i18n.KelpI18n.current.errFileUnreadable(filePath))
         return installDeclarativeJsonAddon(
             rawDefinitionJson = rawDefinitionJson,
             priority = priority,
@@ -204,7 +204,7 @@ class AddonRegistryManager(
      */
     suspend fun installLocalDiskSource(
         id: String = "local_disk",
-        name: String = "Local Storage",
+        name: String = page.kelp.core.i18n.KelpI18n.current.localStorageName,
         directoryPaths: List<String>,
         priority: Int = 110
     ): InstalledAddonEntry {

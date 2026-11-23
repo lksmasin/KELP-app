@@ -182,7 +182,7 @@ actual suspend fun streamHttpDownloadToFile(
                         success = false,
                         httpStatusCode = code,
                         downloadedBytes = actualResume,
-                        errorMessage = "Neplatné přesměrování ($code)"
+                        errorMessage = page.kelp.core.i18n.KelpI18n.current.errInvalidRedirect(code)
                     )
                 }
                 currentUrl = URI(currentUrl).resolve(location).toString()
@@ -206,7 +206,7 @@ actual suspend fun streamHttpDownloadToFile(
                     success = false,
                     httpStatusCode = code,
                     downloadedBytes = actualResume,
-                    errorMessage = "Server vrátil chybu HTTP $code"
+                    errorMessage = page.kelp.core.i18n.KelpI18n.current.errServerHttp(code)
                 )
             }
 
@@ -270,7 +270,7 @@ actual suspend fun streamHttpDownloadToFile(
             )
         }
         @Suppress("UNREACHABLE_CODE")
-        HttpDownloadResult(success = false, errorMessage = "Ukončeno")
+        HttpDownloadResult(success = false, errorMessage = page.kelp.core.i18n.KelpI18n.current.errCancelled)
     } catch (ce: CancellationException) {
         HttpDownloadResult(
             success = false,
@@ -281,7 +281,7 @@ actual suspend fun streamHttpDownloadToFile(
         HttpDownloadResult(
             success = false,
             downloadedBytes = if (partFile.exists()) partFile.length() else actualResume,
-            errorMessage = e.message ?: e::class.simpleName ?: "Chyba stahování"
+            errorMessage = e.message ?: e::class.simpleName ?: page.kelp.core.i18n.KelpI18n.current.errDownloadGeneric
         )
     } finally {
         runCatching { connection?.disconnect() }

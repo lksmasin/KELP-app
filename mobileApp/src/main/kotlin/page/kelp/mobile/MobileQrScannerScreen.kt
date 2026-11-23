@@ -55,6 +55,7 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import java.util.concurrent.Executors
@@ -69,6 +70,7 @@ fun MobileQrScannerScreen(
     onQrDecoded: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -179,14 +181,14 @@ fun MobileQrScannerScreen(
             ) {
                 KelpIcon(icon = KelpIconType.QR_SCAN, color = Color.White, size = 36.dp)
                 Text(
-                    text = if (showManualFallback) "Zadat párovací kód ručně" else "Přístup ke kameře není povolen",
+                    text = if (showManualFallback) s.qrScannerEnterCodeTitle else s.qrScannerNoCameraPermission,
                     color = Color.White,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Zadejte 6znakový párovací kód (např. K7M-4P9) nebo vložte celý synchronizační klíč.",
+                    text = s.qrScannerEnterCodeDesc,
                     color = MobilePalette.TextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -194,10 +196,10 @@ fun MobileQrScannerScreen(
                 MobileTextFieldBox(
                     value = manualCode,
                     onValueChange = { manualCode = it },
-                    placeholder = "Např. K7M-4P9 nebo kelp://pair?…"
+                    placeholder = s.syncPairInputPlaceholder
                 )
                 MobilePrimaryButton(
-                    text = "Připojit zařízení",
+                    text = s.qrScannerConnectDevice,
                     icon = KelpIconType.CHECK,
                     onClick = {
                         if (manualCode.isNotBlank()) onQrDecoded(manualCode.trim())
@@ -206,7 +208,7 @@ fun MobileQrScannerScreen(
                 )
                 if (!hasCameraPermission) {
                     MobileSecondaryButton(
-                        text = "Povolit kameru",
+                        text = s.qrScannerGrantCamera,
                         onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -270,7 +272,7 @@ fun MobileQrScannerScreen(
         ) {
             if (hasCameraPermission && !showManualFallback) {
                 Text(
-                    text = "Namiřte kameru na QR kód v KELP na Android TV nebo Desktopu",
+                    text = s.qrScannerPointCamera,
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -282,7 +284,7 @@ fun MobileQrScannerScreen(
                 )
             }
             MobileSecondaryButton(
-                text = if (showManualFallback) "Zpět na skenování kamerou" else "Zadat kód ručně",
+                text = if (showManualFallback) s.qrScannerBackToCamera else s.qrScannerEnterCodeManual,
                 onClick = { showManualFallback = !showManualFallback }
             )
         }

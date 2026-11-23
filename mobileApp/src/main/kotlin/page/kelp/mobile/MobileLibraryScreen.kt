@@ -48,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -64,27 +67,50 @@ import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import kotlin.math.roundToInt
 
-private enum class MobileLibrarySection(val label: String, val icon: KelpIconType) {
-    CONTINUE("Rozkoukané", KelpIconType.PLAY),
-    COLLECTIONS("Kolekce", KelpIconType.COLLECTION),
-    DOWNLOADS("Stažené", KelpIconType.DOWNLOAD),
-    HISTORY("Historie", KelpIconType.TIMELINE_LIST)
+private enum class MobileLibrarySection(val icon: KelpIconType) {
+    CONTINUE(KelpIconType.PLAY),
+    COLLECTIONS(KelpIconType.COLLECTION),
+    DOWNLOADS(KelpIconType.DOWNLOAD),
+    HISTORY(KelpIconType.TIMELINE_LIST);
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        CONTINUE -> s.librarySectionContinue
+        COLLECTIONS -> s.librarySectionCollections
+        DOWNLOADS -> s.librarySectionDownloads
+        HISTORY -> s.librarySectionHistory
+    }
 }
 
-private enum class MobileLibraryFilter(val label: String) {
-    ALL("Vše"),
-    MOVIES("Filmy"),
-    SERIES("Seriály"),
-    OFFLINE("Offline"),
-    UNWATCHED("Nezhlédnuté"),
-    WATCHED("Zhlédnuto")
+private enum class MobileLibraryFilter {
+    ALL,
+    MOVIES,
+    SERIES,
+    OFFLINE,
+    UNWATCHED,
+    WATCHED;
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        ALL -> s.commonAll
+        MOVIES -> s.mediaMovies
+        SERIES -> s.mediaSeriesPlural
+        OFFLINE -> s.mediaOffline
+        UNWATCHED -> s.mediaUnwatched
+        WATCHED -> s.mediaWatched
+    }
 }
 
-private enum class MobileLibrarySort(val label: String) {
-    RECENT("Nedávné"),
-    AZ("A–Z"),
-    YEAR("Rok"),
-    RATING("Hodnocení")
+private enum class MobileLibrarySort {
+    RECENT,
+    AZ,
+    YEAR,
+    RATING;
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        RECENT -> s.librarySortRecent
+        AZ -> s.librarySortAZ
+        YEAR -> s.librarySortYear
+        RATING -> s.librarySortRating
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +120,7 @@ fun MobileLibraryScreen(
     layoutClass: MobileLayoutClass,
     onOpenMedia: (MediaSummary, Int, Int) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val upNext by controller.storage.upNextItems.collectAsState()
     val watchedItems by controller.storage.watchedItems.collectAsState()
@@ -143,15 +170,22 @@ fun MobileLibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val profileDisplayName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+                s.profileMainDefault
+            } else activeProfile.name
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "${activeProfile.name}  •  Knihovna",
+                    text = s.libraryProfileTitle(profileDisplayName),
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Offline: ${storageStats.completedCount} (${formatOfflineBytes(storageStats.usedBytes)})  •  Volné: ${formatOfflineBytes(storageStats.availableBytes)}",
+                    text = s.offlineMobileStats(
+                        storageStats.completedCount,
+                        formatOfflineBytes(storageStats.usedBytes),
+                        formatOfflineBytes(storageStats.availableBytes)
+                    ),
                     color = MobilePalette.TextSecondary,
                     fontSize = 11.sp
                 )
@@ -163,7 +197,7 @@ fun MobileLibraryScreen(
                         .background(Color.White.copy(alpha = 0.12f))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("Čeká na Wi-Fi", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(s.offlineWaitingWifi, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -181,7 +215,7 @@ fun MobileLibraryScreen(
                     MobileLibrarySection.HISTORY -> if (watchedItems.isNotEmpty()) " (${watchedItems.size})" else ""
                 }
                 MobilePill(
-                    text = "${sec.label}$countSuffix",
+                    text = "${sec.localizedLabel(s)}$countSuffix",
                     selected = section == sec,
                     icon = sec.icon,
                     onClick = { section = sec }
@@ -198,15 +232,16 @@ fun MobileLibraryScreen(
             ) {
                 items(mediaLists, key = { "col_pill_${it.id}" }) { list ->
                     val cnt = itemsByList[list.id]?.size ?: 0
+                    val listName = if (KelpI18n.isDefaultFavoritesName(list.name)) s.collectionFavorites else list.name
                     MobilePill(
-                        text = "${list.name} ($cnt)",
+                        text = "$listName ($cnt)",
                         selected = selectedListId == list.id,
                         onClick = { selectedListId = list.id }
                     )
                 }
                 item(key = "col_new_btn") {
                     MobilePill(
-                        text = "Nová",
+                        text = s.collectionNewShort,
                         selected = false,
                         icon = KelpIconType.PLUS,
                         onClick = { showCreateListSheet = true }
@@ -216,7 +251,7 @@ fun MobileLibraryScreen(
                 if (activeList != null && activeList.id != KelpStorageRepository.FAVORITES_LIST_ID) {
                     item(key = "col_rename_btn") {
                         MobilePill(
-                            text = "Upravit",
+                            text = s.commonEdit,
                             selected = false,
                             icon = KelpIconType.SLIDERS,
                             onClick = { renameTargetList = activeList }
@@ -238,7 +273,7 @@ fun MobileLibraryScreen(
                 MobileTextFieldBox(
                     value = searchFilter,
                     onValueChange = { searchFilter = it },
-                    placeholder = "Filtrovat v knihovně…",
+                    placeholder = s.libraryFilterPlaceholder,
                     modifier = Modifier.weight(1f),
                     trailing = if (searchFilter.isNotEmpty()) {
                         {
@@ -252,7 +287,7 @@ fun MobileLibraryScreen(
                     } else null
                 )
                 MobilePill(
-                    text = if (filter != MobileLibraryFilter.ALL) filter.label else sort.label,
+                    text = if (filter != MobileLibraryFilter.ALL) filter.localizedLabel(s) else sort.localizedLabel(s),
                     selected = filter != MobileLibraryFilter.ALL || sort != MobileLibrarySort.RECENT,
                     icon = KelpIconType.FILTER,
                     onClick = { showFilterSortSheet = true }
@@ -290,7 +325,7 @@ fun MobileLibraryScreen(
                     }
                 }
                 if (filteredUpNext.isEmpty()) {
-                    MobileLibraryEmptyState("Zatím nemáte žádné rozkoukané tituly.")
+                    MobileLibraryEmptyState(s.libraryEmptyContinueShort)
                 } else {
                     val cols = if (layoutClass == MobileLayoutClass.COMPACT) GridCells.Fixed(3) else GridCells.Adaptive(132.dp)
                     LazyVerticalGrid(
@@ -321,7 +356,7 @@ fun MobileLibraryScreen(
                             MobilePosterCard(
                                 summary = summary,
                                 httpClient = controller.httpClient,
-                                topLeftBadge = if (isOff) "OFFLINE" else null,
+                                topLeftBadge = if (isOff) s.mediaOfflineBadge else null,
                                 topRightBadge = epBadge,
                                 progressFraction = up.progress.toFloat(),
                                 onClick = { onOpenMedia(summary, up.seasonNumber ?: 1, up.episodeNumber ?: 1) }
@@ -337,7 +372,7 @@ fun MobileLibraryScreen(
                     applyMediaFilterAndSort(rawItems, filter, sort, searchFilter, completedOfflineIds, watchedMovieIds)
                 }
                 if (filtered.isEmpty()) {
-                    MobileLibraryEmptyState("Tato kolekce je prázdná.")
+                    MobileLibraryEmptyState(s.libraryEmptyCollectionSimple)
                 } else {
                     val cols = if (layoutClass == MobileLayoutClass.COMPACT) GridCells.Fixed(3) else GridCells.Adaptive(132.dp)
                     LazyVerticalGrid(
@@ -356,7 +391,7 @@ fun MobileLibraryScreen(
                                 MobilePosterCard(
                                     summary = item,
                                     httpClient = controller.httpClient,
-                                    topLeftBadge = if (isOff) "OFFLINE" else null,
+                                    topLeftBadge = if (isOff) s.mediaOfflineBadge else null,
                                     onClick = { onOpenMedia(item, 1, 1) }
                                 )
                                 Box(
@@ -412,7 +447,7 @@ fun MobileLibraryScreen(
                 }
 
                 if (filteredHistory.isEmpty()) {
-                    MobileLibraryEmptyState("Historie sledování je prázdná.")
+                    MobileLibraryEmptyState(s.libraryEmptyHistoryShort)
                 } else {
                     val cols = if (layoutClass == MobileLayoutClass.COMPACT) GridCells.Fixed(3) else GridCells.Adaptive(132.dp)
                     LazyVerticalGrid(
@@ -424,19 +459,19 @@ fun MobileLibraryScreen(
                     ) {
                         itemsIndexed(
                             items = filteredHistory,
-                            key = { idx, (_, s) -> "lib_hist_${s.type.name}_${s.id}_$idx" }
-                        ) { _, (w, s) ->
+                            key = { idx, (_, item) -> "lib_hist_${item.type.name}_${item.id}_$idx" }
+                        ) { _, (w, item) ->
                             val badge = if (w.status == WatchedStatus.WATCHED) {
-                                "ZHLÉDNUTO"
+                                s.mediaWatchedBadge
                             } else if (w.type == WatchedType.EPISODE && w.seasonNumber != null && w.episodeNumber != null) {
                                 "S${w.seasonNumber}:E${w.episodeNumber}"
-                            } else "${(w.progress * 100.0).roundToInt()} %"
+                            } else s.ratingPercent((w.progress * 100.0).roundToInt())
                             MobilePosterCard(
-                                summary = s,
+                                summary = item,
                                 httpClient = controller.httpClient,
                                 topRightBadge = badge,
                                 progressFraction = w.progress.toFloat(),
-                                onClick = { onOpenMedia(s, w.seasonNumber ?: 1, w.episodeNumber ?: 1) }
+                                onClick = { onOpenMedia(item, w.seasonNumber ?: 1, w.episodeNumber ?: 1) }
                             )
                         }
                     }
@@ -459,20 +494,20 @@ fun MobileLibraryScreen(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Filtr", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(s.libraryFilterTitle, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(MobileLibraryFilter.entries, key = { it.name }) { f ->
-                        MobilePill(text = f.label, selected = filter == f, onClick = { filter = f })
+                        MobilePill(text = f.localizedLabel(s), selected = filter == f, onClick = { filter = f })
                     }
                 }
-                Text("Řazení", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(s.librarySortTitle, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MobileLibrarySort.entries, key = { it.name }) { s ->
-                        MobilePill(text = s.label, selected = sort == s, onClick = { sort = s })
+                    items(MobileLibrarySort.entries, key = { it.name }) { sortItem ->
+                        MobilePill(text = sortItem.localizedLabel(s), selected = sort == sortItem, onClick = { sort = sortItem })
                     }
                 }
                 MobilePrimaryButton(
-                    text = "Použít",
+                    text = s.commonApply,
                     onClick = { showFilterSortSheet = false },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -496,14 +531,14 @@ fun MobileLibraryScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Nová kolekce", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(s.collectionNew, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 MobileTextFieldBox(
                     value = newName,
                     onValueChange = { newName = it },
-                    placeholder = "Název kolekce…"
+                    placeholder = s.collectionNamePlaceholder
                 )
                 MobilePrimaryButton(
-                    text = "Vytvořit",
+                    text = s.commonCreate,
                     icon = KelpIconType.CHECK,
                     onClick = {
                         if (newName.isNotBlank()) {
@@ -534,15 +569,15 @@ fun MobileLibraryScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Upravit kolekci", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(s.collectionEdit, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 MobileTextFieldBox(
                     value = editName,
                     onValueChange = { editName = it },
-                    placeholder = "Název kolekce…"
+                    placeholder = s.collectionNamePlaceholder
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     MobileSecondaryButton(
-                        text = "Smazat",
+                        text = s.commonDelete,
                         icon = KelpIconType.TRASH,
                         onClick = {
                             controller.deleteCollection(target.id)
@@ -552,7 +587,7 @@ fun MobileLibraryScreen(
                         modifier = Modifier.weight(1f)
                     )
                     MobilePrimaryButton(
-                        text = "Uložit",
+                        text = s.commonSave,
                         icon = KelpIconType.CHECK,
                         onClick = {
                             if (editName.isNotBlank()) {
@@ -584,7 +619,7 @@ fun MobileLibraryScreen(
             ) {
                 Text(target.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 MobileSheetActionRow(
-                    title = "Otevřít detail",
+                    title = s.commonOpenDetail,
                     icon = KelpIconType.INFO,
                     onClick = {
                         itemActionTarget = null
@@ -592,7 +627,7 @@ fun MobileLibraryScreen(
                     }
                 )
                 MobileSheetActionRow(
-                    title = "Odebrat z aktuální kolekce",
+                    title = s.collectionRemoveFromCurrent,
                     icon = KelpIconType.TRASH,
                     onClick = {
                         controller.toggleMediaInCollection(selectedListId, target)
@@ -613,6 +648,7 @@ private fun MobileOfflineDownloadsView(
     horizontalPad: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKelpStrings.current
     if (downloads.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Column(
@@ -621,9 +657,9 @@ private fun MobileOfflineDownloadsView(
                 modifier = Modifier.padding(horizontal = 24.dp)
             ) {
                 KelpIcon(icon = KelpIconType.DOWNLOAD, color = MobilePalette.TextMuted, size = 34.dp)
-                Text("Žádné stažené tituly", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(s.libraryEmptyDownloadsMobileTitle, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "V detailu libovolného filmu nebo epizody klepněte na „Offline“ pro stažení do telefonu.",
+                    text = s.libraryEmptyDownloadsMobileDesc,
                     color = MobilePalette.TextSecondary,
                     fontSize = 13.sp
                 )
@@ -641,13 +677,16 @@ private fun MobileOfflineDownloadsView(
             val live = liveProgress[item.id]
             val fraction = live?.fraction ?: item.progressFraction
             val statusLabel = when (item.status) {
-                OfflineDownloadStatus.COMPLETED -> "Připraveno offline  •  ${item.sizeLabel}"
-                OfflineDownloadStatus.DOWNLOADING -> "Stahuji ${(fraction * 100f).roundToInt()} %${live?.speedLabel?.takeIf { it.isNotBlank() }?.let { "  •  $it" }.orEmpty()}"
-                OfflineDownloadStatus.QUEUED -> "Ve frontě…"
-                OfflineDownloadStatus.RESOLVING -> "Hledám zdroj…"
-                OfflineDownloadStatus.PAUSED -> "Pozastaveno (${(fraction * 100f).roundToInt()} %)"
-                OfflineDownloadStatus.FAILED -> item.errorMessage ?: "Chyba stahování"
-                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> "Vyžaduje výběr zdroje"
+                OfflineDownloadStatus.COMPLETED -> s.offlineReadySize(item.sizeLabel)
+                OfflineDownloadStatus.DOWNLOADING -> s.offlineDownloadingMobile(
+                    (fraction * 100f).roundToInt(),
+                    live?.speedLabel?.takeIf { it.isNotBlank() }
+                )
+                OfflineDownloadStatus.QUEUED -> s.offlineQueuedEllipsis
+                OfflineDownloadStatus.RESOLVING -> s.offlineResolvingShort
+                OfflineDownloadStatus.PAUSED -> s.offlinePausedPercent((fraction * 100f).roundToInt())
+                OfflineDownloadStatus.FAILED -> item.errorMessage ?: s.offlineDownloadError
+                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> s.offlineNeedsSourceShort
             }
 
             Column(
@@ -721,7 +760,7 @@ private fun MobileOfflineDownloadsView(
                     when {
                         item.isCompleted -> {
                             MobilePrimaryButton(
-                                text = "Přehrát",
+                                text = s.playerPlay,
                                 icon = KelpIconType.PLAY,
                                 onClick = { controller.playOfflineItemDirectly(item) },
                                 height = 36.dp,
@@ -730,7 +769,7 @@ private fun MobileOfflineDownloadsView(
                         }
                         item.isActive -> {
                             MobileSecondaryButton(
-                                text = "Pozastavit",
+                                text = s.offlinePause,
                                 icon = KelpIconType.PAUSE,
                                 onClick = { controller.offlineManager.pauseDownload(item.id) },
                                 height = 36.dp,
@@ -739,7 +778,7 @@ private fun MobileOfflineDownloadsView(
                         }
                         item.status == OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> {
                             MobilePrimaryButton(
-                                text = "Vybrat zdroj",
+                                text = s.offlineSelectSource,
                                 icon = KelpIconType.LINK,
                                 onClick = { controller.openStreamPickerForOfflineAssignment(item) },
                                 height = 36.dp,
@@ -748,7 +787,7 @@ private fun MobileOfflineDownloadsView(
                         }
                         else -> {
                             MobilePrimaryButton(
-                                text = if (item.status == OfflineDownloadStatus.FAILED) "Zkusit znovu" else "Pokračovat",
+                                text = if (item.status == OfflineDownloadStatus.FAILED) s.commonRetry else s.commonContinue,
                                 icon = KelpIconType.PLAY,
                                 onClick = { controller.offlineManager.resumeDownload(item.id) },
                                 height = 36.dp,
@@ -758,7 +797,7 @@ private fun MobileOfflineDownloadsView(
                     }
 
                     MobileSecondaryButton(
-                        text = "Smazat",
+                        text = s.commonDelete,
                         icon = KelpIconType.TRASH,
                         onClick = { controller.offlineManager.cancelAndDeleteDownload(item.id) },
                         height = 36.dp

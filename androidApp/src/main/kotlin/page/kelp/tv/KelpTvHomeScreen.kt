@@ -64,6 +64,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
 import io.ktor.client.HttpClient
 import kotlin.math.roundToInt
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.UpNextItem
@@ -107,6 +108,7 @@ fun TvHomeDiscoveryScreen(
     onPlayMediaDirect: (MediaSummary) -> Unit,
     onPlayUpNext: (UpNextItem) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val feed by controller.discoveryFeed.collectAsState()
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
@@ -116,7 +118,7 @@ fun TvHomeDiscoveryScreen(
     val columnListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val sections = remember(feed, filterType) {
+    val sections = remember(feed, filterType, s) {
         buildList {
             val upNextSummaries = feed.upNext.map { up ->
                 val resolvedType = if (up.type == WatchedType.EPISODE) MediaType.SERIES else MediaType.MOVIE
@@ -139,53 +141,53 @@ fun TvHomeDiscoveryScreen(
                 MediaType.MOVIE -> {
                     val primaryMovies = (trendingFiltered + feed.popularMovies).distinctBy { it.id }
                     if (primaryMovies.isNotEmpty()) {
-                        add(TvCatalogSection("movies_next", "Doporučené filmy k přehrání", primaryMovies))
+                        add(TvCatalogSection("movies_next", s.homeRowRecommendedMovies, primaryMovies))
                     }
                     if (feed.popularMovies.isNotEmpty()) {
-                        add(TvCatalogSection("movies_popular", "Dnešní hlavní výběr filmů", feed.popularMovies))
+                        add(TvCatalogSection("movies_popular", s.homeRowTopPickMovies, feed.popularMovies))
                     }
                     if (feed.topRatedMovies.isNotEmpty()) {
-                        add(TvCatalogSection("movies_top", "Nejlépe hodnocené filmy", feed.topRatedMovies))
+                        add(TvCatalogSection("movies_top", s.homeRowTopRatedMovies, feed.topRatedMovies))
                     }
                     if (newlyAddedFiltered.isNotEmpty()) {
-                        add(TvCatalogSection("movies_new", "Právě přidané filmy", newlyAddedFiltered))
+                        add(TvCatalogSection("movies_new", s.homeRowNewlyAddedMovies, newlyAddedFiltered))
                     }
                 }
 
                 MediaType.SERIES -> {
                     val primarySeries = (trendingFiltered + feed.popularTv).distinctBy { it.id }
                     if (primarySeries.isNotEmpty()) {
-                        add(TvCatalogSection("series_next", "Doporučené seriály k přehrání", primarySeries))
+                        add(TvCatalogSection("series_next", s.homeRowRecommendedSeries, primarySeries))
                     }
                     if (feed.popularTv.isNotEmpty()) {
-                        add(TvCatalogSection("series_popular", "Dnešní hlavní výběr seriálů", feed.popularTv))
+                        add(TvCatalogSection("series_popular", s.homeRowTopPickSeries, feed.popularTv))
                     }
                     if (feed.topRatedTv.isNotEmpty()) {
-                        add(TvCatalogSection("series_top", "Nejlépe hodnocené seriály", feed.topRatedTv))
+                        add(TvCatalogSection("series_top", s.homeRowTopRatedSeries, feed.topRatedTv))
                     }
                     if (newlyAddedFiltered.isNotEmpty()) {
-                        add(TvCatalogSection("series_new", "Právě přidané seriály", newlyAddedFiltered))
+                        add(TvCatalogSection("series_new", s.homeRowNewlyAddedSeries, newlyAddedFiltered))
                     }
                 }
 
                 null -> {
                     val yourNextWatch = (upNextSummaries + trendingFiltered).distinctBy { it.id }
                     if (yourNextWatch.isNotEmpty()) {
-                        add(TvCatalogSection("home_next_watch", "Doporučujeme k přehrání", yourNextWatch))
+                        add(TvCatalogSection("home_next_watch", s.homeRowRecommendedToWatch, yourNextWatch))
                     }
                     val topPicks = (recommendedFiltered + feed.popularTv + feed.popularMovies)
                         .distinctBy { it.id }
                     if (topPicks.isNotEmpty()) {
-                        add(TvCatalogSection("home_top_picks", "Dnešní hlavní výběr pro vás", topPicks))
+                        add(TvCatalogSection("home_top_picks", s.homeRowTopPickToday, topPicks))
                     }
                     if (feed.popularMovies.isNotEmpty()) {
-                        add(TvCatalogSection("home_movies", "Populární filmy", feed.popularMovies))
+                        add(TvCatalogSection("home_movies", s.homeRowPopularMovies, feed.popularMovies))
                     }
                     if (feed.popularTv.isNotEmpty()) {
-                        add(TvCatalogSection("home_series", "Populární seriály", feed.popularTv))
+                        add(TvCatalogSection("home_series", s.homeRowPopularSeries, feed.popularTv))
                     }
                     if (newlyAddedFiltered.isNotEmpty()) {
-                        add(TvCatalogSection("home_new", "Právě přidané novinky", newlyAddedFiltered))
+                        add(TvCatalogSection("home_new", s.homeRowNewlyAdded, newlyAddedFiltered))
                     }
                 }
             }
@@ -223,7 +225,7 @@ fun TvHomeDiscoveryScreen(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (feed.isLoading) "Načítání nabídky…" else "Žádné tituly k zobrazení",
+                text = if (feed.isLoading) s.homeLoadingFeed else s.homeEmptyTitles,
                 color = TvPalette.TextSecondary,
                 fontSize = 16.sp
             )
@@ -699,13 +701,14 @@ internal fun TvFocusedMediaMetadataBlock(
     seasonCount: Int?,
     modifier: Modifier = Modifier
 ) {
-    val tags = remember(item, seasonCount) {
+    val s = LocalKelpStrings.current
+    val tags = remember(item, seasonCount, s) {
         buildList {
             val primaryGenres = item.genres.take(2)
             if (primaryGenres.isNotEmpty()) {
                 add(primaryGenres.joinToString(" / "))
             } else {
-                add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
+                add(if (item.type == MediaType.SERIES) s.mediaSeries else s.mediaMovie)
             }
 
             if (item.year.isNotBlank()) {
@@ -714,20 +717,15 @@ internal fun TvFocusedMediaMetadataBlock(
 
             if (item.type == MediaType.SERIES) {
                 if (seasonCount != null && seasonCount > 0) {
-                    val label = when {
-                        seasonCount == 1 -> "1 řada"
-                        seasonCount in 2..4 -> "$seasonCount řady"
-                        else -> "$seasonCount řad"
-                    }
-                    add(label)
+                    add(s.seasonsCount(seasonCount))
                 } else {
-                    add("Seriál")
+                    add(s.mediaSeries)
                 }
             }
 
             if (item.voteAverage > 0.0) {
                 val pct = (item.voteAverage * 10.0).roundToInt().coerceIn(10, 99)
-                add("$pct %")
+                add(s.ratingPercent(pct))
             }
         }
     }

@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.ui.AppScreenRoute
 import page.kelp.ui.KelpAppController
@@ -58,6 +60,13 @@ fun KelpTvRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
+    val currentStrings = remember(settings.language) {
+        KelpI18n.setLanguageCode(settings.language)
+        KelpI18n.stringsFor(settings.language)
+    }
+    LaunchedEffect(settings.language) {
+        KelpI18n.setLanguageCode(settings.language)
+    }
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
 
@@ -78,7 +87,7 @@ fun KelpTvRootApp(
             episode = cmd.episodeNumber,
             autoOpenStreamDialog = cmd.autoOpenStreams
         )
-        zoomToastMessage = "Otevřeno z „${cmd.senderDeviceName}“: ${cmd.summary.title}"
+        zoomToastMessage = currentStrings.syncRemoteOpenedToast(cmd.senderDeviceName, cmd.summary.title)
     }
 
     LaunchedEffect(zoomToastMessage) {
@@ -128,6 +137,7 @@ fun KelpTvRootApp(
         }
 
         CompositionLocalProvider(
+            LocalKelpStrings provides currentStrings,
             LocalDesktopBackDispatcher provides backDispatcher,
             LocalUiScaleDiagnostics provides scaleDiag,
             LocalDensity provides overriddenDensity
@@ -157,20 +167,20 @@ fun KelpTvRootApp(
                                         val basePct = if (settings.autoUiScale) scaleDiag.effectivePercent else settings.uiScalePercent
                                         val next = (((basePct + 5) / 10) * 10 + 10).coerceIn(75, 250)
                                         controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = next) }
-                                        zoomToastMessage = "Měřítko UI: $next %"
+                                        zoomToastMessage = currentStrings.settingsUiScaleHudPercent(next)
                                         return@onPreviewKeyEvent true
                                     }
                                     Key.Minus, Key.NumPadSubtract -> {
                                         val basePct = if (settings.autoUiScale) scaleDiag.effectivePercent else settings.uiScalePercent
                                         val next = (((basePct + 5) / 10) * 10 - 10).coerceIn(75, 250)
                                         controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = next) }
-                                        zoomToastMessage = "Měřítko UI: $next %"
+                                        zoomToastMessage = currentStrings.settingsUiScaleHudPercent(next)
                                         return@onPreviewKeyEvent true
                                     }
                                     Key.Zero, Key.NumPad0 -> {
                                         controller.updateSettings { it.copy(autoUiScale = true, uiScalePercent = 100) }
                                         val autoPct = (scaleDiag.detectedOsHiDpiFactor * 100f).roundToInt()
-                                        zoomToastMessage = "Měřítko UI: Automaticky" + if (autoPct > 105) " (~$autoPct %)" else ""
+                                        zoomToastMessage = currentStrings.settingsUiScaleHudAuto(autoPct)
                                         return@onPreviewKeyEvent true
                                     }
                                     else -> {}

@@ -1,6 +1,8 @@
 package page.kelp.core.search
 
 import kotlinx.serialization.Serializable
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
 import kotlin.math.roundToInt
 
 @Serializable
@@ -21,22 +23,45 @@ enum class StreamSourceTier(
 }
 
 @Serializable
-enum class StreamSortMode(val label: String) {
-    RECOMMENDED("Doporučené"),
-    RESOLUTION("Rozlišení"),
-    LANGUAGE("Jazyk CZ/SK"),
-    SIZE_DESC("Velikost ↓"),
-    SIZE_ASC("Velikost ↑")
+enum class StreamSortMode {
+    RECOMMENDED,
+    RESOLUTION,
+    LANGUAGE,
+    SIZE_DESC,
+    SIZE_ASC;
+
+    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        RECOMMENDED -> strings.streamSortRecommended
+        RESOLUTION -> strings.streamSortResolution
+        LANGUAGE -> strings.streamSortLanguage
+        SIZE_DESC -> strings.streamSortSizeDesc
+        SIZE_ASC -> strings.streamSortSizeAsc
+    }
+
+    val label: String
+        get() = localizedLabel()
 }
 
 @Serializable
-enum class StreamQuickFilter(val label: String) {
-    ALL("Vše"),
-    CZ_DUB("CZ dabing"),
-    CZ_SK("CZ / SK"),
-    UHD_4K("4K"),
-    FHD_1080P("1080p"),
-    HDR_DV("HDR / DV");
+enum class StreamQuickFilter {
+    ALL,
+    CZ_DUB,
+    CZ_SK,
+    UHD_4K,
+    FHD_1080P,
+    HDR_DV;
+
+    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
+        ALL -> strings.streamFilterAll
+        CZ_DUB -> strings.streamFilterCzDub
+        CZ_SK -> strings.streamFilterCzSk
+        UHD_4K -> strings.streamFilter4k
+        FHD_1080P -> strings.streamFilter1080p
+        HDR_DV -> strings.streamFilterHdrDv
+    }
+
+    val label: String
+        get() = localizedLabel()
 
     fun matches(tags: MediaTags, isOfflineCopy: Boolean = false): Boolean {
         if (isOfflineCopy) return true
@@ -117,20 +142,26 @@ data class MediaTags(
         get() = hasCzSubtitles || hasSkSubtitles
 
     val primaryLanguageBadge: String
-        get() = when {
-            hasCzAudio && hasSkAudio -> "CZ+SK DAB"
+        get() = localizedLanguageBadge(KelpI18n.current)
+
+    fun localizedLanguageBadge(strings: KelpStrings): String {
+        val dub = strings.streamBadgeDub
+        val sub = strings.streamBadgeSub
+        return when {
+            hasCzAudio && hasSkAudio -> "CZ+SK $dub"
             hasCzAudio && "EN" in audioLanguages -> "CZ+EN"
-            hasCzAudio -> "CZ DAB"
+            hasCzAudio -> "CZ $dub"
             hasSkAudio && "EN" in audioLanguages -> "SK+EN"
-            hasSkAudio -> "SK DAB"
-            hasCzSubtitles && hasSkSubtitles -> "CZ/SK TIT"
-            hasCzSubtitles -> if ("EN" in audioLanguages) "EN • CZ TIT" else "CZ TIT"
-            hasSkSubtitles -> if ("EN" in audioLanguages) "EN • SK TIT" else "SK TIT"
+            hasSkAudio -> "SK $dub"
+            hasCzSubtitles && hasSkSubtitles -> "CZ/SK $sub"
+            hasCzSubtitles -> if ("EN" in audioLanguages) "EN • CZ $sub" else "CZ $sub"
+            hasSkSubtitles -> if ("EN" in audioLanguages) "EN • SK $sub" else "SK $sub"
             isMultiLanguage -> "MULTI"
             audioLanguages.isNotEmpty() -> audioLanguages.take(2).joinToString("+")
-            subtitleLanguages.isNotEmpty() -> "${subtitleLanguages.first()} TIT"
+            subtitleLanguages.isNotEmpty() -> "${subtitleLanguages.first()} $sub"
             else -> ""
         }
+    }
 
     val hdrDisplayLabel: String
         get() = hdrTags.joinToString(" / ")

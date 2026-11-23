@@ -49,6 +49,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -80,11 +83,18 @@ object MobilePalette {
     val MatchGreen = Color(0xFF46D369)
 }
 
-enum class MobileNavTab(val label: String, val icon: KelpIconType) {
-    HOME("Domů", KelpIconType.HOME),
-    SEARCH("Hledat", KelpIconType.SEARCH),
-    LIVE_TV("TV", KelpIconType.LIVE_TV),
-    LIBRARY("Knihovna", KelpIconType.LIBRARY)
+enum class MobileNavTab(val icon: KelpIconType) {
+    HOME(KelpIconType.HOME),
+    SEARCH(KelpIconType.SEARCH),
+    LIVE_TV(KelpIconType.LIVE_TV),
+    LIBRARY(KelpIconType.LIBRARY);
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        HOME -> s.navHome
+        SEARCH -> s.navSearch
+        LIVE_TV -> s.navLiveTv
+        LIBRARY -> s.navLibrary
+    }
 }
 
 enum class MobileLayoutClass {
@@ -381,6 +391,7 @@ fun MobileChromeScaffold(
     onTriggerQuickSync: () -> Unit,
     content: @Composable (layoutClass: MobileLayoutClass, contentPadding: PaddingValues) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var showProfileSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
     var showManageProfilesSheet by remember { mutableStateOf(false) }
@@ -482,13 +493,13 @@ fun MobileChromeScaffold(
                         MobileProfileAvatarSquare(profile = activeProfile, size = 40.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = activeProfile.name,
+                                text = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) s.profileMainDefault else activeProfile.name,
                                 color = Color.White,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (activeProfile.isKids) "Dětský profil" else "Standardní profil",
+                                text = if (activeProfile.isKids) s.profileKidsProfile else s.profileStandardProfile,
                                 color = MobilePalette.TextSecondary,
                                 fontSize = 13.sp
                             )
@@ -502,8 +513,8 @@ fun MobileChromeScaffold(
                     profiles.forEach { profile ->
                         val isCurrent = profile.id == activeProfile.id
                         MobileSheetActionRow(
-                            title = profile.name,
-                            subtitle = if (profile.isKids) "Dětský režim" else "Profil",
+                            title = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name,
+                            subtitle = if (profile.isKids) s.profileKidsMode else s.profileTitle,
                             leading = { MobileProfileAvatarSquare(profile = profile, size = 28.dp) },
                             trailingIcon = if (isCurrent) KelpIconType.CHECK else null,
                             onClick = {
@@ -514,8 +525,8 @@ fun MobileChromeScaffold(
                     }
 
                     MobileSheetActionRow(
-                        title = "Spravovat profily",
-                        subtitle = "Přidat nebo odebrat uživatelské účty",
+                        title = s.profileManageProfiles,
+                        subtitle = s.profileManageProfilesDesc,
                         icon = KelpIconType.USER_PROFILE,
                         onClick = {
                             showProfileSheet = false
@@ -526,7 +537,7 @@ fun MobileChromeScaffold(
                     HorizontalDivider(color = MobilePalette.Divider)
 
                     MobileSheetActionRow(
-                        title = "Synchronizace a zařízení",
+                        title = s.settingsCatSyncAndDevices,
                         subtitle = syncStatus.statusText,
                         icon = KelpIconType.SYNC,
                         onClick = {
@@ -536,8 +547,8 @@ fun MobileChromeScaffold(
                     )
 
                     MobileSheetActionRow(
-                        title = "Nastavení",
-                        subtitle = "Doplňky ($installedAddonsCount), přehrávač, titulky, offline",
+                        title = s.settingsTitle,
+                        subtitle = s.settingsProfileRowDesc(installedAddonsCount),
                         icon = KelpIconType.SETTINGS,
                         onClick = {
                             showProfileSheet = false
@@ -546,8 +557,8 @@ fun MobileChromeScaffold(
                     )
 
                     MobileSheetActionRow(
-                        title = "O aplikaci KELP",
-                        subtitle = "Verze 2.0.0 • Open-source mediální centrum",
+                        title = s.aboutTitleFull,
+                        subtitle = s.aboutMobileSubtitle,
                         icon = KelpIconType.INFO,
                         onClick = {
                             showProfileSheet = false
@@ -588,19 +599,19 @@ fun MobileChromeScaffold(
                     KelpAppIcon(size = 64.dp, cornerRadius = 16.dp)
                     KelpBrandLogo(height = 24.dp)
                     Text(
-                        text = "Verze 2.0.0  •  Android Mobile",
+                        text = s.aboutMobileVersionLine,
                         color = MobilePalette.TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Neutrální open-source mediální centrum pro Android telefony, tablety, Android TV a Desktop s podporou lokálních i síťových doplňků, offline stahování a šifrované synchronizace.",
+                        text = s.aboutMobileDescription,
                         color = MobilePalette.TextSecondary,
                         fontSize = 13.sp,
                         lineHeight = 19.sp
                     )
                     MobilePrimaryButton(
-                        text = "Zavřít",
+                        text = s.commonClose,
                         onClick = { showAboutSheet = false },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -664,6 +675,7 @@ private fun MobileBottomNavBar(
     activeTab: MobileNavTab,
     onSelectTab: (MobileNavTab) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -703,7 +715,7 @@ private fun MobileBottomNavBar(
                         )
                     }
                     Text(
-                        text = tab.label,
+                        text = tab.localizedLabel(s),
                         color = if (selected) Color.White else MobilePalette.TextMuted,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -724,6 +736,7 @@ private fun MobileSideNavRail(
     onSyncClick: () -> Unit,
     onProfileClick: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     Row(modifier = Modifier.fillMaxHeight()) {
         Column(
             modifier = Modifier
@@ -765,7 +778,7 @@ private fun MobileSideNavRail(
                             )
                         }
                         Text(
-                            text = tab.label,
+                            text = tab.localizedLabel(s),
                             color = if (selected) Color.White else MobilePalette.TextMuted,
                             fontSize = 10.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -878,6 +891,7 @@ private fun MobileManageProfilesSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var newName by remember { mutableStateOf("") }
     var isKids by remember { mutableStateOf(false) }
 
@@ -895,7 +909,7 @@ private fun MobileManageProfilesSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Správa profilů",
+                text = s.profileManageProfilesTitle,
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -917,9 +931,14 @@ private fun MobileManageProfilesSheet(
                 ) {
                     MobileProfileAvatarSquare(profile = profile, size = 32.dp)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(profile.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = if (profile.id == activeProfileId) "Aktivní profil" else if (profile.isKids) "Dětský profil" else "Profil",
+                            text = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (profile.id == activeProfileId) s.profileActiveProfile else if (profile.isKids) s.profileKidsProfile else s.profileTitle,
                             color = MobilePalette.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -942,7 +961,7 @@ private fun MobileManageProfilesSheet(
             HorizontalDivider(color = MobilePalette.Divider)
 
             Text(
-                text = "Nový profil",
+                text = s.profileNewProfile,
                 color = Color.White,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
@@ -951,7 +970,7 @@ private fun MobileManageProfilesSheet(
             MobileTextFieldBox(
                 value = newName,
                 onValueChange = { newName = it },
-                placeholder = "Jméno profilu…"
+                placeholder = s.profileNamePlaceholder
             )
 
             Row(
@@ -959,18 +978,18 @@ private fun MobileManageProfilesSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MobilePill(
-                    text = "Dospělý",
+                    text = s.profileAdult,
                     selected = !isKids,
                     onClick = { isKids = false }
                 )
                 MobilePill(
-                    text = "Dětský",
+                    text = s.profileKidsShort,
                     selected = isKids,
                     onClick = { isKids = true }
                 )
                 Spacer(Modifier.weight(1f))
                 MobilePrimaryButton(
-                    text = "Přidat",
+                    text = s.commonAdd,
                     icon = KelpIconType.PLUS,
                     onClick = {
                         if (newName.isNotBlank()) {
@@ -1039,18 +1058,13 @@ fun MobileTextFieldBox(
     }
 }
 
-fun formatSeasonsCz(count: Int): String = when {
-    count <= 0 -> "0 řad"
-    count == 1 -> "1 řada"
-    count in 2..4 -> "$count řady"
-    else -> "$count řad"
-}
+fun formatSeasonsCz(count: Int, s: KelpStrings = KelpI18n.current): String = s.seasonsCount(count)
 
-fun formatDurationMinutesCz(minutes: Int?): String? {
+fun formatDurationMinutesCz(minutes: Int?, s: KelpStrings = KelpI18n.current): String? {
     if (minutes == null || minutes <= 0) return null
     val h = minutes / 60
     val m = minutes % 60
-    return if (h > 0) "${h} h ${m} min" else "$m min"
+    return if (h > 0) s.durationHoursMinutes(h, m) else s.durationMinutes(m)
 }
 
 fun formatPlayerTime(seconds: Int): String {

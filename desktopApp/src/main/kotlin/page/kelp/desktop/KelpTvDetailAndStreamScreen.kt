@@ -57,6 +57,9 @@ import io.ktor.client.HttpClient
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.OfflineDownloadItem
@@ -102,6 +105,7 @@ private enum class DetailViewStep {
 fun TvMediaDetailScreen(
     controller: KelpAppController
 ) {
+    val s = LocalKelpStrings.current
     val detailState by controller.detailState.collectAsState()
     val currentDetail = detailState ?: return
     val summary = currentDetail.summary
@@ -239,7 +243,7 @@ fun TvMediaDetailScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TvMonochromeActionButton(
-                    label = "Zpět",
+                    label = s.commonBack,
                     icon = KelpIconType.ARROW_LEFT,
                     onClick = handleStepBack,
                     modifier = Modifier
@@ -516,6 +520,7 @@ private fun TvDetailOverviewStep(
     onOpenCollections: () -> Unit,
     onToggleWatched: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val summary = currentDetail.summary
 
     LaunchedEffect(summary.id) {
@@ -531,36 +536,36 @@ private fun TvDetailOverviewStep(
     val isMovieWatched = movieProgress?.status == WatchedStatus.WATCHED
     val isMovieOfflineCompleted = offlineMovieItem?.isCompleted == true
 
-    val tagsText = remember(currentDetail, isMovieWatched, movieResumeSec, offlineMovieItem, offlineShowCompletedCount) {
-        val base = buildDetailMetadataTags(currentDetail)
+    val tagsText = remember(currentDetail, isMovieWatched, movieResumeSec, offlineMovieItem, offlineShowCompletedCount, s) {
+        val base = buildDetailMetadataTags(currentDetail, s)
         val extraTags = buildList {
             if (base.isNotBlank()) add(base)
             when {
-                !isSeries && movieResumeSec > 0 -> add("Rozkoukáno")
-                !isSeries && isMovieWatched -> add("Zhlédnuto")
+                !isSeries && movieResumeSec > 0 -> add(s.mediaInProgress)
+                !isSeries && isMovieWatched -> add(s.mediaWatched)
             }
             if (!isSeries && offlineMovieItem != null && offlineMovieItem.isCompleted) {
-                add("Offline (${offlineMovieItem.sizeLabel})")
+                add(s.detailOfflineMovieMeta(offlineMovieItem.sizeLabel))
             } else if (isSeries && offlineShowCompletedCount > 0) {
-                add("Offline ($offlineShowCompletedCount dílů)")
+                add(s.detailOfflineEpisodesMeta(offlineShowCompletedCount))
             }
         }
         extraTags.joinToString("  •  ")
     }
 
-    val overviewText = remember(currentDetail) {
+    val overviewText = remember(currentDetail, s) {
         currentDetail.movieDetail?.overview?.takeIf { it.isNotBlank() }
             ?: currentDetail.tvDetail?.overview?.takeIf { it.isNotBlank() }
-            ?: summary.overview.ifBlank { "Popis není k dispozici." }
+            ?: summary.overview.ifBlank { s.detailNoOverview }
     }
 
     val primaryButtonLabel = when {
-        isSeries -> "Výběr epizody"
-        isMovieOfflineCompleted && movieResumeSec > 0 -> "Přehrát offline (${formatResumeClock(movieResumeSec)})"
-        isMovieOfflineCompleted -> "Přehrát offline"
-        movieResumeSec > 0 -> "Pokračovat od ${formatResumeClock(movieResumeSec)}"
-        isMovieWatched -> "Přehrát znovu"
-        else -> "Přehrát film"
+        isSeries -> s.detailSelectEpisode
+        isMovieOfflineCompleted && movieResumeSec > 0 -> s.detailPlayOfflineResume(formatResumeClock(movieResumeSec))
+        isMovieOfflineCompleted -> s.detailPlayOffline
+        movieResumeSec > 0 -> s.detailResumeFrom(formatResumeClock(movieResumeSec))
+        isMovieWatched -> s.detailPlayAgain
+        else -> s.detailPlayMovie
     }
 
     val primaryButtonIcon = when {
@@ -570,16 +575,16 @@ private fun TvDetailOverviewStep(
     }
 
     val offlineButtonLabel = when {
-        offlineMovieItem == null -> "Připravit offline"
-        offlineMovieItem.isCompleted -> "Smazat offline"
+        offlineMovieItem == null -> s.detailPrepareOffline
+        offlineMovieItem.isCompleted -> s.detailDeleteOffline
         offlineMovieItem.status == OfflineDownloadStatus.DOWNLOADING -> {
             val pct = ((offlineMovieLive?.fraction ?: offlineMovieItem.progressFraction) * 100f).roundToInt()
-            "Stahování $pct % (Pozastavit)"
+            s.detailDownloadingPauseLabel(pct)
         }
         offlineMovieItem.status == OfflineDownloadStatus.QUEUED ||
-            offlineMovieItem.status == OfflineDownloadStatus.RESOLVING -> "Ve frontě (Pozastavit)"
-        offlineMovieItem.status == OfflineDownloadStatus.PAUSED -> "Pokračovat stahování"
-        else -> "Zkusit stáhnout znovu"
+            offlineMovieItem.status == OfflineDownloadStatus.RESOLVING -> s.detailQueuedPauseLabel
+        offlineMovieItem.status == OfflineDownloadStatus.PAUSED -> s.detailResumeDownload
+        else -> s.detailRetryDownload
     }
     val offlineButtonIcon = when {
         offlineMovieItem == null -> KelpIconType.DOWNLOAD
@@ -663,7 +668,7 @@ private fun TvDetailOverviewStep(
 
             if (!isSeries && isMovieOfflineCompleted) {
                 TvMonochromeActionButton(
-                    label = "Jiné zdroje",
+                    label = s.detailOtherSources,
                     icon = KelpIconType.PLAY,
                     onClick = onOpenStreamsOtherSources,
                     modifier = Modifier.focusProperties { up = backButtonFocusRequester }
@@ -680,7 +685,7 @@ private fun TvDetailOverviewStep(
             }
 
             TvMonochromeActionButton(
-                label = if (collectionCount > 0) "V kolekci ($collectionCount)" else "Uložit do kolekce",
+                label = if (collectionCount > 0) s.detailInCollections(collectionCount) else s.detailSaveToCollection,
                 icon = if (collectionCount > 0) KelpIconType.CHECK else KelpIconType.COLLECTION,
                 onClick = onOpenCollections,
                 modifier = Modifier.focusProperties { up = backButtonFocusRequester }
@@ -688,7 +693,7 @@ private fun TvDetailOverviewStep(
 
             if (!isSeries) {
                 TvMonochromeActionButton(
-                    label = if (isMovieWatched) "Zhlédnuto" else "Označit zhlédnuto",
+                    label = if (isMovieWatched) s.mediaWatched else s.detailMarkWatchedShort,
                     icon = if (isMovieWatched) KelpIconType.CHECK else KelpIconType.EYE,
                     onClick = onToggleWatched,
                     modifier = Modifier.focusProperties { up = backButtonFocusRequester }
@@ -714,6 +719,7 @@ private fun TvDetailSeasonsStep(
     backButtonFocusRequester: FocusRequester,
     onSelectSeason: (TvSeason) -> Unit
 ) {
+    val strings = LocalKelpStrings.current
     val listState = rememberLazyListState()
     val itemRequesters = remember(seasons.size) { List(seasons.size) { FocusRequester() } }
 
@@ -735,7 +741,7 @@ private fun TvDetailSeasonsStep(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "$seriesTitle  •  Výběr série",
+            text = strings.detailTitleSelectSeason(seriesTitle),
             color = Color.White.copy(alpha = 0.65f),
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
@@ -750,7 +756,7 @@ private fun TvDetailSeasonsStep(
                     .padding(vertical = 32.dp)
             ) {
                 Text(
-                    text = "Načítám série...",
+                    text = strings.detailLoadingSeasons,
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 14.sp
                 )
@@ -762,7 +768,7 @@ private fun TvDetailSeasonsStep(
                     .padding(vertical = 32.dp)
             ) {
                 Text(
-                    text = "Žádné série nejsou k dispozici.",
+                    text = strings.detailNoSeasons,
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 14.sp
                 )
@@ -774,8 +780,8 @@ private fun TvDetailSeasonsStep(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
-                itemsIndexed(seasons, key = { _, s -> s.seasonNumber }) { index, season ->
-                    val seasonTitle = season.name.ifBlank { "Série ${season.seasonNumber}" }
+                itemsIndexed(seasons, key = { _, seasonItem -> seasonItem.seasonNumber }) { index, season ->
+                    val seasonTitle = season.name.ifBlank { strings.seasonNumberLabel(season.seasonNumber) }
                     val yearPart = season.airDate?.take(4)?.takeIf { it.isNotBlank() }
                     val seasonItems = seasonProgressMap[season.seasonNumber].orEmpty()
                     val hasInProgress = seasonItems.any {
@@ -784,14 +790,14 @@ private fun TvDetailSeasonsStep(
                     val watchedCount = seasonItems.count { it.status == WatchedStatus.WATCHED }
                     val allWatched = season.episodeCount > 0 && watchedCount >= season.episodeCount
                     val statusPart = when {
-                        hasInProgress || (watchedCount > 0 && !allWatched) -> "Rozkoukáno"
-                        allWatched -> "Zhlédnuto"
+                        hasInProgress || (watchedCount > 0 && !allWatched) -> strings.mediaInProgress
+                        allWatched -> strings.mediaWatched
                         else -> null
                     }
                     val offCount = offlineSeasonCounts[season.seasonNumber] ?: 0
                     val trailingLabel = buildString {
                         if (offCount > 0) {
-                            append("Offline $offCount")
+                            append(strings.detailOfflineShortCount(offCount))
                         }
                         if (statusPart != null) {
                             if (isNotEmpty()) append(" • ")
@@ -799,7 +805,7 @@ private fun TvDetailSeasonsStep(
                         }
                         if (season.episodeCount > 0) {
                             if (isNotEmpty()) append(" • ")
-                            append("${season.episodeCount} dílů")
+                            append(strings.episodesCount(season.episodeCount))
                         }
                         if (yearPart != null) {
                             if (isNotEmpty()) append(" • ")
@@ -891,6 +897,7 @@ private fun TvDetailEpisodesStep(
     onOpenSeasonOfflineModal: () -> Unit,
     onToggleSeasonWatched: (allCurrentlyWatched: Boolean) -> Unit
 ) {
+    val strings = LocalKelpStrings.current
     val listState = rememberLazyListState()
     var focusedEpisodeIndex by remember(seasonNumber, episodes.size) { mutableIntStateOf(0) }
     val itemRequesters = remember(seasonNumber, episodes.size) { List(episodes.size) { FocusRequester() } }
@@ -930,7 +937,7 @@ private fun TvDetailEpisodesStep(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "$seriesTitle  •  Série $seasonNumber",
+                text = strings.detailTitleSeason(seriesTitle, seasonNumber),
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -945,12 +952,12 @@ private fun TvDetailEpisodesStep(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TvCompactActionChip(
-                        label = "Připravit sérii offline",
+                        label = strings.detailPrepareSeasonOffline,
                         icon = KelpIconType.DOWNLOAD,
                         onClick = onOpenSeasonOfflineModal
                     )
                     TvCompactActionChip(
-                        label = if (allSeasonWatched) "Série zhlédnuta" else "Označit sérii",
+                        label = if (allSeasonWatched) strings.detailSeasonWatched else strings.detailMarkSeason,
                         icon = if (allSeasonWatched) KelpIconType.CHECK else KelpIconType.EYE,
                         onClick = { onToggleSeasonWatched(allSeasonWatched) }
                     )
@@ -962,12 +969,12 @@ private fun TvDetailEpisodesStep(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    itemsIndexed(seasons, key = { _, s -> "ep_s_pill_${s.seasonNumber}" }) { _, s ->
-                        val isCurrentSeason = s.seasonNumber == seasonNumber
+                    itemsIndexed(seasons, key = { _, seasonItem -> "ep_s_pill_${seasonItem.seasonNumber}" }) { _, seasonItem ->
+                        val isCurrentSeason = seasonItem.seasonNumber == seasonNumber
                         Surface(
                             onClick = {
                                 if (!isCurrentSeason) {
-                                    onSelectSeason(s.seasonNumber)
+                                    onSelectSeason(seasonItem.seasonNumber)
                                 }
                             },
                             shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
@@ -987,7 +994,7 @@ private fun TvDetailEpisodesStep(
                             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
                         ) {
                             Text(
-                                text = "Série ${s.seasonNumber}",
+                                text = strings.seasonNumberLabel(seasonItem.seasonNumber),
                                 fontSize = 12.sp,
                                 fontWeight = if (isCurrentSeason) FontWeight.Bold else FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1004,7 +1011,7 @@ private fun TvDetailEpisodesStep(
                         .padding(vertical = 32.dp)
                 ) {
                     Text(
-                        text = "Načítám díly...",
+                        text = strings.detailLoadingEpisodes,
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 14.sp
                     )
@@ -1016,7 +1023,7 @@ private fun TvDetailEpisodesStep(
                         .padding(vertical = 32.dp)
                 ) {
                     Text(
-                        text = "Pro tuto sérii nebyly nalezeny žádné díly.",
+                        text = strings.detailNoEpisodesInSeason,
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 14.sp
                     )
@@ -1037,32 +1044,32 @@ private fun TvDetailEpisodesStep(
                         } else 0
                         val isInProgress = epResumeSec > 0
                         val isWatched = epProgress?.status == WatchedStatus.WATCHED
-                        val epName = ep.name.ifBlank { "Epizoda ${ep.episodeNumber}" }
+                        val epName = ep.name.ifBlank { strings.episodeNumberLabel(ep.episodeNumber) }
                         val epRuntime = ep.runtime ?: 0
                         val offlineTag = when {
                             epOffline == null -> null
-                            epOffline.isCompleted -> "OFFLINE"
+                            epOffline.isCompleted -> strings.mediaOfflineBadge
                             epOffline.status == OfflineDownloadStatus.DOWNLOADING ->
                                 "${((epLive?.fraction ?: epOffline.progressFraction) * 100f).roundToInt()} %"
-                            epOffline.isActive -> "FRONTA"
-                            epOffline.status == OfflineDownloadStatus.PAUSED -> "PAUZA"
-                            else -> "CHYBA"
+                            epOffline.isActive -> strings.offlineQueueBadge
+                            epOffline.status == OfflineDownloadStatus.PAUSED -> strings.offlinePauseBadge
+                            else -> strings.offlineErrorBadge
                         }
                         val trailingInfo = buildString {
                             if (offlineTag != null) append(offlineTag)
                             when {
                                 isInProgress -> {
                                     if (isNotEmpty()) append(" • ")
-                                    append("Rozkoukáno")
+                                    append(strings.mediaInProgress)
                                 }
                                 isWatched -> {
                                     if (isNotEmpty()) append(" • ")
-                                    append("Zhlédnuto")
+                                    append(strings.mediaWatched)
                                 }
                             }
                             if (epRuntime > 0) {
                                 if (isNotEmpty()) append(" • ")
-                                append("${epRuntime}m")
+                                append("${epRuntime}${strings.mediaMinutesShort}")
                             }
                         }
 
@@ -1084,7 +1091,7 @@ private fun TvDetailEpisodesStep(
                             supportingContent = if (isInProgress) {
                                 {
                                     Text(
-                                        text = "Pokračovat od ${formatResumeClock(epResumeSec)}",
+                                        text = strings.detailResumeFrom(formatResumeClock(epResumeSec)),
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1191,7 +1198,7 @@ private fun TvDetailEpisodesStep(
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "OFFLINE • ${focusedOffline.sizeLabel}",
+                                text = "${strings.mediaOfflineBadge} • ${focusedOffline.sizeLabel}",
                                 color = Color.Black,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Black
@@ -1220,21 +1227,21 @@ private fun TvDetailEpisodesStep(
                 val focusedRuntime = focusedEpisode.runtime ?: 0
                 val epMeta = buildList {
                     add(epCode)
-                    if (focusedIsOfflineReady) add("Uloženo offline (${focusedOffline.sizeLabel})")
+                    if (focusedIsOfflineReady) add(strings.detailOfflineSavedSize(focusedOffline.sizeLabel))
                     when {
-                        focusedIsInProgress -> add("Rozkoukáno (od ${formatResumeClock(focusedResumeSec)})")
-                        focusedIsWatched -> add("Zhlédnuto")
+                        focusedIsInProgress -> add(strings.detailInProgressFrom(formatResumeClock(focusedResumeSec)))
+                        focusedIsWatched -> add(strings.mediaWatched)
                     }
-                    if (focusedRuntime > 0) add("$focusedRuntime min")
+                    if (focusedRuntime > 0) add(strings.durationMinutes(focusedRuntime))
                     val epYear = focusedEpisode.airDate?.take(4)?.takeIf { it.isNotBlank() }
                     if (epYear != null) add(epYear)
                     if (focusedEpisode.voteAverage > 0.0) {
-                        add("Hodnocení ${(focusedEpisode.voteAverage * 10).roundToInt()} %")
+                        add(strings.detailRatingLabel((focusedEpisode.voteAverage * 10).roundToInt()))
                     }
                 }.joinToString("  •  ")
 
                 Text(
-                    text = "${focusedEpisode.episodeNumber}. ${focusedEpisode.name.ifBlank { "Epizoda ${focusedEpisode.episodeNumber}" }}",
+                    text = "${focusedEpisode.episodeNumber}. ${focusedEpisode.name.ifBlank { strings.episodeNumberLabel(focusedEpisode.episodeNumber) }}",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -1250,7 +1257,7 @@ private fun TvDetailEpisodesStep(
                 )
 
                 Text(
-                    text = focusedEpisode.overview.ifBlank { "Popis tohoto dílu není k dispozici." },
+                    text = focusedEpisode.overview.ifBlank { strings.detailNoEpisodeOverview },
                     color = Color.White.copy(alpha = 0.82f),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -1262,13 +1269,13 @@ private fun TvDetailEpisodesStep(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 val epOfflineBtnLabel = when {
-                    focusedOffline == null -> "Připravit offline"
-                    focusedOffline.isCompleted -> "Smazat offline"
+                    focusedOffline == null -> strings.detailPrepareOffline
+                    focusedOffline.isCompleted -> strings.detailDeleteOffline
                     focusedOffline.status == OfflineDownloadStatus.DOWNLOADING ->
-                        "Stahování ${((focusedLive?.fraction ?: focusedOffline.progressFraction) * 100f).roundToInt()} %"
-                    focusedOffline.isActive -> "Ve frontě (Pozastavit)"
-                    focusedOffline.status == OfflineDownloadStatus.PAUSED -> "Pokračovat stahování"
-                    else -> "Zkusit znovu"
+                        strings.detailDownloadingShortProgress(((focusedLive?.fraction ?: focusedOffline.progressFraction) * 100f).roundToInt())
+                    focusedOffline.isActive -> strings.detailQueuedPauseLabel
+                    focusedOffline.status == OfflineDownloadStatus.PAUSED -> strings.detailResumeDownload
+                    else -> strings.commonRetry
                 }
                 val epOfflineBtnIcon = when {
                     focusedOffline == null -> KelpIconType.DOWNLOAD
@@ -1283,9 +1290,9 @@ private fun TvDetailEpisodesStep(
                 ) {
                     TvMonochromeActionButton(
                         label = when {
-                            focusedIsOfflineReady -> "Přehrát offline $epCode"
-                            focusedIsInProgress -> "Pokračovat od ${formatResumeClock(focusedResumeSec)}"
-                            else -> "Přehrát díl $epCode"
+                            focusedIsOfflineReady -> strings.detailPlayOfflineEpisode(epCode)
+                            focusedIsInProgress -> strings.detailResumeFrom(formatResumeClock(focusedResumeSec))
+                            else -> strings.detailPlayEpisode(epCode)
                         },
                         icon = if (focusedIsOfflineReady) KelpIconType.OFFLINE_CHECK else KelpIconType.PLAY,
                         onClick = { onSelectEpisode(focusedEpisode) }
@@ -1293,7 +1300,7 @@ private fun TvDetailEpisodesStep(
 
                     if (focusedIsOfflineReady) {
                         TvMonochromeActionButton(
-                            label = "Jiné zdroje",
+                            label = strings.detailOtherSources,
                             icon = KelpIconType.PLAY,
                             onClick = { onOpenEpisodeSources(focusedEpisode) }
                         )
@@ -1306,7 +1313,7 @@ private fun TvDetailEpisodesStep(
                     )
 
                     TvMonochromeActionButton(
-                        label = if (focusedIsWatched) "Zhlédnuto" else "Označit zhlédnuto",
+                        label = if (focusedIsWatched) strings.mediaWatched else strings.detailMarkWatchedShort,
                         icon = if (focusedIsWatched) KelpIconType.CHECK else KelpIconType.EYE,
                         onClick = { onToggleEpisodeWatched(focusedEpisode) }
                     )
@@ -1359,6 +1366,7 @@ private fun TvDetailCollectionPickerModal(
     onCreateCollection: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var newListName by remember { mutableStateOf("") }
 
     Box(
@@ -1377,7 +1385,7 @@ private fun TvDetailCollectionPickerModal(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Přidat do kolekce",
+                text = s.detailAddToCollection,
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -1398,6 +1406,11 @@ private fun TvDetailCollectionPickerModal(
             ) {
                 itemsIndexed(collections, key = { _, list -> list.id }) { _, list ->
                     val checked = list.id in selectedIds
+                    val colDisplayName = if (KelpI18n.isDefaultFavoritesName(list.name)) {
+                        s.collectionFavorites
+                    } else {
+                        list.name
+                    }
                     ListItem(
                         selected = checked,
                         onClick = { onToggleCollection(list.id) },
@@ -1410,14 +1423,14 @@ private fun TvDetailCollectionPickerModal(
                         },
                         headlineContent = {
                             Text(
-                                text = list.name,
+                                text = colDisplayName,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         },
                         trailingContent = {
                             Text(
-                                text = if (checked) "Přidáno" else "Přidat",
+                                text = if (checked) s.commonAdded else s.commonAdd,
                                 fontSize = 12.sp,
                                 fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal
                             )
@@ -1444,7 +1457,7 @@ private fun TvDetailCollectionPickerModal(
                 ) {
                     if (newListName.isEmpty()) {
                         Text(
-                            text = "Název nové kolekce...",
+                            text = s.collectionNewNamePlaceholder,
                             color = Color.White.copy(alpha = 0.42f),
                             fontSize = 13.sp
                         )
@@ -1459,7 +1472,7 @@ private fun TvDetailCollectionPickerModal(
                     )
                 }
                 TvMonochromeActionButton(
-                    label = "Vytvořit",
+                    label = s.commonCreate,
                     icon = KelpIconType.PLUS,
                     onClick = {
                         if (newListName.isNotBlank()) {
@@ -1475,7 +1488,7 @@ private fun TvDetailCollectionPickerModal(
                 horizontalArrangement = Arrangement.End
             ) {
                 TvMonochromeActionButton(
-                    label = "Hotovo",
+                    label = s.commonDone,
                     icon = KelpIconType.CHECK,
                     onClick = onDismiss
                 )
@@ -1499,6 +1512,7 @@ private fun TvSeasonBatchOfflineModal(
     onDeleteSeasonOffline: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1515,13 +1529,13 @@ private fun TvSeasonBatchOfflineModal(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Připravit sérii offline",
+                text = s.detailPrepareSeasonOffline,
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "$seriesTitle • Série $seasonNumber — v dalším kroku zvolíte vzorový stream a KELP automaticky spáruje ostatní díly.",
+                text = s.detailBatchModalSubtitle(seriesTitle, seasonNumber),
                 color = Color.White.copy(alpha = 0.68f),
                 fontSize = 13.sp,
                 lineHeight = 18.sp
@@ -1531,8 +1545,8 @@ private fun TvSeasonBatchOfflineModal(
                 selected = false,
                 onClick = onDownloadAll,
                 leadingContent = { KelpIcon(KelpIconType.DOWNLOAD, color = LocalContentColor.current, size = 16.dp) },
-                headlineContent = { Text("Celá série ($allEpisodesCount dílů)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
-                supportingContent = { Text("Stáhne všechny chybějící epizody v této sérii", fontSize = 12.sp) },
+                headlineContent = { Text(s.detailWholeSeasonCount(allEpisodesCount), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                supportingContent = { Text(s.detailDownloadMissingSeasonDesc, fontSize = 12.sp) },
                 colors = tvMonochromeListItemColors(),
                 scale = ListItemDefaults.scale(focusedScale = 1.0f)
             )
@@ -1542,8 +1556,8 @@ private fun TvSeasonBatchOfflineModal(
                     selected = false,
                     onClick = onDownloadUnwatched,
                     leadingContent = { KelpIcon(KelpIconType.DOWNLOAD, color = LocalContentColor.current, size = 16.dp) },
-                    headlineContent = { Text("Jen nezhlédnuté ($unwatchedCount dílů)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
-                    supportingContent = { Text("Přeskočí již zhlédnuté epizody", fontSize = 12.sp) },
+                    headlineContent = { Text(s.detailUnwatchedOnlyCount(unwatchedCount), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                    supportingContent = { Text(s.detailSkipWatchedEpisodesDesc, fontSize = 12.sp) },
                     colors = tvMonochromeListItemColors(),
                     scale = ListItemDefaults.scale(focusedScale = 1.0f)
                 )
@@ -1554,8 +1568,8 @@ private fun TvSeasonBatchOfflineModal(
                     selected = false,
                     onClick = onDownloadNext3,
                     leadingContent = { KelpIcon(KelpIconType.DOWNLOAD, color = LocalContentColor.current, size = 16.dp) },
-                    headlineContent = { Text("Dalších $next3Count nezhlédnuté díly", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
-                    supportingContent = { Text("Ideální na cestu při menším úložišti", fontSize = 12.sp) },
+                    headlineContent = { Text(s.detailNextNUnwatched(next3Count), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                    supportingContent = { Text(s.detailIdealForTravelDesc, fontSize = 12.sp) },
                     colors = tvMonochromeListItemColors(),
                     scale = ListItemDefaults.scale(focusedScale = 1.0f)
                 )
@@ -1566,8 +1580,8 @@ private fun TvSeasonBatchOfflineModal(
                     selected = false,
                     onClick = onDeleteSeasonOffline,
                     leadingContent = { KelpIcon(KelpIconType.TRASH, color = LocalContentColor.current, size = 16.dp) },
-                    headlineContent = { Text("Smazat offline kopie série ($existingOfflineCount)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
-                    supportingContent = { Text("Uvolní místo z této série", fontSize = 12.sp) },
+                    headlineContent = { Text(s.detailDeleteSeasonOfflineCopies(existingOfflineCount), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                    supportingContent = { Text(s.detailFreeSeasonSpaceDesc, fontSize = 12.sp) },
                     colors = tvMonochromeListItemColors(),
                     scale = ListItemDefaults.scale(focusedScale = 1.0f)
                 )
@@ -1578,7 +1592,7 @@ private fun TvSeasonBatchOfflineModal(
                 horizontalArrangement = Arrangement.End
             ) {
                 TvMonochromeActionButton(
-                    label = "Zavřít",
+                    label = s.commonClose,
                     icon = KelpIconType.CLOSE,
                     onClick = onDismiss
                 )
@@ -1611,6 +1625,7 @@ private fun formatResumeClock(totalSeconds: Int): String {
 fun TvStreamPickerOverlay(
     controller: KelpAppController
 ) {
+    val strings = LocalKelpStrings.current
     val detailState by controller.detailState.collectAsState()
     val currentDetail = detailState ?: return
     val streamSearchState by controller.streamSearchState.collectAsState()
@@ -1745,27 +1760,27 @@ fun TvStreamPickerOverlay(
 
     val pickerSubtitle = when {
         isLoading && totalAddons > 0 ->
-            "Prohledáno $completedAddons/$totalAddons doplňků  •  nalezeno ${allStreams.size} streamů"
-        isLoading -> "Prohledávám aktivní doplňky…"
+            strings.streamSearchedAddonsFound(completedAddons, totalAddons, allStreams.size)
+        isLoading -> strings.streamSearchingAddons
         pickerMode == StreamPickerMode.PLAY ->
             if (activeFilter == StreamQuickFilter.ALL && activeAddonId == null) {
-                "Vyberte stream k přehrání (${displayedStreams.size} zdrojů)"
+                strings.streamSelectToPlay(displayedStreams.size)
             } else {
-                "Zobrazeno ${displayedStreams.size} z ${allStreams.size} zdrojů"
+                strings.streamShownOfTotal(displayedStreams.size, allStreams.size, null)
             }
         pickerMode == StreamPickerMode.DOWNLOAD_SINGLE ->
-            "Vyberte stream, který chcete stáhnout offline (${displayedStreams.size} zdrojů)"
+            strings.streamSelectToDownload(displayedStreams.size)
         pickerMode is StreamPickerMode.DOWNLOAD_SEASON_BATCH ->
-            "Vyberte vzorový stream pro ${pickerMode.episodesToDownload.size} dílů — ostatní díly se spárují automaticky"
+            strings.streamSelectBatchPattern(pickerMode.episodesToDownload.size)
         else ->
-            "Vyberte zdroj pro spuštění offline stahování (${displayedStreams.size} zdrojů)"
+            strings.streamSelectForOfflineStart(displayedStreams.size)
     }
 
     val primaryActionText = when (pickerMode) {
-        StreamPickerMode.PLAY -> "Přehrát"
-        StreamPickerMode.DOWNLOAD_SINGLE -> "Stáhnout"
-        is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> "Použít vzor"
-        is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> "Stáhnout"
+        StreamPickerMode.PLAY -> strings.streamActionPlay
+        StreamPickerMode.DOWNLOAD_SINGLE -> strings.streamActionDownload
+        is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> strings.streamActionUsePattern
+        is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> strings.streamActionDownload
     }
 
     val activeFilterIdx = visibleFilters.indexOf(activeFilter).coerceAtLeast(0)
@@ -1815,7 +1830,7 @@ fun TvStreamPickerOverlay(
                 }
 
                 TvMonochromeActionButton(
-                    label = "Zavřít",
+                    label = strings.commonClose,
                     icon = KelpIconType.CLOSE,
                     onClick = { controller.closeStreamSelectModal() },
                     modifier = Modifier
@@ -1866,7 +1881,8 @@ fun TvStreamPickerOverlay(
                     visibleFilters.forEachIndexed { idx, filter ->
                         val isSelected = activeFilter == filter
                         val count = filterCounts[filter] ?: 0
-                        val chipLabel = if (addonFilteredStreams.isNotEmpty()) "${filter.label} ($count)" else filter.label
+                        val filterLabel = filter.localizedLabel(strings)
+                        val chipLabel = if (addonFilteredStreams.isNotEmpty()) "$filterLabel ($count)" else filterLabel
                         DesktopStreamPickerPill(
                             label = chipLabel,
                             selected = isSelected,
@@ -1912,9 +1928,9 @@ fun TvStreamPickerOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (showAddonCycle) {
-                        val activeAddonLabel = availableAddons.firstOrNull { it.first == activeAddonId }?.second ?: "Vše"
+                        val activeAddonLabel = availableAddons.firstOrNull { it.first == activeAddonId }?.second ?: strings.commonAll
                         DesktopStreamPickerPill(
-                            label = "Zdroj: $activeAddonLabel",
+                            label = strings.streamSourceChip(activeAddonLabel),
                             selected = activeAddonId != null,
                             icon = KelpIconType.FILTER,
                             onClick = {
@@ -1952,7 +1968,7 @@ fun TvStreamPickerOverlay(
                     }
 
                     DesktopStreamPickerPill(
-                        label = "Řadit: ${sortMode.label}",
+                        label = strings.streamSortChip(sortMode.localizedLabel(strings)),
                         selected = sortMode != StreamSortMode.RECOMMENDED,
                         icon = KelpIconType.SORT,
                         onClick = {
@@ -1999,7 +2015,7 @@ fun TvStreamPickerOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Hledám dostupné streamy…",
+                        text = strings.streamSearchingAvailable,
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 15.sp
                     )
@@ -2013,9 +2029,9 @@ fun TvStreamPickerOverlay(
                 ) {
                     Text(
                         text = if (allStreams.isEmpty()) {
-                            "Žádné streamy nebyly nalezeny. Zkontrolujte nainstalované doplňky v Nastavení."
+                            strings.streamNoStreamsFound
                         } else {
-                            "Žádný stream neodpovídá zvolenému filtru (${activeFilter.label})."
+                            strings.streamNoneMatchFilter(activeFilter.localizedLabel(strings))
                         },
                         color = Color.White.copy(alpha = 0.7f),
                         fontSize = 14.sp,
@@ -2031,12 +2047,12 @@ fun TvStreamPickerOverlay(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    itemsIndexed(displayedStreams, key = { i, s -> "${s.sourceAddonId}_${s.id}_$i" }) { index, stream ->
+                    itemsIndexed(displayedStreams, key = { i, item -> "${item.sourceAddonId}_${item.id}_$i" }) { index, stream ->
                         val isOfflineCopy = stream.sourceAddonId == "kelp_offline"
                         val isTopRecommended = !isOfflineCopy && stream.id == topRecommendedStreamId
                         DesktopRichStreamCard(
                             stream = stream,
-                            actionLabel = if (isOfflineCopy) "Přehrát offline" else primaryActionText,
+                            actionLabel = if (isOfflineCopy) strings.detailPlayOffline else primaryActionText,
                             isOfflinePinned = isOfflineCopy,
                             isTopRecommended = isTopRecommended,
                             onInspected = { inspectedStream = stream },
@@ -2069,9 +2085,9 @@ fun TvStreamPickerOverlay(
                         if (!isOff && current.sourceAddonName.isNotBlank()) add(current.sourceAddonName)
                         if (fTags.container.isNotBlank()) add(fTags.container)
                         if (current.externalSubtitles.isNotEmpty()) {
-                            add("${current.externalSubtitles.size} ext. titulků")
+                            add(strings.streamExtSubtitlesShort(current.externalSubtitles.size))
                         }
-                        if (current.isVeryHighBitrate) add("Vysoký bitrate — vyžaduje rychlé připojení")
+                        if (current.isVeryHighBitrate) add(strings.streamHighBitrateWarning)
                     }.joinToString("  •  ")
 
                     Column(
@@ -2158,36 +2174,37 @@ private fun DesktopStreamPickerPill(
 @Composable
 private fun DesktopRichStreamCard(
     stream: ResolvedStream,
-    actionLabel: String = "Přehrát",
+    actionLabel: String,
     isOfflinePinned: Boolean = false,
     isTopRecommended: Boolean = false,
     onInspected: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKelpStrings.current
     val tags = remember(stream) { stream.resolvedTags() }
-    val resolutionText = if (isOfflinePinned) "OFFLINE" else tags.shortResolutionLabel
+    val resolutionText = if (isOfflinePinned) s.mediaOfflineBadge else tags.shortResolutionLabel
     val sourceSubText = when {
-        isOfflinePinned -> "ULOŽENO"
+        isOfflinePinned -> s.streamBadgeStored
         tags.sourceBadge.isNotBlank() -> tags.sourceBadge.uppercase()
         tags.container.isNotBlank() -> tags.container
         else -> ""
     }
 
-    val badges = remember(tags, isOfflinePinned, isTopRecommended) {
+    val badges = remember(tags, isOfflinePinned, isTopRecommended, s) {
         buildList<Pair<String, Boolean>> {
             if (isOfflinePinned) {
-                add("V ZAŘÍZENÍ" to true)
+                add(s.streamBadgeOnDevice to true)
             }
-            val langBadge = tags.primaryLanguageBadge
+            val langBadge = tags.localizedLanguageBadge(s)
             if (langBadge.isNotBlank()) {
                 add(langBadge to (tags.hasCzOrSkAudio || tags.hasCzOrSkSubtitles))
             }
             if (isTopRecommended) {
-                add("DOPORUČENO" to false)
+                add(s.streamBadgeRecommended to false)
             }
             if (tags.isLowQualityCam) {
-                add("NÍZKÁ KVALITA" to false)
+                add(s.streamBadgeLowQuality to false)
             }
             if (tags.is3D) {
                 add("3D" to false)
@@ -2425,7 +2442,7 @@ private fun tvMonochromeListItemColors() = ListItemDefaults.colors(
     selectedContentColor = Color.White
 )
 
-private fun buildDetailMetadataTags(detail: ContentDetailViewState): String {
+private fun buildDetailMetadataTags(detail: ContentDetailViewState, s: KelpStrings): String {
     val summary = detail.summary
     val movie = detail.movieDetail
     val tv = detail.tvDetail
@@ -2447,21 +2464,16 @@ private fun buildDetailMetadataTags(detail: ContentDetailViewState): String {
     val durationOrSeasons = when (summary.type) {
         MediaType.SERIES -> {
             val count = tv?.seasons?.count { it.seasonNumber > 0 } ?: 0
-            when {
-                count == 1 -> "1 řada"
-                count in 2..4 -> "$count řady"
-                count >= 5 -> "$count řad"
-                else -> "Seriál"
-            }
+            if (count > 0) s.seasonsCount(count) else s.mediaSeries
         }
         MediaType.MOVIE -> {
             val runtime = movie?.runtime ?: 0
-            if (runtime > 0) "$runtime min" else "Film"
+            if (runtime > 0) s.durationMinutes(runtime) else s.mediaMovie
         }
     }
 
     val ratingPct = (summary.voteAverage * 10.0).roundToInt()
-    val ratingText = if (ratingPct > 0) "Hodnocení $ratingPct %" else null
+    val ratingText = if (ratingPct > 0) s.detailRatingLabel(ratingPct) else null
 
     return listOfNotNull(
         genresText.takeIf { it.isNotBlank() },

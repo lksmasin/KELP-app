@@ -318,7 +318,7 @@ class KelpStorageRepository(
     private val _activeProfile = MutableStateFlow(
         AppProfile(
             id = DEFAULT_PROFILE_ID,
-            name = "Hlavní profil",
+            name = page.kelp.core.i18n.KelpI18n.current.profileMainDefault,
             createdAtEpochMs = currentTimeMillis()
         )
     )
@@ -369,7 +369,7 @@ class KelpStorageRepository(
         if (loaded.isEmpty()) {
             val defaultProfile = AppProfile(
                 id = DEFAULT_PROFILE_ID,
-                name = "Hlavní profil",
+                name = page.kelp.core.i18n.KelpI18n.current.profileMainDefault,
                 createdAtEpochMs = currentTimeMillis()
             )
             saveProfileLocked(defaultProfile)
@@ -468,7 +468,7 @@ class KelpStorageRepository(
                     list.add(
                         AppProfile(
                             id = cursor.getString(0) ?: DEFAULT_PROFILE_ID,
-                            name = cursor.getString(1) ?: "Profil",
+                            name = cursor.getString(1) ?: page.kelp.core.i18n.KelpI18n.current.profileTitle,
                             avatarUrl = cursor.getString(2),
                             isKids = (cursor.getLong(3) ?: 0L) != 0L,
                             createdAtEpochMs = cursor.getLong(4) ?: 0L,
@@ -797,7 +797,7 @@ class KelpStorageRepository(
             val now = currentTimeMillis()
             val created = MediaList(
                 id = "list_${now}_${(name.hashCode() and 0x7FFF)}",
-                name = name.trim().ifBlank { "Nová kolekce" },
+                name = name.trim().ifBlank { page.kelp.core.i18n.KelpI18n.current.collectionNew },
                 description = description?.trim()?.takeIf { it.isNotBlank() },
                 type = MediaListType.LOCAL,
                 isPublic = false,
@@ -1771,8 +1771,8 @@ class KelpStorageRepository(
                 profileId,
                 MediaList(
                     id = FAVORITES_LIST_ID,
-                    name = "Oblíbené",
-                    description = "Vaše nejoblíbenější filmy a seriály",
+                    name = page.kelp.core.i18n.KelpI18n.current.collectionFavorites,
+                    description = page.kelp.core.i18n.KelpI18n.current.collectionFavoritesDesc,
                     type = MediaListType.LOCAL,
                     isPublic = false,
                     updatedAtEpochMs = currentTimeMillis()
@@ -1933,7 +1933,7 @@ object UpNextCalculator {
                             type = WatchedType.MOVIE,
                             tmdbId = item.tmdbId,
                             title = item.title,
-                            subtitle = "Pokračovat v přehrávání (${(item.progress * 100).toInt()} %)",
+                            subtitle = page.kelp.core.i18n.KelpI18n.current.libraryResumeContinueSubtitle((item.progress * 100).toInt()),
                             posterUrl = item.posterPath,
                             resumePositionSeconds = pos,
                             progress = item.progress,
@@ -1980,7 +1980,7 @@ object UpNextCalculator {
                             tmdbId = showId,
                             showTmdbId = showId,
                             title = showName,
-                            subtitle = "Další díl • S${sStr}E$eStr",
+                            subtitle = page.kelp.core.i18n.KelpI18n.current.libraryNextEpisodeSubtitle(sStr, eStr),
                             posterUrl = item.posterPath,
                             resumePositionSeconds = 0,
                             progress = 0.0,

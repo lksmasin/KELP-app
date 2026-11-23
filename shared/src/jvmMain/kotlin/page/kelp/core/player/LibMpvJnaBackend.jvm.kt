@@ -555,11 +555,12 @@ class LibMpvJnaBackend(
                         val reason = endFilePtr.getInt(0L)
                         val errCode = endFilePtr.getInt(4L)
                         if (reason == LibMpvNative.MPV_END_FILE_REASON_ERROR && errCode < 0) {
-                            val errText = lib.mpv_error_string(errCode) ?: "Chyba $errCode"
+                            val s = page.kelp.core.i18n.KelpI18n.current
+                            val errText = lib.mpv_error_string(errCode) ?: s.playerErrCode(errCode)
                             _state.value = _state.value.copy(
                                 isPlaying = false,
                                 isBuffering = false,
-                                errorMessage = "Chyba přehrávání ($errText)"
+                                errorMessage = s.playerErrPlayback(errText)
                             )
                         }
                     }
@@ -594,7 +595,7 @@ class LibMpvJnaBackend(
                         if (!title.isNullOrBlank()) {
                             append(title)
                         } else {
-                            append("Zvuková stopa ${idx + 1}")
+                            append(page.kelp.core.i18n.KelpI18n.current.playerAudioTrackFallback(idx + 1))
                         }
                         if (lang.isNotBlank() && lang != "und") {
                             append(" (${lang.uppercase()})")
@@ -619,7 +620,7 @@ class LibMpvJnaBackend(
                         if (!title.isNullOrBlank()) {
                             append(title)
                         } else {
-                            append("Titulky ${idx + 1}")
+                            append(page.kelp.core.i18n.KelpI18n.current.playerSubtitleTrackFallback(idx + 1))
                         }
                         if (lang.isNotBlank() && lang != "und") {
                             append(" (${lang.uppercase()})")
@@ -672,7 +673,7 @@ class LibMpvJnaBackend(
         for (i in 0 until chapterCount) {
             val timeSec = readPropertyString(handle, "chapter-list/$i/time")?.toDoubleOrNull() ?: continue
             val rawTitle = readPropertyString(handle, "chapter-list/$i/title")?.trim().orEmpty()
-            val title = rawTitle.ifBlank { "Kapitola ${i + 1}" }
+            val title = rawTitle.ifBlank { page.kelp.core.i18n.KelpI18n.current.playerChapterNumber(i + 1) }
             rawChapters.add(title to timeSec.coerceAtLeast(0.0))
         }
         if (rawChapters.isEmpty()) return
@@ -803,13 +804,13 @@ class LibMpvJnaBackend(
             _state.value = PlayerState(
                 isPlaying = false,
                 isBuffering = false,
-                errorMessage = "Nepodařilo se získat platnou adresu streamu."
+                errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveValidUrl
             )
             return
         }
 
         val defaultAudio = listOf(
-            AudioTrackInfo(0, "aid_1", "Originální zvuk / Hlavní stopa", "cs", "eac3", 6),
+            AudioTrackInfo(0, "aid_1", page.kelp.core.i18n.KelpI18n.current.playerOriginalAudioTrack, "cs", "eac3", 6),
             AudioTrackInfo(1, "aid_2", "English Audio Track", "en", "ac3", 6)
         )
         val mappedSubs = externalSubtitles.mapIndexed { idx, sub ->
@@ -1117,7 +1118,7 @@ actual fun PlatformVideoSurface(
             val state by backend.state.collectAsState()
             if (state.isBuffering || state.isPlaying) {
                 Text(
-                    text = "Načítání obrazu…",
+                    text = page.kelp.core.i18n.LocalKelpStrings.current.playerLoadingVideo,
                     color = Color(0xFF6E6E6E),
                     fontSize = 14.sp
                 )

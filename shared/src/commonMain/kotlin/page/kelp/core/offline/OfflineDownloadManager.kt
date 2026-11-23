@@ -584,7 +584,7 @@ class OfflineDownloadManager(
                     storage.saveOfflineDownload(
                         item.copy(
                             status = OfflineDownloadStatus.NEEDS_STREAM_SELECTION,
-                            errorMessage = "Automatický výběr nenašel shodný stream – vyberte zdroj ručně.",
+                            errorMessage = page.kelp.core.i18n.KelpI18n.current.offlineErrAutoSelectNotFound,
                             updatedAtEpochMs = currentTimeMillis()
                         )
                     )
@@ -621,7 +621,7 @@ class OfflineDownloadManager(
             }) + item.streamHeaders
 
             if (playableUrl.isBlank()) {
-                failItem(item, "Nepodařilo se získat adresu streamu z doplňku.")
+                failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrNoStreamUrl)
                 return
             }
 
@@ -636,7 +636,9 @@ class OfflineDownloadManager(
             if (availableBytes in 1L until (neededBytes + minSafetyBytes)) {
                 failItem(
                     item,
-                    "Nedostatek volného místa na disku (volné: ${page.kelp.core.model.formatOfflineBytes(availableBytes)})."
+                    page.kelp.core.i18n.KelpI18n.current.offlineErrNotEnoughSpace(
+                        page.kelp.core.model.formatOfflineBytes(availableBytes)
+                    )
                 )
                 return
             }
@@ -645,7 +647,7 @@ class OfflineDownloadManager(
                 val limitBytes = limitGb.toLong() * 1024L * 1024L * 1024L
                 val currentUsed = getDirectorySizeBytes(rootDir)
                 if (currentUsed + neededBytes > limitBytes) {
-                    failItem(item, "Překročen nastavený limit offline úložiště ($limitGb GB).")
+                    failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrStorageLimitExceeded(limitGb))
                     return
                 }
             }
@@ -658,7 +660,7 @@ class OfflineDownloadManager(
             if (playableUrl.startsWith("file://", ignoreCase = true) || playableUrl.startsWith("/")) {
                 val rawPath = playableUrl.removePrefix("file://")
                 if (!fileExists(rawPath)) {
-                    failItem(item, "Zdrojový lokální soubor neexistuje.")
+                    failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrLocalFileMissing)
                     return
                 }
                 val size = getFileSizeBytes(rawPath)
@@ -702,7 +704,7 @@ class OfflineDownloadManager(
         } catch (t: Throwable) {
             val latest = storage.offlineDownloads.value.firstOrNull { it.id == itemId }
             if (latest != null && latest.status != OfflineDownloadStatus.PAUSED) {
-                failItem(latest, t.message ?: "Neočekávaná chyba při stahování.")
+                failItem(latest, t.message ?: page.kelp.core.i18n.KelpI18n.current.offlineErrUnexpected)
             }
         } finally {
             removeLiveProgress(itemId)
@@ -867,7 +869,7 @@ class OfflineDownloadManager(
             if (result.success) {
                 val moved = moveFileReplacing(partPath, finalVideoPath)
                 if (!moved) {
-                    failItem(item, "Nepodařilo se uložit dokončený video soubor na disk.")
+                    failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrSaveVideoFailed)
                     return
                 }
                 val finalSize = getFileSizeBytes(finalVideoPath).coerceAtLeast(result.downloadedBytes)
@@ -899,7 +901,7 @@ class OfflineDownloadManager(
                     downloadedBytes = getFileSizeBytes(partPath).coerceAtLeast(result.downloadedBytes),
                     totalBytes = if (result.totalBytes > 0L) result.totalBytes else item.totalBytes
                 ),
-                result.errorMessage ?: "Stahování selhalo (HTTP ${result.httpStatusCode})."
+                result.errorMessage ?: page.kelp.core.i18n.KelpI18n.current.offlineErrHttpFailed(result.httpStatusCode)
             )
             return
         }
@@ -922,7 +924,7 @@ class OfflineDownloadManager(
             httpClient.get(playlistUrl) { headers.forEach { (k, v) -> header(k, v) } }
         }.getOrNull()
         if (masterResp == null || !masterResp.status.isSuccess()) {
-            failItem(item, "Nepodařilo se načíst HLS playlist.")
+            failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrHlsLoadFailed)
             return null
         }
         var mediaPlaylistUrl = playlistUrl
@@ -964,7 +966,7 @@ class OfflineDownloadManager(
             }
         }
         if (segmentEntries.isEmpty()) {
-            failItem(item, "HLS playlist neobsahuje žádné segmenty.")
+            failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrHlsNoSegments)
             return null
         }
 
@@ -1016,7 +1018,7 @@ class OfflineDownloadManager(
                 if (r.status.isSuccess()) r.readRawBytes() else null
             }.getOrNull()
             if (segBytes == null || !writeBytesFile(segPath, segBytes)) {
-                failItem(item, "Chyba při stahování HLS segmentu ${segOrder + 1}/$totalSegments.")
+                failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrHlsSegmentFailed(segOrder + 1, totalSegments))
                 return null
             }
             totalDownloaded += segBytes.size.toLong()
@@ -1045,7 +1047,7 @@ class OfflineDownloadManager(
 
         val localIndexPath = "$hlsDir/index.m3u8"
         if (!writeTextFile(localIndexPath, rewrittenLines.joinToString("\n"))) {
-            failItem(item, "Nepodařilo se uložit lokální HLS index.")
+            failItem(item, page.kelp.core.i18n.KelpI18n.current.offlineErrHlsIndexSaveFailed)
             return null
         }
         return localIndexPath

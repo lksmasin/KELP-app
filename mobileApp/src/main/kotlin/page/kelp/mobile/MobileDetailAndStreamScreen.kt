@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import page.kelp.core.addon.ResolvedStream
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.OfflineDownloadItem
@@ -83,6 +85,7 @@ import kotlin.math.roundToInt
 fun MobileMediaDetailScreen(
     controller: KelpAppController
 ) {
+    val s = LocalKelpStrings.current
     val detailState by controller.detailState.collectAsState()
     val watchedItems by controller.storage.watchedItems.collectAsState()
     val mediaLists by controller.mediaLists.collectAsState()
@@ -132,17 +135,17 @@ fun MobileMediaDetailScreen(
         } else null
     }
 
-    val primaryCtaLabel = remember(summary, movieOfflineItem, movieWatched, detail.selectedSeason, detail.selectedEpisode) {
+    val primaryCtaLabel = remember(summary, movieOfflineItem, movieWatched, detail.selectedSeason, detail.selectedEpisode, s) {
         if (summary.type == MediaType.MOVIE) {
             when {
-                movieOfflineItem?.isCompleted == true -> "Přehrát offline"
-                movieWatched?.isResumable == true -> "Pokračovat od ${formatPlayerTime(movieWatched.watchedDurationSeconds ?: 0)}"
-                movieWatched?.status == WatchedStatus.WATCHED -> "Přehrát znovu"
-                else -> "Přehrát film"
+                movieOfflineItem?.isCompleted == true -> s.detailPlayOffline
+                movieWatched?.isResumable == true -> s.detailResumeFrom(formatPlayerTime(movieWatched.watchedDurationSeconds ?: 0))
+                movieWatched?.status == WatchedStatus.WATCHED -> s.detailPlayAgain
+                else -> s.detailPlayMovie
             }
         } else {
             val tag = "S${detail.selectedSeason.toString().padStart(2, '0')}E${detail.selectedEpisode.toString().padStart(2, '0')}"
-            "Přehrát $tag"
+            s.detailPlayEpisode(tag)
         }
     }
 
@@ -222,7 +225,7 @@ fun MobileMediaDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     KelpIcon(icon = KelpIconType.CAST, color = Color.White, size = 15.dp)
-                                    Text("Na TV", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(s.detailSendToTv, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -280,12 +283,12 @@ fun MobileMediaDetailScreen(
                         if (summary.genres.isNotEmpty()) add(summary.genres.take(2).joinToString(", "))
                         if (summary.year.isNotBlank()) add(summary.year)
                         if (summary.type == MediaType.MOVIE) {
-                            formatDurationMinutesCz(detail.movieDetail?.runtime)?.let { add(it) }
+                            formatDurationMinutesCz(detail.movieDetail?.runtime, s)?.let { add(it) }
                         } else if (validSeasons.isNotEmpty()) {
-                            add(formatSeasonsCz(validSeasons.size))
+                            add(formatSeasonsCz(validSeasons.size, s))
                         }
-                        if (summary.voteAverage > 0.0) add("${(summary.voteAverage * 10.0).roundToInt()} %")
-                        if (movieOfflineItem?.isCompleted == true) add("Offline • ${movieOfflineItem.sizeLabel}")
+                        if (summary.voteAverage > 0.0) add(s.ratingPercent((summary.voteAverage * 10.0).roundToInt()))
+                        if (movieOfflineItem?.isCompleted == true) add("${s.mediaOffline} • ${movieOfflineItem.sizeLabel}")
                     }.joinToString("  •  ")
 
                     if (metaLine.isNotBlank()) {
@@ -319,17 +322,17 @@ fun MobileMediaDetailScreen(
                         val inCount = detail.inCollectionIds.size
                         MobileDetailCompactAction(
                             icon = if (inCount > 0) KelpIconType.CHECK else KelpIconType.COLLECTION,
-                            label = if (inCount > 0) "V kolekci ($inCount)" else "Kolekce",
+                            label = if (inCount > 0) s.detailInCollections(inCount) else s.librarySectionCollections,
                             onClick = { showCollectionSheet = true },
                             modifier = Modifier.weight(1f)
                         )
 
                         if (summary.type == MediaType.MOVIE) {
                             val offlineLabel = when {
-                                movieOfflineItem?.isCompleted == true -> "Smazat offline"
-                                movieOfflineItem?.isActive == true -> "Pozastavit"
-                                movieOfflineItem?.status == OfflineDownloadStatus.PAUSED -> "Pokračovat"
-                                else -> "Offline"
+                                movieOfflineItem?.isCompleted == true -> s.detailDeleteOffline
+                                movieOfflineItem?.isActive == true -> s.offlinePause
+                                movieOfflineItem?.status == OfflineDownloadStatus.PAUSED -> s.commonContinue
+                                else -> s.mediaOffline
                             }
                             MobileDetailCompactAction(
                                 icon = if (movieOfflineItem?.isCompleted == true) KelpIconType.OFFLINE_CHECK else KelpIconType.DOWNLOAD,
@@ -338,7 +341,7 @@ fun MobileMediaDetailScreen(
                                     when {
                                         movieOfflineItem?.isCompleted == true -> {
                                             controller.offlineManager.cancelAndDeleteDownload(movieOfflineItem.id)
-                                            localToast = "Offline kopie byla smazána."
+                                            localToast = s.detailOfflineCopyDeletedToast
                                         }
                                         movieOfflineItem?.isActive == true -> {
                                             controller.offlineManager.pauseDownload(movieOfflineItem.id)
@@ -356,7 +359,7 @@ fun MobileMediaDetailScreen(
 
                             MobileDetailCompactAction(
                                 icon = KelpIconType.EYE,
-                                label = if (detail.isWatched) "Zhlédnuto" else "Označit",
+                                label = if (detail.isWatched) s.mediaWatched else s.detailMarkWatchedShort,
                                 onClick = { controller.toggleWatchedState(summary) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -364,7 +367,7 @@ fun MobileMediaDetailScreen(
                             if (movieOfflineItem?.isCompleted == true) {
                                 MobileDetailCompactAction(
                                     icon = KelpIconType.LINK,
-                                    label = "Jiné zdroje",
+                                    label = s.detailOtherSources,
                                     onClick = { controller.openStreamSelectModal(mode = StreamPickerMode.PLAY) },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -372,16 +375,16 @@ fun MobileMediaDetailScreen(
                         } else {
                             MobileDetailCompactAction(
                                 icon = KelpIconType.DOWNLOAD,
-                                label = "Stáhnout sérii",
+                                label = s.detailDownloadSeasonShort,
                                 onClick = { showBatchSeasonSheet = true },
                                 modifier = Modifier.weight(1f)
                             )
                             MobileDetailCompactAction(
                                 icon = KelpIconType.EYE,
-                                label = "Označit sérii",
+                                label = s.detailMarkSeason,
                                 onClick = {
                                     controller.toggleSeasonWatchedByNumber(detail.selectedSeason, markAsWatched = true)
-                                    localToast = "Série ${detail.selectedSeason} označena jako zhlédnutá."
+                                    localToast = s.detailSeasonMarkedWatchedToast(detail.selectedSeason)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -406,7 +409,7 @@ fun MobileMediaDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Stahování offline… ${(frac * 100f).roundToInt()} %",
+                                    text = s.detailDownloadingOfflineProgress((frac * 100f).roundToInt()),
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -446,7 +449,7 @@ fun MobileMediaDetailScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (synopsisExpanded) "Skrýt" else "Zobrazit celý popis",
+                                text = if (synopsisExpanded) s.commonHide else s.detailShowFullOverview,
                                 color = MobilePalette.TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -471,7 +474,7 @@ fun MobileMediaDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Epizody",
+                                text = s.detailEpisodes,
                                 color = Color.White,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
@@ -492,7 +495,7 @@ fun MobileMediaDetailScreen(
                             ) {
                                 items(validSeasons, key = { "season_${it.seasonNumber}" }) { season ->
                                     MobilePill(
-                                        text = "Série ${season.seasonNumber}",
+                                        text = s.seasonNumberLabel(season.seasonNumber),
                                         selected = detail.selectedSeason == season.seasonNumber,
                                         onClick = { controller.selectSeasonInDetail(season.seasonNumber) }
                                     )
@@ -538,7 +541,7 @@ fun MobileMediaDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Podobné tituly",
+                            text = s.detailSimilarTitles,
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
@@ -596,26 +599,29 @@ fun MobileMediaDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Uložit do kolekce",
+                        text = s.detailSaveToCollection,
                         color = Color.White,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
                     mediaLists.forEach { list ->
                         val contains = list.id in detail.inCollectionIds
+                        val isDefFav = KelpI18n.isDefaultFavoritesName(list.name)
+                        val displayName = if (isDefFav) s.collectionFavorites else list.name
+                        val displayDesc = if (isDefFav) s.collectionFavoritesDesc else list.description
                         MobileSheetActionRow(
-                            title = list.name,
-                            subtitle = list.description,
+                            title = displayName,
+                            subtitle = displayDesc,
                             icon = KelpIconType.COLLECTION,
                             trailingIcon = if (contains) KelpIconType.CHECK else KelpIconType.PLUS,
                             onClick = {
                                 val added = controller.toggleMediaInCollection(list.id, summary)
-                                localToast = if (added) "Přidáno do „${list.name}“." else "Odebráno z „${list.name}“."
+                                localToast = if (added) s.collectionAddedToast(displayName) else s.collectionRemovedToast(displayName)
                             }
                         )
                     }
                     MobileSecondaryButton(
-                        text = "Vytvořit novou kolekci",
+                        text = s.collectionCreateNew,
                         icon = KelpIconType.PLUS,
                         onClick = {
                             showCollectionSheet = false
@@ -642,20 +648,20 @@ fun MobileMediaDetailScreen(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Nová kolekce", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(s.collectionNew, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     MobileTextFieldBox(
                         value = newColName,
                         onValueChange = { newColName = it },
-                        placeholder = "Např. Na víkend, Sci-Fi…"
+                        placeholder = s.collectionNameExamplesMobile
                     )
                     MobilePrimaryButton(
-                        text = "Vytvořit a uložit titul",
+                        text = s.collectionCreateAndSave,
                         icon = KelpIconType.CHECK,
                         onClick = {
                             if (newColName.isNotBlank()) {
                                 val created = controller.createCollection(newColName.trim())
                                 controller.toggleMediaInCollection(created.id, summary)
-                                localToast = "Vytvořena kolekce „${created.name}“."
+                                localToast = s.collectionCreatedToast(created.name)
                                 showNewCollectionSheet = false
                             }
                         },
@@ -681,14 +687,14 @@ fun MobileMediaDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Připravit sérii ${detail.selectedSeason} offline",
+                        text = s.detailPrepareSeasonOfflineTitle(detail.selectedSeason),
                         color = Color.White,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
                     MobileSheetActionRow(
-                        title = "Celou sérii (${detail.episodes.size} dílů)",
-                        subtitle = "Vyberete vzorový stream a KELP stáhne všechny epizody",
+                        title = s.detailWholeSeasonCount(detail.episodes.size),
+                        subtitle = s.detailDownloadWholeSeasonDesc,
                         icon = KelpIconType.DOWNLOAD,
                         onClick = {
                             showBatchSeasonSheet = false
@@ -696,8 +702,8 @@ fun MobileMediaDetailScreen(
                         }
                     )
                     MobileSheetActionRow(
-                        title = "Pouze nezhlédnuté díly",
-                        subtitle = "Přeskočí epizody označené jako zhlédnuté",
+                        title = s.detailDownloadUnwatchedOnly,
+                        subtitle = s.detailSkipWatchedEpisodesDesc,
                         icon = KelpIconType.DOWNLOAD,
                         onClick = {
                             showBatchSeasonSheet = false
@@ -705,8 +711,8 @@ fun MobileMediaDetailScreen(
                         }
                     )
                     MobileSheetActionRow(
-                        title = "Další 3 nezhlédnuté díly",
-                        subtitle = "Ideální na cestu bez zaplnění úložiště",
+                        title = s.detailDownloadNext3Unwatched,
+                        subtitle = s.detailIdealForTravelDesc,
                         icon = KelpIconType.DOWNLOAD,
                         onClick = {
                             showBatchSeasonSheet = false
@@ -714,12 +720,12 @@ fun MobileMediaDetailScreen(
                         }
                     )
                     MobileSheetActionRow(
-                        title = "Označit sérii jako nezhlédnutou",
+                        title = s.detailMarkSeasonUnwatched,
                         icon = KelpIconType.EYE,
                         onClick = {
                             showBatchSeasonSheet = false
                             controller.toggleSeasonWatchedByNumber(detail.selectedSeason, markAsWatched = false)
-                            localToast = "Stav zhlédnutí série ${detail.selectedSeason} vymazán."
+                            localToast = s.detailSeasonWatchedClearedToast(detail.selectedSeason)
                         }
                     )
                     Spacer(Modifier.height(8.dp))
@@ -757,7 +763,7 @@ fun MobileMediaDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     MobileSheetActionRow(
-                        title = "Vybrat online stream",
+                        title = s.detailSelectOnlineStream,
                         icon = KelpIconType.PLAY,
                         onClick = {
                             activeEpisodeActionSheet = null
@@ -767,18 +773,18 @@ fun MobileMediaDetailScreen(
                     when {
                         epOffline?.isCompleted == true -> {
                             MobileSheetActionRow(
-                                title = "Smazat offline kopii (${epOffline.sizeLabel})",
+                                title = s.detailDeleteOfflineCopySize(epOffline.sizeLabel),
                                 icon = KelpIconType.TRASH,
                                 onClick = {
                                     controller.offlineManager.cancelAndDeleteDownload(epOffline.id)
-                                    localToast = "Offline kopie $epTag smazána."
+                                    localToast = s.detailOfflineEpisodeDeletedToast(epTag)
                                     activeEpisodeActionSheet = null
                                 }
                             )
                         }
                         epOffline?.isActive == true -> {
                             MobileSheetActionRow(
-                                title = "Pozastavit stahování",
+                                title = s.detailPauseDownload,
                                 icon = KelpIconType.PAUSE,
                                 onClick = {
                                     controller.offlineManager.pauseDownload(epOffline.id)
@@ -788,8 +794,8 @@ fun MobileMediaDetailScreen(
                         }
                         else -> {
                             MobileSheetActionRow(
-                                title = "Připravit offline",
-                                subtitle = "Stáhnout epizodu do telefonu",
+                                title = s.detailPrepareOffline,
+                                subtitle = s.detailDownloadEpisodeToPhone,
                                 icon = KelpIconType.DOWNLOAD,
                                 onClick = {
                                     activeEpisodeActionSheet = null
@@ -799,7 +805,7 @@ fun MobileMediaDetailScreen(
                         }
                     }
                     MobileSheetActionRow(
-                        title = "Přepnout stav zhlédnutí",
+                        title = s.detailToggleWatchedState,
                         icon = KelpIconType.EYE,
                         onClick = {
                             controller.toggleWatchedState(summary, detail.selectedSeason, ep.episodeNumber)
@@ -808,7 +814,7 @@ fun MobileMediaDetailScreen(
                     )
                     if (onlineLanPeers.isNotEmpty()) {
                         MobileSheetActionRow(
-                            title = "Odeslat epizodu do TV / PC",
+                            title = s.detailSendEpisodeToTv,
                             icon = KelpIconType.CAST,
                             onClick = {
                                 val target = onlineLanPeers.first()
@@ -843,22 +849,22 @@ fun MobileMediaDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Otevřít na jiném zařízení",
+                        text = s.detailOpenOnAnotherDevice,
                         color = Color.White,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Otevře „${summary.title}“ přímo na spárované TV nebo PC v domácí Wi-Fi.",
+                        text = s.detailOpenOnAnotherDeviceDesc(summary.title),
                         color = MobilePalette.TextSecondary,
                         fontSize = 13.sp
                     )
                     onlineLanPeers.forEach { peer ->
                         MobileSheetActionRow(
                             title = peer.name,
-                            subtitle = "${peer.platform.displayLabel}  •  ${peer.lastHost}",
+                            subtitle = "${peer.platform.localizedLabel(s)}  •  ${peer.lastHost}",
                             icon = if (peer.platform == SyncPlatformKind.ANDROID_TV) KelpIconType.LIVE_TV else KelpIconType.DESKTOP,
-                            trailingText = "Odeslat",
+                            trailingText = s.commonSend,
                             onClick = {
                                 showCastToTvSheet = false
                                 controller.syncCoordinator.sendRemoteOpenToPeer(
@@ -917,6 +923,7 @@ private fun MobileEpisodeRow(
     onPlay: () -> Unit,
     onMoreActions: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -950,7 +957,7 @@ private fun MobileEpisodeRow(
                         .background(Color.White)
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
-                    Text("OFFLINE", color = Color.Black, fontSize = 8.sp, fontWeight = FontWeight.Black)
+                    Text(s.mediaOfflineBadge, color = Color.Black, fontSize = 8.sp, fontWeight = FontWeight.Black)
                 }
             }
             val barProgress = when {
@@ -1007,12 +1014,12 @@ private fun MobileEpisodeRow(
             }
 
             val metaParts = buildList {
-                episode.runtime?.takeIf { it > 0 }?.let { add("$it min") }
+                episode.runtime?.takeIf { it > 0 }?.let { add(s.durationMinutes(it)) }
                 when {
                     offlineItem?.isCompleted == true -> add(offlineItem.sizeLabel)
-                    offlineItem?.isActive == true -> add("Stahuji ${((liveFraction ?: offlineItem.progressFraction) * 100f).roundToInt()} %")
-                    watchedItem?.status == WatchedStatus.WATCHED -> add("Zhlédnuto")
-                    watchedItem?.isResumable == true -> add("${(watchedItem.progress * 100.0).roundToInt()} %")
+                    offlineItem?.isActive == true -> add(s.detailDownloadingShortProgress(((liveFraction ?: offlineItem.progressFraction) * 100f).roundToInt()))
+                    watchedItem?.status == WatchedStatus.WATCHED -> add(s.mediaWatched)
+                    watchedItem?.isResumable == true -> add(s.ratingPercent((watchedItem.progress * 100.0).roundToInt()))
                 }
             }
             if (metaParts.isNotEmpty()) {
@@ -1046,6 +1053,7 @@ private fun MobileEpisodeRow(
 fun MobileStreamPickerSheet(
     controller: KelpAppController
 ) {
+    val s = LocalKelpStrings.current
     val detailState by controller.detailState.collectAsState()
     val searchUpdate by controller.streamSearchState.collectAsState()
     val sortMode by controller.streamPickerSortMode.collectAsState()
@@ -1096,14 +1104,14 @@ fun MobileStreamPickerSheet(
             val searched = searchUpdate?.completedAddons ?: 0
             val total = searchUpdate?.totalAddons ?: 0
             if (searchUpdate?.isFinished == false) {
-                "Hledám streamy ($searched/$total doplňků)  •  ${rawStreams.size} nalezeno"
+                s.streamSearchingProgress(searched, total, rawStreams.size)
             } else {
-                "${rawStreams.size} dostupných zdrojů"
+                s.streamAvailableSourcesCount(rawStreams.size)
             }
         }
-        StreamPickerMode.DOWNLOAD_SINGLE -> "Vyberte stream pro stažení do zařízení"
-        is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> "Vyberte vzorový stream pro ${mode.episodesToDownload.size} epizod"
-        is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> "Vyberte náhradní zdroj pro offline položku"
+        StreamPickerMode.DOWNLOAD_SINGLE -> s.streamSelectToDownloadShort
+        is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> s.streamSelectBatchPatternShort(mode.episodesToDownload.size)
+        is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> s.streamSelectReplacementSource
     }
 
     ModalBottomSheet(
@@ -1189,7 +1197,7 @@ fun MobileStreamPickerSheet(
 
                 items(filterCounts, key = { "qf_${it.first.name}" }) { (filterItem, count) ->
                     MobilePill(
-                        text = "${filterItem.label} ($count)",
+                        text = "${filterItem.localizedLabel(s)} ($count)",
                         selected = activeFilter == filterItem,
                         onClick = { activeFilter = filterItem }
                     )
@@ -1197,7 +1205,7 @@ fun MobileStreamPickerSheet(
 
                 item(key = "sort_pill") {
                     MobilePill(
-                        text = "Řadit: ${sortMode.label}",
+                        text = s.streamSortChip(sortMode.localizedLabel(s)),
                         selected = false,
                         icon = KelpIconType.SORT,
                         onClick = {
@@ -1211,7 +1219,7 @@ fun MobileStreamPickerSheet(
                 if (addonNames.size >= 2) {
                     item(key = "addon_pill") {
                         MobilePill(
-                            text = "Zdroj: ${activeAddonFilter ?: "Vše"}",
+                            text = s.streamSourceChip(activeAddonFilter ?: s.commonAll),
                             selected = activeAddonFilter != null,
                             icon = KelpIconType.EXTENSION_ADDON,
                             onClick = {
@@ -1237,9 +1245,9 @@ fun MobileStreamPickerSheet(
                 ) {
                     Text(
                         text = if (searchUpdate?.isFinished == true) {
-                            "Pro zvolený filtr nebyly nalezeny žádné streamy."
+                            s.streamNoneMatchFilterGeneric
                         } else {
-                            "Prohledávám nainstalované doplňky…"
+                            s.streamSearchingInstalledAddons
                         },
                         color = MobilePalette.TextSecondary,
                         fontSize = 14.sp
@@ -1260,10 +1268,10 @@ fun MobileStreamPickerSheet(
                             isRecommendedTop = idx == 0 && stream.sourceAddonId != "kelp_offline" && sortMode == StreamSortMode.RECOMMENDED,
                             isExpanded = expandedStreamId == stream.id,
                             actionHint = when (detail.streamPickerMode) {
-                                StreamPickerMode.PLAY -> "Přehrát"
-                                StreamPickerMode.DOWNLOAD_SINGLE -> "Stáhnout"
-                                is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> "Použít vzor"
-                                is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> "Přiřadit"
+                                StreamPickerMode.PLAY -> s.streamActionPlay
+                                StreamPickerMode.DOWNLOAD_SINGLE -> s.streamActionDownload
+                                is StreamPickerMode.DOWNLOAD_SEASON_BATCH -> s.streamActionUsePattern
+                                is StreamPickerMode.ASSIGN_OFFLINE_ITEM -> s.streamActionAssign
                             },
                             onClick = { controller.onStreamSelectedInPicker(stream) },
                             onToggleExpand = {
@@ -1287,20 +1295,22 @@ private fun MobileStreamCard(
     onClick: () -> Unit,
     onToggleExpand: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val isOffline = stream.sourceAddonId == "kelp_offline"
     val tags = remember(stream) { stream.parsedTags ?: MediaTagParser.parse(stream.title) }
-    val resLabel = if (isOffline) "OFFLINE" else tags.shortResolutionLabel
-    val tierLabel = if (isOffline) "ULOŽENO" else tags.sourceBadge
+    val resLabel = if (isOffline) s.mediaOfflineBadge else tags.shortResolutionLabel
+    val tierLabel = if (isOffline) s.streamBadgeStored else tags.sourceBadge
 
-    val badges: List<Pair<String, Boolean>> = remember(stream, tags, isRecommendedTop, isOffline) {
+    val badges: List<Pair<String, Boolean>> = remember(stream, tags, isRecommendedTop, isOffline, s) {
         buildList {
-            if (isOffline) add("V ZAŘÍZENÍ" to true)
-            if (tags.primaryLanguageBadge.isNotBlank()) {
+            if (isOffline) add(s.streamBadgeOnDevice to true)
+            val langBadge = tags.localizedLanguageBadge(s)
+            if (langBadge.isNotBlank()) {
                 val em = tags.hasCzOrSkAudio || tags.hasCzOrSkSubtitles
-                add(tags.primaryLanguageBadge to em)
+                add(langBadge to em)
             }
-            if (isRecommendedTop && !tags.isLowQualityCam) add("DOPORUČENO" to false)
-            if (tags.isLowQualityCam) add("NÍZKÁ KVALITA" to false)
+            if (isRecommendedTop && !tags.isLowQualityCam) add(s.streamBadgeRecommended to false)
+            if (tags.isLowQualityCam) add(s.streamBadgeLowQuality to false)
             if (tags.isHdr) add(tags.hdrDisplayLabel.ifBlank { "HDR" } to false)
             val codecLabel = listOf(tags.videoCodec, tags.bitDepth).filter { it.isNotBlank() }.joinToString(" ")
             if (codecLabel.isNotBlank()) add(codecLabel to false)
@@ -1429,9 +1439,9 @@ private fun MobileStreamCard(
         if (isExpanded) {
             HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
             val details = buildList {
-                add("Zdroj: ${stream.sourceAddonName}")
-                if (tags.container.isNotBlank()) add("Kontejner: ${tags.container}")
-                if (stream.externalSubtitles.isNotEmpty()) add("Externí titulky: ${stream.externalSubtitles.size}")
+                add(s.streamSourceInspector(stream.sourceAddonName))
+                if (tags.container.isNotBlank()) add(s.streamContainerInspector(tags.container))
+                if (stream.externalSubtitles.isNotEmpty()) add(s.streamExtSubtitlesInspector(stream.externalSubtitles.size))
             }.joinToString("  •  ")
             Text(
                 text = details,

@@ -55,6 +55,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import page.kelp.core.addon.InstalledAddonEntry
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpLanguage
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.formatOfflineBytes
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.sync.SyncConfig
@@ -76,26 +80,27 @@ private data class TvPendingTextInputRequest(
 
 private enum class TvWorkingCategory(
     val category: SettingsCategory,
-    val title: String,
     val icon: KelpIconType
 ) {
-    ADDONS(SettingsCategory.ADDONS, "Doplňky", KelpIconType.EXTENSION_ADDON),
-    SYNC(SettingsCategory.QR_SYNC, "Synchronizace", KelpIconType.SYNC),
-    PLAYER(SettingsCategory.PLAYER, "Přehrávač", KelpIconType.PLAY),
-    SUBTITLES(SettingsCategory.SUBTITLES, "Titulky", KelpIconType.SUBTITLES),
-    OFFLINE(SettingsCategory.DATA, "Offline a záloha", KelpIconType.HARD_DRIVE),
-    APP(SettingsCategory.APP, "Vzhled a aplikace", KelpIconType.SETTINGS)
+    ADDONS(SettingsCategory.ADDONS, KelpIconType.EXTENSION_ADDON),
+    SYNC(SettingsCategory.QR_SYNC, KelpIconType.SYNC),
+    PLAYER(SettingsCategory.PLAYER, KelpIconType.PLAY),
+    SUBTITLES(SettingsCategory.SUBTITLES, KelpIconType.SUBTITLES),
+    OFFLINE(SettingsCategory.DATA, KelpIconType.HARD_DRIVE),
+    APP(SettingsCategory.APP, KelpIconType.SETTINGS);
+
+    fun localizedTitle(s: KelpStrings): String = when (this) {
+        ADDONS -> s.settingsCatAddons
+        SYNC -> s.settingsCatSync
+        PLAYER -> s.settingsCatPlayer
+        SUBTITLES -> s.settingsCatSubtitles
+        OFFLINE -> s.settingsCatOfflineBackup
+        APP -> s.settingsCatAppearanceApp
+    }
 }
 
 /**
  * Pure Desktop TV Settings Screen with full Mouse & Keyboard support.
- *
- * - Contains ONLY settings that are 100% wired up and functional:
- *   1. Doplňky (instalace z URL, přihlášení/odhlášení k účtu doplňku, zapnutí/vypnutí, odinstalace, SQLite uložení)
- *   2. Přehrávač (Auto Frame Rate AFR)
- *   3. Titulky (velikost, barva, průhlednost podkladu, svislý posun, tloušťka písma v přehrávači)
- *   4. Aplikace a data (jazyk katalogu TMDb s okamžitým přenačtením, vymazání historie hledání a sledování)
- * - Supports both Keyboard (Arrow keys, Enter, Escape, physical typing, Ctrl+V paste) and Mouse (click & hover).
  */
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -103,9 +108,15 @@ fun TvSettingsScreen(
     controller: KelpAppController,
     onCloseSettings: () -> Unit = {}
 ) {
+    val s = LocalKelpStrings.current
     val settings by controller.appSettings.collectAsState()
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
+    val activeProfileDisplayName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+        s.profileMainDefault
+    } else {
+        activeProfile.name
+    }
     val offlineStorageStats by controller.offlineStorageStats.collectAsState()
     val syncConfig by controller.syncConfig.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
@@ -202,7 +213,7 @@ fun TvSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Nastavení",
+                    text = s.settingsTitle,
                     color = Color.White,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.SemiBold
@@ -231,7 +242,7 @@ fun TvSettingsScreen(
                             size = 13.dp
                         )
                         Text(
-                            text = "Zpět",
+                            text = s.commonBack,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -313,7 +324,7 @@ fun TvSettingsScreen(
                     },
                     headlineContent = {
                         Text(
-                            text = item.title,
+                            text = item.localizedTitle(s),
                             fontSize = 15.sp,
                             fontWeight = if (isSelected || isItemFocused) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
@@ -374,7 +385,7 @@ fun TvSettingsScreen(
                 // Header
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = activeTvCategory.title,
+                        text = activeTvCategory.localizedTitle(s),
                         color = Color.White,
                         fontSize = 26.sp,
                         fontWeight = FontWeight.SemiBold
@@ -449,7 +460,7 @@ fun TvSettingsScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = if (syncConfig.isConfigured) "Šifrovaná synchronizace aktivní (E2EE)" else "Synchronizace vypnutá",
+                                            text = if (syncConfig.isConfigured) s.syncActiveE2ee else s.syncDisabled,
                                             color = Color.White,
                                             fontSize = 18.sp,
                                             fontWeight = FontWeight.Bold
@@ -461,17 +472,17 @@ fun TvSettingsScreen(
                                         )
                                         if (!syncStatus.activeShortPairCode.isNullOrBlank()) {
                                             Text(
-                                                text = "Párovací kód: ${syncStatus.activeShortPairCode}",
+                                                text = s.syncPairCodeBadge(syncStatus.activeShortPairCode!!),
                                                 color = Color.White,
                                                 fontSize = 22.sp,
                                                 fontWeight = FontWeight.Black
                                             )
                                         }
                                         val peersText = if (syncPeers.isEmpty()) {
-                                            "Naskenujte QR kód v mobilní aplikaci KELP nebo použijte 6znakový kód pro připojení TV a telefonu."
+                                            s.syncScanQrHintDesktop
                                         } else {
-                                            "Spárovaná zařízení (${syncPeers.size}): " + syncPeers.joinToString(", ") {
-                                                if (it.isOnlineOnLan) "${it.name} (LAN)" else it.name
+                                            s.syncPairedDevicesPrefix(syncPeers.size) + syncPeers.joinToString(", ") {
+                                                if (it.isOnlineOnLan) s.syncPeerLanTag(it.name) else it.name
                                             }
                                         }
                                         Text(
@@ -488,27 +499,27 @@ fun TvSettingsScreen(
                             if (!syncConfig.isConfigured) {
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Zapnout synchronizaci a zobrazit QR kód",
-                                        subtitle = "Vygeneruje lokální 256bitový šifrovací klíč bez účtů a hesel",
-                                        trailingText = "Zapnout",
+                                        title = s.syncEnableAndShowQr,
+                                        subtitle = s.syncEnableDesc,
+                                        trailingText = s.syncEnableBtn,
                                         icon = KelpIconType.QR_CODE,
                                         onClick = {
                                             controller.syncCoordinator.enableNewSyncGroup()
-                                            statusBanner = "Synchronizace zapnuta. Naskenujte QR kód v mobilní aplikaci KELP."
+                                            statusBanner = s.syncStatusEnabledToast
                                         },
                                         modifier = Modifier.tvSettingsRightItemNav(0, rightRequesters, returnToLeftColumn)
                                     )
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Připojit zadáním 6znakového kódu nebo klíče",
-                                        subtitle = "Vložte 6znakový kód z telefonu/TV (např. K7M-4P9) nebo 256bitový klíč (Ctrl+V)",
-                                        trailingText = "Zadat kód",
+                                        title = s.syncPairByCode6OrKey,
+                                        subtitle = s.syncPairPromptDesktop,
+                                        trailingText = s.syncPairByCodeBtn,
                                         icon = KelpIconType.KEY,
                                         onClick = {
                                             activeTextInputRequest = TvPendingTextInputRequest(
-                                                title = "Párovací kód z telefonu / TV",
-                                                subtitle = "Zadejte 6znakový kód (např. K7M-4P9) nebo vložte 256bitový klíč (Ctrl+V)",
+                                                title = s.syncPairTitleFromPhoneTv,
+                                                subtitle = s.syncPairPromptDesktopShort,
                                                 onConfirm = { raw ->
                                                     controller.syncCoordinator.pairFromQrOrCode(raw) { _, msg ->
                                                         statusBanner = msg
@@ -522,9 +533,9 @@ fun TvSettingsScreen(
                             } else {
                                 item {
                                     TvMonochromeActionItem(
-                                        title = if (syncStatus.runState == SyncRunState.SYNCING) "Probíhá synchronizace…" else "Synchronizovat nyní",
-                                        subtitle = "Okamžitá synchronizace přes domácí Wi-Fi i šifrovanou schránku",
-                                        trailingText = "Spustit",
+                                        title = if (syncStatus.runState == SyncRunState.SYNCING) s.syncSyncing else s.syncNow,
+                                        subtitle = s.syncNowDesc,
+                                        trailingText = s.commonStart,
                                         icon = KelpIconType.SYNC,
                                         onClick = { controller.syncCoordinator.syncNow() },
                                         modifier = Modifier.tvSettingsRightItemNav(0, rightRequesters, returnToLeftColumn)
@@ -532,9 +543,9 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Vygenerovat 6znakový párovací kód",
-                                        subtitle = "Krátký jednorázový kód (platí 5 min) pro rychlé připojení Android TV nebo telefonu",
-                                        trailingText = syncStatus.activeShortPairCode ?: "Vytvořit",
+                                        title = s.syncGenerateCode6,
+                                        subtitle = s.syncGenerateCodeDesktopDesc,
+                                        trailingText = syncStatus.activeShortPairCode ?: s.syncGenerateAction,
                                         icon = KelpIconType.KEY,
                                         onClick = {
                                             controller.syncCoordinator.generateShortPairCode { _, msg ->
@@ -546,27 +557,27 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Kopírovat 256bitový synchronizační klíč",
-                                        subtitle = "Zkopíruje klíč do systémové schránky pro zálohu nebo přenos na jiný počítač",
-                                        trailingText = "Kopírovat",
+                                        title = s.syncCopyKey256,
+                                        subtitle = s.syncCopyKeyDesc,
+                                        trailingText = s.commonCopy,
                                         icon = KelpIconType.COPY,
                                         onClick = {
                                             clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(syncConfig.syncKeyBase64Url))
-                                            statusBanner = "256bitový synchronizační klíč zkopírován do schránky."
+                                            statusBanner = s.syncKeyCopiedToast
                                         },
                                         modifier = Modifier.tvSettingsRightItemNav(2, rightRequesters, returnToLeftColumn)
                                     )
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Připojit k jiné skupině zadáním kódu",
-                                        subtitle = "Zadejte 6znakový kód nebo klíč z jiného zařízení (Ctrl+V)",
-                                        trailingText = "Zadat kód",
+                                        title = s.syncPairOtherGroup,
+                                        subtitle = s.syncPairOtherGroupDesktopDesc,
+                                        trailingText = s.syncPairByCodeBtn,
                                         icon = KelpIconType.LINK,
                                         onClick = {
                                             activeTextInputRequest = TvPendingTextInputRequest(
-                                                title = "Párovací kód",
-                                                subtitle = "Zadejte 6znakový kód nebo 256bitový klíč",
+                                                title = s.syncPairCodeLabel,
+                                                subtitle = s.syncPairPromptShort,
                                                 onConfirm = { raw ->
                                                     controller.syncCoordinator.pairFromQrOrCode(raw) { _, msg ->
                                                         statusBanner = msg
@@ -579,8 +590,8 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeSwitchItem(
-                                        title = "Lokální synchronizace v domácí Wi-Fi + vzdálené otevření",
-                                        subtitle = "Povolí okamžitou LAN synchronizaci a otevírání filmů z telefonu",
+                                        title = s.syncLanTitleDesktop,
+                                        subtitle = s.syncLanDescDesktop,
                                         checked = syncConfig.lanSyncEnabled && syncConfig.allowRemoteOpen,
                                         onToggle = {
                                             val next = !(syncConfig.lanSyncEnabled && syncConfig.allowRemoteOpen)
@@ -593,8 +604,8 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeSwitchItem(
-                                        title = "Vzdálená šifrovaná synchronizace (Relay)",
-                                        subtitle = "Umožní synchronizaci i mimo domácí síť bez účtů a hesel",
+                                        title = s.syncRelayTitle,
+                                        subtitle = s.syncRelayDesc,
                                         checked = syncConfig.remoteRelayEnabled,
                                         onToggle = {
                                             controller.syncCoordinator.updateConfig { it.copy(remoteRelayEnabled = !it.remoteRelayEnabled) }
@@ -604,8 +615,8 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeSwitchItem(
-                                        title = "Synchronizovat doplňky a Živou TV",
-                                        subtitle = "Sdílí nainstalované doplňky (vč. přihlášení) a zdroje Živé TV",
+                                        title = s.syncAddonsLiveTvTitle,
+                                        subtitle = s.syncAddonsLiveTvDesc,
                                         checked = syncConfig.syncAddons && syncConfig.syncLiveTv,
                                         onToggle = {
                                             val next = !(syncConfig.syncAddons && syncConfig.syncLiveTv)
@@ -618,19 +629,19 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Adresa sync serveru (Relay)",
+                                        title = s.syncRelayServerTitle,
                                         subtitle = syncConfig.relayBaseUrl,
-                                        trailingText = "Změnit",
+                                        trailingText = s.commonChange,
                                         icon = KelpIconType.SLIDERS,
                                         onClick = {
                                             activeTextInputRequest = TvPendingTextInputRequest(
-                                                title = "Adresa sync relay serveru",
-                                                subtitle = "Výchozí: ${SyncConfig.DEFAULT_RELAY_BASE_URL}",
+                                                title = s.syncRelayServerModalTitle,
+                                                subtitle = s.syncRelayServerDefaultHint(SyncConfig.DEFAULT_RELAY_BASE_URL),
                                                 initialValue = syncConfig.relayBaseUrl,
                                                 onConfirm = { url ->
                                                     val clean = url.trim().trimEnd('/').ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL }
                                                     controller.syncCoordinator.updateConfig { it.copy(relayBaseUrl = clean) }
-                                                    statusBanner = "Adresa sync serveru uložena: $clean"
+                                                    statusBanner = s.syncRelayServerSavedToast(clean)
                                                 }
                                             )
                                         },
@@ -639,13 +650,13 @@ fun TvSettingsScreen(
                                 }
                                 item {
                                     TvMonochromeActionItem(
-                                        title = "Odpojit tento počítač od synchronizace",
-                                        subtitle = "Lokální knihovna a historie zůstanou zachovány",
-                                        trailingText = "Odpojit",
+                                        title = s.syncDisconnectDesktopTitle,
+                                        subtitle = s.syncDisconnectDesktopDesc,
+                                        trailingText = s.syncDisconnectBtn,
                                         icon = KelpIconType.TRASH,
                                         onClick = {
                                             controller.syncCoordinator.disconnectSync(clearKey = true)
-                                            statusBanner = "Zařízení bylo odpojeno od synchronizace."
+                                            statusBanner = s.syncDisconnectedToast
                                         },
                                         modifier = Modifier.tvSettingsRightItemNav(8, rightRequesters, returnToLeftColumn)
                                     )
@@ -661,8 +672,8 @@ fun TvSettingsScreen(
                         ) {
                             item {
                                 TvMonochromeSwitchItem(
-                                    title = "Auto Frame Rate (AFR)",
-                                    subtitle = "Automaticky přizpůsobí obnovovací frekvenci obrazovky (24p / 50Hz / 60Hz) přehrávanému videu",
+                                    title = s.settingsAfrTitle,
+                                    subtitle = s.settingsAfrDesktopDesc,
                                     checked = settings.autoFrameRateEnabled,
                                     onToggle = {
                                         controller.updateSettings { it.copy(autoFrameRateEnabled = !it.autoFrameRateEnabled) }
@@ -676,8 +687,8 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeSwitchItem(
-                                    title = "Tlačítko „Přeskočit intro“ (Skip Intro)",
-                                    subtitle = "Zobrazí tlačítko pro rychlé přeskočení úvodní znělky a rekapitulace u seriálů",
+                                    title = s.settingsSkipIntroTitle,
+                                    subtitle = s.settingsSkipIntroDesc,
                                     checked = settings.skipIntroEnabled,
                                     onToggle = {
                                         controller.updateSettings { it.copy(skipIntroEnabled = !it.skipIntroEnabled) }
@@ -691,8 +702,8 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeSwitchItem(
-                                    title = "Nabídka „Další díl“ (Up Next)",
-                                    subtitle = "Zobrazí v závěru epizody kartu pro přechod na následující díl seriálu",
+                                    title = s.settingsUpNextTitle,
+                                    subtitle = s.settingsUpNextDesc,
                                     checked = settings.upNextPopupEnabled,
                                     onToggle = {
                                         controller.updateSettings { it.copy(upNextPopupEnabled = !it.upNextPopupEnabled) }
@@ -706,8 +717,8 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeSwitchItem(
-                                    title = "Automatické přehrání dalšího dílu",
-                                    subtitle = "Spustí odpočet a automaticky přepne na další díl (při vypnutí čeká karta na ruční potvrzení)",
+                                    title = s.settingsAutoPlayNextTitle,
+                                    subtitle = s.settingsAutoPlayNextDesc,
                                     checked = settings.autoPlayNextEpisodeEnabled,
                                     onToggle = {
                                         controller.updateSettings { it.copy(autoPlayNextEpisodeEnabled = !it.autoPlayNextEpisodeEnabled) }
@@ -724,31 +735,31 @@ fun TvSettingsScreen(
 
                     TvWorkingCategory.SUBTITLES -> {
                         val sizeOptions = listOf(
-                            "20" to "Menší (20 sp)",
-                            "24" to "Standardní (24 sp)",
-                            "30" to "Velké (30 sp)",
-                            "36" to "Extra velké (36 sp)"
+                            "20" to s.settingsSubSizeSmall,
+                            "24" to s.settingsSubSizeStandard,
+                            "30" to s.settingsSubSizeLarge,
+                            "36" to s.settingsSubSizeExtraLarge
                         )
                         val colorOptions = listOf(
-                            "#FFFFFF" to "Bílá",
-                            "#FACC15" to "Žlutá",
-                            "#38BDF8" to "Azurová",
-                            "#4ADE80" to "Zelená"
+                            "#FFFFFF" to s.settingsSubColorWhite,
+                            "#FACC15" to s.settingsSubColorYellow,
+                            "#38BDF8" to s.settingsSubColorCyan,
+                            "#4ADE80" to s.settingsSubColorGreen
                         )
                         val bgOptions = listOf(
-                            "0.0" to "Bez podkladu (0 %)",
-                            "0.45" to "Jemný (45 %)",
-                            "0.65" to "Standardní (65 %)",
-                            "0.9" to "Tmavý (90 %)"
+                            "0.0" to s.settingsSubBgNone,
+                            "0.45" to s.settingsSubBgSoft,
+                            "0.65" to s.settingsSubBgStandard,
+                            "0.9" to s.settingsSubBgDark
                         )
                         val offsetOptions = listOf(
-                            "28" to "Nízko (28 dp)",
-                            "48" to "Standardní (48 dp)",
-                            "72" to "Výše (72 dp)"
+                            "28" to s.settingsSubOffsetLow,
+                            "48" to s.settingsSubOffsetStandard,
+                            "72" to s.settingsSubOffsetHigh
                         )
                         val weightOptions = listOf(
-                            "normal" to "Normální",
-                            "bold" to "Tučné"
+                            "normal" to s.settingsSubWeightNormal,
+                            "bold" to s.settingsSubWeightBold
                         )
 
                         LazyColumn(
@@ -757,7 +768,7 @@ fun TvSettingsScreen(
                         ) {
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Velikost písma titulků",
+                                    title = s.settingsSubFontSize,
                                     options = sizeOptions,
                                     selectedValue = settings.subtitleFontSizeSp.toString(),
                                     onSelect = { sz ->
@@ -770,7 +781,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Barva písma titulků",
+                                    title = s.settingsSubFontColor,
                                     options = colorOptions,
                                     selectedValue = settings.subtitleColorHex,
                                     onSelect = { col ->
@@ -783,7 +794,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Průhlednost podkladu titulků",
+                                    title = s.settingsSubBgOpacity,
                                     options = bgOptions,
                                     selectedValue = settings.subtitleBgOpacity.toString(),
                                     onSelect = { op ->
@@ -796,7 +807,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Svislý posun od spodního okraje",
+                                    title = s.settingsSubBottomOffset,
                                     options = offsetOptions,
                                     selectedValue = settings.subtitleBottomOffsetDp.toString(),
                                     onSelect = { off ->
@@ -809,7 +820,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Řez písma titulků",
+                                    title = s.settingsSubFontWeight,
                                     options = weightOptions,
                                     selectedValue = settings.subtitleFontWeight,
                                     onSelect = { w ->
@@ -825,11 +836,11 @@ fun TvSettingsScreen(
 
                     TvWorkingCategory.OFFLINE -> {
                         val concurrentOptions = listOf(
-                            "1" to "1 souběžné stahování",
-                            "2" to "2 souběžná stahování"
+                            "1" to s.settingsConcurrentDownloadsOption(1),
+                            "2" to s.settingsConcurrentDownloadsOption(2)
                         )
                         val limitOptions = listOf(
-                            "0" to "Bez limitu",
+                            "0" to s.settingsOfflineNoLimit,
                             "10" to "10 GB",
                             "25" to "25 GB",
                             "50" to "50 GB",
@@ -843,22 +854,22 @@ fun TvSettingsScreen(
                         ) {
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Složka pro offline obsah",
-                                    subtitle = "${offlineStorageStats.storagePath.ifBlank { settings.offlineStorageDir.ifBlank { "Výchozí složka aplikace" } }}  •  Obsazeno: ${formatOfflineBytes(offlineStorageStats.usedBytes)} / Volné: ${formatOfflineBytes(offlineStorageStats.availableBytes)}",
-                                    trailingText = "Změnit",
+                                    title = s.settingsOfflineFolderTitle,
+                                    subtitle = "${offlineStorageStats.storagePath.ifBlank { settings.offlineStorageDir.ifBlank { s.settingsOfflineDefaultFolder } }}  •  ${s.settingsOfflineStorageUsage(formatOfflineBytes(offlineStorageStats.usedBytes), formatOfflineBytes(offlineStorageStats.availableBytes))}",
+                                    trailingText = s.commonChange,
                                     icon = KelpIconType.FOLDER,
                                     onClick = {
                                         activeTextInputRequest = TvPendingTextInputRequest(
-                                            title = "Složka pro offline soubory",
-                                            subtitle = "Zadejte absolutní cestu k adresáři (ponechte prázdné pro výchozí složku aplikace)",
+                                            title = s.settingsOfflineFolderModalTitle,
+                                            subtitle = s.settingsOfflineFolderPrompt,
                                             initialValue = settings.offlineStorageDir,
                                             isSecret = false,
                                             onConfirm = { rawPath ->
                                                 controller.updateSettings { it.copy(offlineStorageDir = rawPath.trim()) }
                                                 statusBanner = if (rawPath.trim().isBlank()) {
-                                                    "Obnovena výchozí složka pro offline obsah."
+                                                    s.settingsOfflineFolderDefaultRestored
                                                 } else {
-                                                    "Offline složka nastavena na: ${rawPath.trim()}"
+                                                    s.settingsOfflineFolderSetToast(rawPath.trim())
                                                 }
                                             }
                                         )
@@ -872,7 +883,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Souběžná offline stahování",
+                                    title = s.settingsOfflineConcurrent,
                                     options = concurrentOptions,
                                     selectedValue = settings.offlineMaxConcurrentDownloads.coerceIn(1, 2).toString(),
                                     onSelect = { value ->
@@ -885,7 +896,7 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Limit místa pro offline data",
+                                    title = s.settingsOfflineLimit,
                                     options = limitOptions,
                                     selectedValue = settings.offlineStorageLimitGb.toString(),
                                     onSelect = { value ->
@@ -898,8 +909,8 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeSwitchItem(
-                                    title = "Automaticky smazat offline kopii po zhlédnutí",
-                                    subtitle = "Po dokončení filmu nebo epizody automaticky uvolní zabrané místo",
+                                    title = s.settingsOfflineAutoDelete,
+                                    subtitle = s.settingsOfflineAutoDeleteDesc,
                                     checked = settings.autoDeleteOfflineAfterWatch,
                                     onToggle = {
                                         controller.updateSettings { it.copy(autoDeleteOfflineAfterWatch = !it.autoDeleteOfflineAfterWatch) }
@@ -913,16 +924,16 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Exportovat zálohu knihovny (JSON)",
-                                    subtitle = "Uloží všechny kolekce a historii sledování do $defaultBackupPath",
-                                    trailingText = "Exportovat",
+                                    title = s.settingsExportBackup,
+                                    subtitle = s.settingsExportBackupDesktopDesc(defaultBackupPath),
+                                    trailingText = s.settingsExportAction,
                                     icon = KelpIconType.FILE_JSON,
                                     onClick = {
                                         val savedPath = controller.exportLibraryBackupToFile()
                                         statusBanner = if (savedPath != null) {
-                                            "Záloha knihovny uložena: $savedPath"
+                                            s.settingsExportSavedToast(savedPath)
                                         } else {
-                                            "Nepodařilo se uložit zálohu knihovny."
+                                            s.settingsExportFailedToast
                                         }
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
@@ -934,22 +945,22 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Importovat zálohu knihovny (JSON)",
-                                    subtitle = "Sloučí uloženou JSON zálohu se současným profilem (${activeProfile.name})",
-                                    trailingText = "Importovat",
+                                    title = s.settingsImportBackup,
+                                    subtitle = s.settingsImportBackupDesktopDesc(activeProfileDisplayName),
+                                    trailingText = s.settingsImportAction,
                                     icon = KelpIconType.DOWNLOAD,
                                     onClick = {
                                         activeTextInputRequest = TvPendingTextInputRequest(
-                                            title = "Import zálohy knihovny (JSON)",
-                                            subtitle = "Zadejte cestu k souboru kelp_library_backup.json",
+                                            title = s.settingsImportBackupModalTitle,
+                                            subtitle = s.settingsImportBackupPrompt,
                                             initialValue = defaultBackupPath,
                                             isSecret = false,
                                             onConfirm = { rawPath ->
                                                 val res = controller.importLibraryBackupFromFile(rawPath)
                                                 statusBanner = if (res != null) {
-                                                    "Importováno: ${res.collectionsImported} kolekcí, ${res.watchedImported} v historii."
+                                                    s.settingsImportSuccessToast(res.collectionsImported, res.watchedImported)
                                                 } else {
-                                                    "Import selhal – zkontrolujte cestu a obsah JSON souboru."
+                                                    s.settingsImportFailedDesktopToast
                                                 }
                                             }
                                         )
@@ -963,13 +974,13 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Vyčistit nedokončená stahování",
-                                    subtitle = "Odstraní dočasné .part soubory pozastavených nebo chybných stažení",
-                                    trailingText = "Vyčistit",
+                                    title = s.settingsCleanupPartTitle,
+                                    subtitle = s.settingsCleanupPartDesc,
+                                    trailingText = s.settingsCleanupAction,
                                     icon = KelpIconType.REFRESH,
                                     onClick = {
                                         val freed = controller.offlineManager.cleanupPartialFiles()
-                                        statusBanner = "Vyčištěno ${formatOfflineBytes(freed)} nedokončených dat."
+                                        statusBanner = s.settingsCleanupFreedToast(formatOfflineBytes(freed))
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 6,
@@ -980,13 +991,13 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Smazat všechna offline data",
-                                    subtitle = "Odstraní všechny stažené filmy a seriály (${offlineStorageStats.completedCount} položek, ${formatOfflineBytes(offlineStorageStats.usedBytes)})",
-                                    trailingText = "Smazat vše",
+                                    title = s.settingsDeleteAllOfflineTitle,
+                                    subtitle = s.settingsDeleteAllOfflineDesc(offlineStorageStats.completedCount, formatOfflineBytes(offlineStorageStats.usedBytes)),
+                                    trailingText = s.commonDeleteAll,
                                     icon = KelpIconType.TRASH,
                                     onClick = {
                                         controller.offlineManager.deleteAllDownloads()
-                                        statusBanner = "Všechna offline data byla smazána."
+                                        statusBanner = s.settingsDeleteAllOfflineDoneToast
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 7,
@@ -1001,7 +1012,7 @@ fun TvSettingsScreen(
                     TvWorkingCategory.APP -> {
                         val scaleDiag = LocalUiScaleDiagnostics.current
                         val uiScaleOptions = listOf(
-                            "auto" to "Automaticky",
+                            "auto" to s.commonAuto,
                             "85" to "85 %",
                             "100" to "100 %",
                             "115" to "115 %",
@@ -1020,16 +1031,14 @@ fun TvSettingsScreen(
                         val fontScaleOptions = listOf(
                             "85" to "85 %",
                             "95" to "95 %",
-                            "100" to "100 % (Výchozí)",
+                            "100" to s.settingsFontScaleDefault,
                             "110" to "110 %",
                             "120" to "120 %",
                             "130" to "130 %"
                         )
-                        val langOptions = listOf(
-                            "cs-CZ" to "Čeština (cs-CZ)",
-                            "sk-SK" to "Slovenština (sk-SK)",
-                            "en-US" to "English (en-US)"
-                        )
+                        val langOptions = KelpLanguage.entries.map {
+                            it.code to "${it.nativeName} (${it.code})"
+                        }
 
                         LazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
@@ -1037,25 +1046,25 @@ fun TvSettingsScreen(
                         ) {
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Měřítko rozhraní (UI)",
+                                    title = s.settingsUiScaleTitle,
                                     options = uiScaleOptions,
                                     selectedValue = selectedScaleKey,
                                     displayLabelOverride = customScaleLabel,
                                     subtitleOverride = buildString {
                                         if (scaleDiag != null) {
-                                            append(scaleDiag.summaryLabel)
+                                            append(scaleDiag.summaryLabel(s))
                                             append("  •  ")
                                         }
-                                        append("Zkratky: Ctrl + / - / 0")
+                                        append(s.settingsUiScaleDesktopShortcuts)
                                     },
                                     onSelect = { raw ->
                                         if (raw == "auto") {
                                             controller.updateSettings { it.copy(autoUiScale = true, uiScalePercent = 100) }
-                                            statusBanner = "Měřítko UI nastaveno na Automaticky."
+                                            statusBanner = s.settingsUiScaleAutoToast
                                         } else {
                                             val pct = raw.toIntOrNull()?.coerceIn(75, 250) ?: 100
                                             controller.updateSettings { it.copy(autoUiScale = false, uiScalePercent = pct) }
-                                            statusBanner = "Měřítko UI nastaveno na $pct %."
+                                            statusBanner = s.settingsUiScalePercentToast(pct)
                                         }
                                     },
                                     index = 0,
@@ -1065,13 +1074,13 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Velikost písma v aplikaci",
+                                    title = s.settingsFontScaleTitle,
                                     options = fontScaleOptions,
                                     selectedValue = settings.fontScalePercent.toString(),
                                     onSelect = { raw ->
                                         val pct = raw.toIntOrNull()?.coerceIn(85, 130) ?: 100
                                         controller.updateSettings { it.copy(fontScalePercent = pct) }
-                                        statusBanner = "Velikost písma nastavena na $pct %."
+                                        statusBanner = s.settingsFontScaleSetToast(pct)
                                     },
                                     index = 1,
                                     requesters = rightRequesters,
@@ -1080,12 +1089,15 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeChoiceItem(
-                                    title = "Jazyk metadat a katalogu (TMDb)",
+                                    title = s.settingsLanguageTitle,
                                     options = langOptions,
                                     selectedValue = settings.language,
                                     onSelect = { lang ->
+                                        val nextLang = KelpLanguage.fromCode(lang)
+                                        KelpI18n.setLanguage(nextLang)
                                         controller.updateSettings { it.copy(language = lang) }
-                                        statusBanner = "Jazyk katalogu změněn na $lang."
+                                        statusBanner = KelpI18n.stringsFor(nextLang)
+                                            .settingsLanguageChangedToast("${nextLang.nativeName} (${nextLang.code})")
                                     },
                                     index = 2,
                                     requesters = rightRequesters,
@@ -1094,13 +1106,13 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Vymazat historii vyhledávání",
-                                    subtitle = "Odstraní uložené dotazy na obrazovce vyhledávání",
-                                    trailingText = "Vymazat",
+                                    title = s.settingsClearSearchHistory,
+                                    subtitle = s.settingsClearSearchHistoryDesc,
+                                    trailingText = s.commonClear,
                                     icon = KelpIconType.TRASH,
                                     onClick = {
                                         controller.clearSearchHistory()
-                                        statusBanner = "Historie vyhledávání byla vymazána."
+                                        statusBanner = s.settingsClearSearchHistoryToast
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 3,
@@ -1111,13 +1123,13 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Vymazat historii sledování",
-                                    subtitle = "Odstraní rozkoukané a zhlédnuté položky v aktivním profilu (${activeProfile.name})",
-                                    trailingText = "Vymazat",
+                                    title = s.settingsClearWatchHistory,
+                                    subtitle = s.settingsClearWatchHistoryDesc(activeProfileDisplayName),
+                                    trailingText = s.commonClear,
                                     icon = KelpIconType.TRASH,
                                     onClick = {
                                         controller.clearWatchedHistory()
-                                        statusBanner = "Historie sledování v profilu '${activeProfile.name}' byla vymazána."
+                                        statusBanner = s.settingsClearWatchHistoryToast(activeProfileDisplayName)
                                     },
                                     modifier = Modifier.tvSettingsRightItemNav(
                                         index = 4,
@@ -1128,9 +1140,9 @@ fun TvSettingsScreen(
                             }
                             item {
                                 TvMonochromeActionItem(
-                                    title = "Spustit úvodního průvodce",
-                                    subtitle = "Znovu otevře nastavení profilu, jazyka, zdrojů a párování zařízení",
-                                    trailingText = "Spustit",
+                                    title = s.settingsRunOnboarding,
+                                    subtitle = s.settingsRunOnboardingDesc,
+                                    trailingText = s.commonStart,
                                     icon = KelpIconType.HOME,
                                     onClick = { controller.restartOnboarding() },
                                     modifier = Modifier.tvSettingsRightItemNav(
@@ -1159,21 +1171,22 @@ private fun TvAddonsList(
     onRequestTextInput: (TvPendingTextInputRequest) -> Unit,
     onSelectAddon: (InstalledAddonEntry) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     LazyColumn(
         contentPadding = PaddingValues(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         item {
             TvMonochromeActionItem(
-                title = "Instalovat doplněk z URL adresy",
-                subtitle = "Podporuje původní KELP JSON doplňky i Stremio v3 manifest.json",
-                trailingText = "Zadat URL",
+                title = s.settingsInstallAddonUrlLong,
+                subtitle = s.settingsInstallAddonSupportDesc,
+                trailingText = s.settingsEnterUrlShort,
                 icon = KelpIconType.PLUS,
                 onClick = {
                     onRequestTextInput(
                         TvPendingTextInputRequest(
-                            title = "Instalovat doplněk z URL",
-                            subtitle = "Zadejte HTTP/HTTPS adresu souboru addon.json nebo manifest.json",
+                            title = s.settingsInstallAddonUrl,
+                            subtitle = s.settingsInstallAddonPrompt,
                             initialValue = "https://",
                             isSecret = false,
                             onConfirm = { rawUrl ->
@@ -1183,9 +1196,9 @@ private fun TvAddonsList(
                                         runCatching {
                                             controller.addonRegistry.installAddonAutoDetectFromUrl(targetUrl)
                                         }.onSuccess { entry ->
-                                            onStatusMessage("Doplněk '${entry.manifest.name}' byl nainstalován.")
+                                            onStatusMessage(s.settingsAddonInstalledToast(entry.manifest.name))
                                         }.onFailure { err ->
-                                            onStatusMessage("Chyba instalace: ${err.message}")
+                                            onStatusMessage(s.settingsAddonInstallError(err.message ?: ""))
                                         }
                                     }
                                 }
@@ -1207,9 +1220,9 @@ private fun TvAddonsList(
         ) { idx, entry ->
             val needsAuth = entry.manifest.authFields.isNotEmpty() && !entry.isAuthenticated
             val statusLabel = when {
-                !entry.enabled -> "Vypnuto"
-                needsAuth -> "Vyžaduje přihlášení"
-                else -> "Aktivní"
+                !entry.enabled -> s.commonOff
+                needsAuth -> s.settingsAddonRequiresLogin
+                else -> s.commonActive
             }
 
             TvMonochromeActionItem(
@@ -1239,6 +1252,7 @@ private fun TvAddonDetailList(
     onRequestTextInput: (TvPendingTextInputRequest) -> Unit,
     onBack: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val authFields = entry.manifest.authFields
 
     LaunchedEffect(entry.manifest.id) {
@@ -1260,9 +1274,9 @@ private fun TvAddonDetailList(
     ) {
         item {
             TvMonochromeActionItem(
-                title = "Zpět na seznam doplňků",
+                title = s.settingsBackToAddons,
                 subtitle = "${entry.manifest.name} (v${entry.manifest.version}) — ${entry.manifest.description}",
-                trailingText = "Zpět",
+                trailingText = s.commonBack,
                 icon = KelpIconType.ARROW_LEFT,
                 onClick = onBack,
                 modifier = Modifier.tvSettingsRightItemNav(
@@ -1275,8 +1289,8 @@ private fun TvAddonDetailList(
 
         item {
             TvMonochromeSwitchItem(
-                title = "Povolit tento doplněk",
-                subtitle = "Používat doplněk při vyhledávání streamů a katalogů",
+                title = s.settingsEnableAddon,
+                subtitle = s.settingsEnableAddonDesc,
                 checked = entry.enabled,
                 onToggle = {
                     controller.scope.launch {
@@ -1298,21 +1312,21 @@ private fun TvAddonDetailList(
             ) { fieldIdx, field ->
                 val currentValue = entry.credentials[field.key].orEmpty()
                 val displayValue = when {
-                    currentValue.isBlank() -> "Nenastaveno"
+                    currentValue.isBlank() -> s.commonNotSet
                     field.isSecret -> "•".repeat(currentValue.length.coerceIn(4, 12))
                     else -> currentValue
                 }
 
                 TvMonochromeActionItem(
                     title = field.label,
-                    subtitle = if (field.isSecret) "Klikněte pro zadání hesla / tokenu" else "Klikněte pro zadání přihlašovacího údaje",
+                    subtitle = if (field.isSecret) s.settingsAddonEnterSecret else s.settingsAddonEnterCredential,
                     trailingText = displayValue,
                     icon = KelpIconType.KEY,
                     onClick = {
                         onRequestTextInput(
                             TvPendingTextInputRequest(
                                 title = "${entry.manifest.name} — ${field.label}",
-                                subtitle = "Zadejte hodnotu pro '${field.label}'",
+                                subtitle = s.settingsAddonEnterFieldPrompt(field.label),
                                 initialValue = if (field.isSecret) "" else currentValue,
                                 isSecret = field.isSecret,
                                 onConfirm = { newValue ->
@@ -1331,11 +1345,11 @@ private fun TvAddonDetailList(
                                                 updatedCreds
                                             )
                                             onStatusMessage(
-                                                if (ok) "Údaje uloženy a přihlášení k '${entry.manifest.name}' bylo úspěšné."
-                                                else "Údaje uloženy, ale ověření účtu selhalo – zkontrolujte jméno a heslo."
+                                                if (ok) s.settingsAddonSavedAndLoggedIn(entry.manifest.name)
+                                                else s.settingsAddonSavedLoginFailed
                                             )
                                         } else {
-                                            onStatusMessage("Položka '${field.label}' byla uložena.")
+                                            onStatusMessage(s.settingsAddonFieldSaved(field.label))
                                         }
                                     }
                                 }
@@ -1352,9 +1366,9 @@ private fun TvAddonDetailList(
 
             item {
                 TvMonochromeActionItem(
-                    title = "Přihlásit a ověřit účet doplňku",
-                    subtitle = if (entry.isAuthenticated) "Stav: Účet je aktivní a ověřený" else "Stav: Nepřihlášeno",
-                    trailingText = if (entry.isAuthenticated) "Přihlášeno" else "Ověřit",
+                    title = s.settingsAddonLoginVerify,
+                    subtitle = if (entry.isAuthenticated) s.settingsAddonStatusActive else s.settingsAddonStatusLoggedOut,
+                    trailingText = if (entry.isAuthenticated) s.settingsAddonLoggedIn else s.commonVerify,
                     icon = KelpIconType.CHECK,
                     onClick = {
                         controller.scope.launch {
@@ -1363,8 +1377,8 @@ private fun TvAddonDetailList(
                                 entry.credentials
                             )
                             onStatusMessage(
-                                if (ok) "Přihlášení k '${entry.manifest.name}' bylo úspěšné."
-                                else "Přihlášení selhalo – zkontrolujte zadané údaje."
+                                if (ok) s.settingsAddonLoginSuccess(entry.manifest.name)
+                                else s.settingsAddonLoginFailed
                             )
                         }
                     },
@@ -1379,14 +1393,14 @@ private fun TvAddonDetailList(
             if (entry.isAuthenticated && logoutIndex >= 0) {
                 item {
                     TvMonochromeActionItem(
-                        title = "Odhlásit účet doplňku",
-                        subtitle = "Odstraní uložené přihlašovací údaje pro tento doplněk",
-                        trailingText = "Odhlásit",
+                        title = s.settingsAddonLogout,
+                        subtitle = s.settingsAddonLogoutDesc,
+                        trailingText = s.settingsAddonLogoutShort,
                         icon = KelpIconType.CLOSE,
                         onClick = {
                             controller.scope.launch {
                                 controller.addonRegistry.logoutAddon(entry.manifest.id)
-                                onStatusMessage("Účet doplňku '${entry.manifest.name}' byl odhlášen.")
+                                onStatusMessage(s.settingsAddonLoggedOutToast(entry.manifest.name))
                             }
                         },
                         modifier = Modifier.tvSettingsRightItemNav(
@@ -1401,9 +1415,9 @@ private fun TvAddonDetailList(
 
         item {
             TvMonochromeActionItem(
-                title = "Odinstalovat doplněk",
-                subtitle = "Trvale odebere doplněk '${entry.manifest.name}' z aplikace",
-                trailingText = "Odinstalovat",
+                title = s.settingsAddonUninstall,
+                subtitle = s.settingsAddonUninstallDesc(entry.manifest.name),
+                trailingText = s.settingsAddonUninstallBtn,
                 icon = KelpIconType.TRASH,
                 onClick = {
                     controller.scope.launch {
@@ -1432,6 +1446,7 @@ private fun TvMinimalDpadTextInputPane(
     onCancel: () -> Unit,
     onSubmit: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var textValue by remember(request) { mutableStateOf(request.initialValue) }
     var isUpperCase by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
@@ -1502,7 +1517,7 @@ private fun TvMinimalDpadTextInputPane(
             ) {
                 if (textValue.isEmpty()) {
                     Text(
-                        text = "Pište na klávesnici, vložte přes Ctrl+V nebo vyberte znaky níže...",
+                        text = s.keyboardHintDesktop,
                         color = Color(0xFF6E6E6E),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Medium,
@@ -1620,19 +1635,19 @@ private fun TvMinimalDpadTextInputPane(
         // Bottom Action Rows: 2 rows x 3 buttons
         val actionRows = listOf(
             listOf(
-                (if (isUpperCase) "a–z Malá" else "A–Z Velká") to { isUpperCase = !isUpperCase },
-                "Vložit (Ctrl+V)" to {
+                (if (isUpperCase) s.keyboardLowercase else s.keyboardUppercase) to { isUpperCase = !isUpperCase },
+                s.commonPasteCtrlV to {
                     val pasted = clipboardManager.getText()?.text.orEmpty()
                     if (pasted.isNotEmpty()) {
                         textValue += pasted.trim()
                     }
                 },
-                "⌫ Smazat znak" to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
+                s.keyboardDeleteCharWithGlyph to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
             ),
             listOf(
-                "Vymazat vše" to { textValue = "" },
-                "Potvrdit" to { onSubmit(textValue) },
-                "Zrušit" to onCancel
+                s.commonClearAll to { textValue = "" },
+                s.commonConfirm to { onSubmit(textValue) },
+                s.commonCancel to onCancel
             )
         )
 

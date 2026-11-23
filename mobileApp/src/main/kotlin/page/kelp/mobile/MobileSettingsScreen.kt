@@ -47,6 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import page.kelp.core.addon.InstalledAddonEntry
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpLanguage
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.formatOfflineBytes
 import page.kelp.core.sync.SyncConfig
 import page.kelp.core.sync.SyncPlatformKind
@@ -56,14 +60,34 @@ import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import page.kelp.ui.KelpQrCodeCanvas
 
-enum class MobileSettingsPage(val title: String, val subtitle: String, val icon: KelpIconType) {
-    ROOT("Nastavení", "", KelpIconType.SETTINGS),
-    SYNC("Synchronizace a zařízení", "QR párování, domácí Wi-Fi i vzdálená šifrovaná schránka", KelpIconType.SYNC),
-    ADDONS("Doplňky", "Stremio v3, deklarativní JSON a WebDAV zdroje", KelpIconType.EXTENSION_ADDON),
-    PLAYER("Přehrávač", "Gesta, PiP, orientace, Skip Intro a Další díl", KelpIconType.PLAY),
-    SUBTITLES("Titulky", "Velikost, barva, podklad a živý náhled", KelpIconType.SUBTITLES),
-    OFFLINE("Offline a záloha", "Wi-Fi režim, limity úložiště a export knihovny", KelpIconType.HARD_DRIVE),
-    APP("Vzhled a aplikace", "Jazyk katalogu TMDb, velikost písma, historie", KelpIconType.SETTINGS)
+enum class MobileSettingsPage(val icon: KelpIconType) {
+    ROOT(KelpIconType.SETTINGS),
+    SYNC(KelpIconType.SYNC),
+    ADDONS(KelpIconType.EXTENSION_ADDON),
+    PLAYER(KelpIconType.PLAY),
+    SUBTITLES(KelpIconType.SUBTITLES),
+    OFFLINE(KelpIconType.HARD_DRIVE),
+    APP(KelpIconType.SETTINGS);
+
+    fun localizedTitle(s: KelpStrings): String = when (this) {
+        ROOT -> s.settingsTitle
+        SYNC -> s.settingsCatSyncAndDevices
+        ADDONS -> s.settingsCatAddons
+        PLAYER -> s.settingsCatPlayer
+        SUBTITLES -> s.settingsCatSubtitles
+        OFFLINE -> s.settingsCatOfflineBackup
+        APP -> s.settingsCatAppearanceApp
+    }
+
+    fun localizedSubtitle(s: KelpStrings): String = when (this) {
+        ROOT -> ""
+        SYNC -> s.settingsHubSyncDesc
+        ADDONS -> s.settingsHubAddonsDesc
+        PLAYER -> s.settingsHubPlayerDesc
+        SUBTITLES -> s.settingsHubSubtitlesDesc
+        OFFLINE -> s.settingsHubOfflineDesc
+        APP -> s.settingsHubAppDesc
+    }
 }
 
 @Composable
@@ -73,6 +97,7 @@ fun MobileSettingsScreen(
     onOpenQrScanner: () -> Unit,
     onClose: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var currentPage by rememberSaveable(initialPage) { mutableStateOf(initialPage) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
@@ -110,7 +135,7 @@ fun MobileSettingsScreen(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = currentPage.title,
+                    text = currentPage.localizedTitle(s),
                     color = Color.White,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold
@@ -142,16 +167,16 @@ fun MobileSettingsScreen(
                 ) {
                     val pages = listOf(
                         MobileSettingsPage.SYNC to syncStatus.statusText,
-                        MobileSettingsPage.ADDONS to "Nainstalováno doplňků: ${addons.size}",
-                        MobileSettingsPage.PLAYER to MobileSettingsPage.PLAYER.subtitle,
-                        MobileSettingsPage.SUBTITLES to MobileSettingsPage.SUBTITLES.subtitle,
-                        MobileSettingsPage.OFFLINE to "Offline: ${storageStats.completedCount} (${formatOfflineBytes(storageStats.usedBytes)})",
-                        MobileSettingsPage.APP to MobileSettingsPage.APP.subtitle
+                        MobileSettingsPage.ADDONS to s.settingsSummaryAddons(addons.size),
+                        MobileSettingsPage.PLAYER to MobileSettingsPage.PLAYER.localizedSubtitle(s),
+                        MobileSettingsPage.SUBTITLES to MobileSettingsPage.SUBTITLES.localizedSubtitle(s),
+                        MobileSettingsPage.OFFLINE to s.offlineCompactStats(storageStats.completedCount, formatOfflineBytes(storageStats.usedBytes)),
+                        MobileSettingsPage.APP to MobileSettingsPage.APP.localizedSubtitle(s)
                     )
                     pages.forEach { (page, sub) ->
                         item(key = "set_${page.name}") {
                             MobileSheetActionRow(
-                                title = page.title,
+                                title = page.localizedTitle(s),
                                 subtitle = sub,
                                 icon = page.icon,
                                 trailingIcon = KelpIconType.CHEVRON_RIGHT,
@@ -203,6 +228,7 @@ private fun MobileSyncSettingsSection(
     onOpenQrScanner: () -> Unit,
     onStatus: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val syncConfig by controller.syncConfig.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
     val syncPeers by controller.syncPeers.collectAsState()
@@ -240,7 +266,7 @@ private fun MobileSyncSettingsSection(
                     KelpIcon(icon = KelpIconType.SYNC, color = Color.White, size = 22.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (syncConfig.isConfigured) "Synchronizace aktivní (E2EE)" else "Synchronizace vypnutá",
+                            text = if (syncConfig.isConfigured) s.syncActiveE2ee else s.syncDisabled,
                             color = Color.White,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
@@ -255,37 +281,37 @@ private fun MobileSyncSettingsSection(
 
                 if (!syncConfig.isConfigured) {
                     Text(
-                        text = "Bez účtů a bez hesel. Všechna data jsou šifrována klíčem AES-256-GCM přímo ve vašem zařízení — synchronizuje se přes domácí Wi-Fi i vzdáleně přes slepou šifrovanou schránku.",
+                        text = s.syncMobileIntroDesc,
                         color = MobilePalette.TextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )
                     MobilePrimaryButton(
-                        text = "Naskenovat QR kód z TV / PC",
+                        text = s.syncScanQrFromTvPc,
                         icon = KelpIconType.QR_SCAN,
                         onClick = onOpenQrScanner,
                         modifier = Modifier.fillMaxWidth()
                     )
                     MobileSecondaryButton(
-                        text = "Zapnout novou synchronizaci na tomto telefonu",
+                        text = s.syncEnableMobilePhone,
                         icon = KelpIconType.SYNC,
                         onClick = {
                             controller.syncCoordinator.enableNewSyncGroup()
-                            onStatus("Synchronizace zapnuta. Naskenujte QR kód na dalším zařízení nebo vygenerujte 6znakový kód.")
+                            onStatus(s.syncStatusEnabledMobileToast)
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         MobilePrimaryButton(
-                            text = if (syncStatus.runState == SyncRunState.SYNCING) "Synchronizuji…" else "Synchronizovat",
+                            text = if (syncStatus.runState == SyncRunState.SYNCING) s.syncSyncing else s.syncNowShort,
                             icon = KelpIconType.SYNC,
                             onClick = { controller.syncCoordinator.syncNow() },
                             height = 42.dp,
                             modifier = Modifier.weight(1f)
                         )
                         MobileSecondaryButton(
-                            text = "Skenovat QR",
+                            text = s.syncScanQrBtn,
                             icon = KelpIconType.QR_SCAN,
                             onClick = onOpenQrScanner,
                             height = 42.dp
@@ -309,7 +335,7 @@ private fun MobileSyncSettingsSection(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Připojit Android TV nebo Desktop",
+                        text = s.syncConnectTvOrDesktop,
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
@@ -322,7 +348,7 @@ private fun MobileSyncSettingsSection(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("6znakový kód pro TV / PC (platí 5 min):", color = MobilePalette.TextSecondary, fontSize = 12.sp)
+                            Text(s.syncPairCodeLabel, color = MobilePalette.TextSecondary, fontSize = 12.sp)
                             Text(
                                 text = activeCode,
                                 color = Color.White,
@@ -335,7 +361,7 @@ private fun MobileSyncSettingsSection(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         MobilePrimaryButton(
-                            text = "Vygenerovat 6znakový kód",
+                            text = s.syncGenerateCode6,
                             icon = KelpIconType.KEY,
                             onClick = {
                                 controller.syncCoordinator.generateShortPairCode { _, msg -> onStatus(msg) }
@@ -344,11 +370,11 @@ private fun MobileSyncSettingsSection(
                             modifier = Modifier.weight(1f)
                         )
                         MobileSecondaryButton(
-                            text = "Kopírovat klíč",
+                            text = s.syncCopyKeyShort,
                             icon = KelpIconType.COPY,
                             onClick = {
                                 clipboard.setText(AnnotatedString(syncConfig.syncKeyBase64Url))
-                                onStatus("256bitový synchronizační klíč zkopírován do schránky.")
+                                onStatus(s.syncKeyCopiedToast)
                             },
                             height = 40.dp
                         )
@@ -368,7 +394,7 @@ private fun MobileSyncSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Připojit pomocí kódu z jiného zařízení",
+                    text = s.syncPairPromptMobile,
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
@@ -376,7 +402,7 @@ private fun MobileSyncSettingsSection(
                 MobileTextFieldBox(
                     value = manualPairInput,
                     onValueChange = { manualPairInput = it },
-                    placeholder = "6znakový kód (např. K7M-4P9) nebo klíč…",
+                    placeholder = s.syncPairInputPlaceholder,
                     trailing = {
                         Box(
                             modifier = Modifier
@@ -387,12 +413,12 @@ private fun MobileSyncSettingsSection(
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text("Vložit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(s.commonPaste, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 )
                 MobileSecondaryButton(
-                    text = "Spárovat pomocí kódu",
+                    text = s.syncPairByCodeBtn,
                     icon = KelpIconType.LINK,
                     onClick = {
                         controller.syncCoordinator.pairFromQrOrCode(manualPairInput) { ok, msg ->
@@ -410,7 +436,7 @@ private fun MobileSyncSettingsSection(
         if (syncPeers.isNotEmpty()) {
             item(key = "sync_peers_hdr") {
                 Text(
-                    text = "Spárovaná zařízení (${syncPeers.size})",
+                    text = s.syncPairedDevicesTitle(syncPeers.size),
                     color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -424,11 +450,11 @@ private fun MobileSyncSettingsSection(
                         SyncPlatformKind.DESKTOP -> KelpIconType.DESKTOP
                     }
                     val statusSub = buildList {
-                        add(peer.platform.displayLabel)
+                        add(peer.platform.localizedLabel(s))
                         if (peer.isOnlineOnLan && !peer.lastHost.isNullOrBlank()) {
-                            add("Online v LAN (${peer.lastHost})")
+                            add(s.syncPeerLanOnline(peer.lastHost!!))
                         } else {
-                            add("Vzdálené / offline")
+                            add(s.syncPeerRemoteOffline)
                         }
                     }.joinToString("  •  ")
                     MobileSheetActionRow(
@@ -446,32 +472,32 @@ private fun MobileSyncSettingsSection(
             item(key = "sync_toggles") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MobileSwitchRow(
-                        title = "Lokální synchronizace v domácí Wi-Fi (LAN)",
-                        subtitle = "Okamžitý přenos bez internetu + funkce „Na TV“",
+                        title = s.syncLanTitleMobile,
+                        subtitle = s.syncLanDescMobile,
                         checked = syncConfig.lanSyncEnabled,
                         onCheckedChange = { v -> controller.syncCoordinator.updateConfig { it.copy(lanSyncEnabled = v) } }
                     )
                     MobileSwitchRow(
-                        title = "Vzdálená šifrovaná synchronizace (Relay)",
-                        subtitle = "Synchronizace na mobilních datech a mimo domov",
+                        title = s.syncRelayTitle,
+                        subtitle = s.syncRelayMobileDesc,
                         checked = syncConfig.remoteRelayEnabled,
                         onCheckedChange = { v -> controller.syncCoordinator.updateConfig { it.copy(remoteRelayEnabled = v) } }
                     )
                     MobileSwitchRow(
-                        title = "Synchronizovat doplňky a přihlašovací údaje",
-                        subtitle = "Automaticky přenese nainstalované doplňky mezi zařízeními",
+                        title = s.syncAddonsTitleMobile,
+                        subtitle = s.syncAddonsDescMobile,
                         checked = syncConfig.syncAddons,
                         onCheckedChange = { v -> controller.syncCoordinator.updateConfig { it.copy(syncAddons = v) } }
                     )
                     MobileSwitchRow(
-                        title = "Synchronizovat zdroje Živé TV",
-                        subtitle = "Sdílí M3U, Xtream a XMLTV zdroje",
+                        title = s.syncLiveTvTitleMobile,
+                        subtitle = s.syncLiveTvDescMobile,
                         checked = syncConfig.syncLiveTv,
                         onCheckedChange = { v -> controller.syncCoordinator.updateConfig { it.copy(syncLiveTv = v) } }
                     )
                     MobileSwitchRow(
-                        title = "Synchronizovat sdílená nastavení",
-                        subtitle = "Jazyk katalogu, styl titulků, Skip Intro a Další díl",
+                        title = s.syncSharedSettingsTitleMobile,
+                        subtitle = s.syncSharedSettingsDescMobile,
                         checked = syncConfig.syncSettings,
                         onCheckedChange = { v -> controller.syncCoordinator.updateConfig { it.copy(syncSettings = v) } }
                     )
@@ -482,7 +508,7 @@ private fun MobileSyncSettingsSection(
             item(key = "sync_advanced") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MobileSheetActionRow(
-                        title = if (showAdvanced) "Skrýt pokročilé nastavení" else "Pokročilé (název zařízení, vlastní relay server)",
+                        title = if (showAdvanced) s.syncAdvancedHide else s.syncAdvancedTitle,
                         icon = KelpIconType.SLIDERS,
                         onClick = { showAdvanced = !showAdvanced }
                     )
@@ -490,7 +516,7 @@ private fun MobileSyncSettingsSection(
                         MobileTextFieldBox(
                             value = deviceNameEdit,
                             onValueChange = { deviceNameEdit = it },
-                            placeholder = "Název tohoto zařízení"
+                            placeholder = s.syncDeviceNameLabel
                         )
                         MobileTextFieldBox(
                             value = relayUrlEdit,
@@ -498,7 +524,7 @@ private fun MobileSyncSettingsSection(
                             placeholder = SyncConfig.DEFAULT_RELAY_BASE_URL
                         )
                         MobileSecondaryButton(
-                            text = "Uložit pokročilé nastavení",
+                            text = s.syncSaveAdvanced,
                             onClick = {
                                 controller.syncCoordinator.updateConfig {
                                     it.copy(
@@ -506,18 +532,18 @@ private fun MobileSyncSettingsSection(
                                         relayBaseUrl = relayUrlEdit.trim().trimEnd('/').ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL }
                                     )
                                 }
-                                onStatus("Pokročilé nastavení synchronizace uloženo.")
+                                onStatus(s.syncSaveAdvancedToast)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
                     MobileSecondaryButton(
-                        text = "Odpojit toto zařízení od synchronizace",
+                        text = s.syncDisconnectMobileTitle,
                         icon = KelpIconType.TRASH,
                         onClick = {
                             controller.syncCoordinator.disconnectSync(clearKey = true)
-                            onStatus("Zařízení bylo odpojeno. Lokální knihovna zůstala zachována.")
+                            onStatus(s.syncDisconnectedMobileToast)
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -532,6 +558,7 @@ private fun MobileAddonsSettingsSection(
     controller: KelpAppController,
     onStatus: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -557,11 +584,11 @@ private fun MobileAddonsSettingsSection(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Instalovat doplněk z URL", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(s.settingsInstallAddonUrl, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     MobileTextFieldBox(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        placeholder = "https://…/manifest.json nebo stremio://…",
+                        placeholder = s.settingsInstallAddonUrlPlaceholder,
                         trailing = {
                             Box(
                                 modifier = Modifier
@@ -570,12 +597,12 @@ private fun MobileAddonsSettingsSection(
                                     .clickable { clipboard.getText()?.text?.trim()?.let { urlInput = it } }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Text("Vložit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(s.commonPaste, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     )
                     MobilePrimaryButton(
-                        text = "Nainstalovat doplněk",
+                        text = s.settingsInstallAddonBtn,
                         icon = KelpIconType.PLUS,
                         onClick = {
                             val trimmed = urlInput.trim()
@@ -585,9 +612,9 @@ private fun MobileAddonsSettingsSection(
                                         controller.addonRegistry.installAddonAutoDetectFromUrl(trimmed)
                                     }.onSuccess { installed ->
                                         urlInput = ""
-                                        onStatus("Nainstalován doplněk „${installed.manifest.name}“.")
+                                        onStatus(s.settingsAddonInstalledToast(installed.manifest.name))
                                     }.onFailure { err ->
-                                        onStatus("Chyba instalace: ${err.message}")
+                                        onStatus(s.settingsAddonInstallError(err.message ?: s.playerErrInvalidAddress))
                                     }
                                 }
                             }
@@ -601,7 +628,7 @@ private fun MobileAddonsSettingsSection(
             if (addons.isEmpty()) {
                 item(key = "addon_empty") {
                     Text(
-                        text = "Zatím nemáte nainstalovaný žádný doplněk.",
+                        text = s.settingsNoAddonsInstalled,
                         color = MobilePalette.TextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -612,7 +639,7 @@ private fun MobileAddonsSettingsSection(
                     item(key = "addon_${entry.manifest.id}") {
                         MobileSheetActionRow(
                             title = entry.manifest.name,
-                            subtitle = "${entry.manifest.protocolType.name}  •  ${if (entry.enabled) "Zapnuto" else "Vypnuto"}",
+                            subtitle = "${entry.manifest.protocolType.name}  •  ${if (entry.enabled) s.commonOn else s.commonOff}",
                             icon = KelpIconType.EXTENSION_ADDON,
                             trailingIcon = KelpIconType.CHEVRON_RIGHT,
                             onClick = { selectedAddon = entry }
@@ -623,7 +650,7 @@ private fun MobileAddonsSettingsSection(
         } else {
             item(key = "addon_detail_back") {
                 MobileSecondaryButton(
-                    text = "Zpět na seznam doplňků",
+                    text = s.settingsBackToAddons,
                     icon = KelpIconType.ARROW_LEFT,
                     onClick = { selectedAddon = null },
                     modifier = Modifier.fillMaxWidth()
@@ -655,7 +682,7 @@ private fun MobileAddonsSettingsSection(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Přihlašovací údaje", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(s.settingsAddonCredentials, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         activeDetail.manifest.authFields.forEach { field ->
                             val currentVal = fieldValues.value[field.key].orEmpty()
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -671,15 +698,15 @@ private fun MobileAddonsSettingsSection(
                             }
                         }
                         MobilePrimaryButton(
-                            text = "Uložit a ověřit přihlášení",
+                            text = s.settingsAddonSaveVerify,
                             icon = KelpIconType.KEY,
                             onClick = {
                                 scope.launch {
                                     controller.addonRegistry.saveAddonCredentials(activeDetail.manifest.id, fieldValues.value)
                                     val ok = controller.addonRegistry.authenticateAddon(activeDetail.manifest.id, fieldValues.value)
                                     onStatus(
-                                        if (ok) "Přihlášení k doplňku úspěšně ověřeno."
-                                        else "Ověření selhalo — zkontrolujte přihlašovací údaje."
+                                        if (ok) s.settingsAddonLoginSuccessShort
+                                        else s.settingsAddonLoginFailedVerify
                                     )
                                 }
                             },
@@ -687,11 +714,11 @@ private fun MobileAddonsSettingsSection(
                         )
                         if (activeDetail.isAuthenticated) {
                             MobileSecondaryButton(
-                                text = "Odhlásit se z doplňku",
+                                text = s.settingsAddonLogoutShort,
                                 onClick = {
                                     scope.launch {
                                         controller.addonRegistry.logoutAddon(activeDetail.manifest.id)
-                                        onStatus("Odhlášeno z doplňku „${activeDetail.manifest.name}“.")
+                                        onStatus(s.settingsAddonLoggedOutToast(activeDetail.manifest.name))
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -703,12 +730,12 @@ private fun MobileAddonsSettingsSection(
 
             item(key = "addon_uninstall") {
                 MobileSecondaryButton(
-                    text = "Odinstalovat doplněk",
+                    text = s.settingsAddonUninstall,
                     icon = KelpIconType.TRASH,
                     onClick = {
                         scope.launch {
                             controller.addonRegistry.uninstallAddon(activeDetail.manifest.id)
-                            onStatus("Doplněk „${activeDetail.manifest.name}“ byl odinstalován.")
+                            onStatus(s.settingsAddonUninstalledToast(activeDetail.manifest.name))
                             selectedAddon = null
                         }
                     },
@@ -721,6 +748,7 @@ private fun MobileAddonsSettingsSection(
 
 @Composable
 private fun MobilePlayerSettingsSection(controller: KelpAppController) {
+    val s = LocalKelpStrings.current
     val settings by controller.appSettings.collectAsState()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -729,56 +757,56 @@ private fun MobilePlayerSettingsSection(controller: KelpAppController) {
     ) {
         item {
             MobileSwitchRow(
-                title = "Automaticky na šířku při přehrávání",
-                subtitle = "Při spuštění filmu nebo epizody otočí obrazovku do landscape",
+                title = s.settingsMobileAutoLandscapeTitle,
+                subtitle = s.settingsMobileAutoLandscapeDesc,
                 checked = settings.mobilePlayerAutoLandscape,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(mobilePlayerAutoLandscape = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Dotyková gesta v přehrávači",
-                subtitle = "Tah vlevo = jas, tah vpravo = hlasitost, horizontální tah = posun, podržení = 2× rychlost",
+                title = s.settingsMobileGesturesTitle,
+                subtitle = s.settingsMobileGesturesDesc,
                 checked = settings.mobilePlayerGesturesEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(mobilePlayerGesturesEnabled = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Obraz v obraze (Picture-in-Picture)",
-                subtitle = "Při odchodu z aplikace zmenší video do plovoucího okna",
+                title = s.settingsMobilePipTitle,
+                subtitle = s.settingsMobilePipDesc,
                 checked = settings.mobilePipEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(mobilePipEnabled = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Tlačítko „Přeskočit intro“ (Skip Intro)",
-                subtitle = "Zobrazí rychlé přeskočení úvodní znělky a shrnutí u seriálů",
+                title = s.settingsSkipIntroTitle,
+                subtitle = s.settingsSkipIntroMobileDesc,
                 checked = settings.skipIntroEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(skipIntroEnabled = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Nabídka „Další díl“ (Up Next)",
-                subtitle = "Zobrazí v závěru epizody kartu pro přechod na další díl",
+                title = s.settingsUpNextTitle,
+                subtitle = s.settingsUpNextMobileDesc,
                 checked = settings.upNextPopupEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(upNextPopupEnabled = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Automatické přehrání dalšího dílu",
-                subtitle = "Spustí 12s odpočet a automaticky naváže dalším dílem",
+                title = s.settingsAutoPlayNextTitle,
+                subtitle = s.settingsAutoPlayNextMobileDesc,
                 checked = settings.autoPlayNextEpisodeEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(autoPlayNextEpisodeEnabled = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Auto Frame Rate (AFR)",
-                subtitle = "Přizpůsobí obnovovací frekvenci displeje videu (na LTPO telefonech doporučeno vypnout)",
+                title = s.settingsAfrTitle,
+                subtitle = s.settingsAfrMobileDesc,
                 checked = settings.autoFrameRateEnabled,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(autoFrameRateEnabled = v) } }
             )
@@ -788,11 +816,12 @@ private fun MobilePlayerSettingsSection(controller: KelpAppController) {
 
 @Composable
 private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
+    val s = LocalKelpStrings.current
     val settings by controller.appSettings.collectAsState()
     val sizes = listOf(18 to "18 sp", 22 to "22 sp", 26 to "26 sp", 30 to "30 sp")
-    val colors = listOf("#FFFFFF" to "Bílá", "#FACC15" to "Žlutá", "#38BDF8" to "Azurová", "#4ADE80" to "Zelená")
+    val colors = listOf("#FFFFFF" to s.settingsSubColorWhite, "#FACC15" to s.settingsSubColorYellow, "#38BDF8" to s.settingsSubColorCyan, "#4ADE80" to s.settingsSubColorGreen)
     val opacities = listOf(0.0f to "0 %", 0.45f to "45 %", 0.65f to "65 %", 0.90f to "90 %")
-    val weights = listOf("normal" to "Normální", "bold" to "Tučné")
+    val weights = listOf("normal" to s.settingsSubWeightNormal, "bold" to s.settingsSubWeightBold)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -817,7 +846,7 @@ private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "Ukázka zobrazení titulků v KELP",
+                        text = s.settingsSubPreviewSample,
                         color = parseHexColorSafe(settings.subtitleColorHex, Color.White),
                         fontSize = settings.subtitleFontSizeSp.coerceIn(14, 30).sp,
                         fontWeight = if (settings.subtitleFontWeight == "bold") FontWeight.Bold else FontWeight.Normal,
@@ -829,7 +858,7 @@ private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
 
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Velikost písma", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsSubFontSizeShort, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     sizes.forEach { (sz, lbl) ->
                         MobilePill(
@@ -843,7 +872,7 @@ private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Barva písma", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsSubFontColorShort, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     colors.forEach { (hex, lbl) ->
                         MobilePill(
@@ -857,7 +886,7 @@ private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Průhlednost pozadí", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsSubBgOpacityShort, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     opacities.forEach { (op, lbl) ->
                         MobilePill(
@@ -871,7 +900,7 @@ private fun MobileSubtitlesSettingsSection(controller: KelpAppController) {
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Řez písma", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsSubFontWeightShort, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     weights.forEach { (w, lbl) ->
                         MobilePill(
@@ -891,6 +920,7 @@ private fun MobileOfflineSettingsSection(
     controller: KelpAppController,
     onStatus: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val context = LocalContext.current
     val settings by controller.appSettings.collectAsState()
     val stats by controller.offlineStorageStats.collectAsState()
@@ -905,9 +935,9 @@ private fun MobileOfflineSettingsSection(
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(payload.toByteArray(Charsets.UTF_8))
                 }
-                onStatus("Záloha knihovny (JSON) byla úspěšně exportována.")
+                onStatus(s.settingsExportSuccessToast)
             }.onFailure { err ->
-                onStatus("Export selhal: ${err.message}")
+                onStatus(s.settingsExportErrorToast(err.message ?: s.commonError))
             }
         }
     }
@@ -921,16 +951,16 @@ private fun MobileOfflineSettingsSection(
                 if (!raw.isNullOrBlank()) {
                     val res = controller.importLibraryBackupFromJson(raw)
                     if (res != null) {
-                        onStatus("Importováno: ${res.collectionsImported} kolekcí, ${res.watchedImported} v historii.")
+                        onStatus(s.settingsImportSuccessToast(res.collectionsImported, res.watchedImported))
                     }
                 }
             }.onFailure { err ->
-                onStatus("Import selhal: ${err.message}")
+                onStatus(s.settingsImportErrorToast(err.message ?: s.commonError))
             }
         }
     }
 
-    val limits = listOf(0 to "Bez limitu", 10 to "10 GB", 25 to "25 GB", 50 to "50 GB")
+    val limits = listOf(0 to s.settingsOfflineNoLimit, 10 to "10 GB", 25 to "25 GB", 50 to "50 GB")
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -939,23 +969,23 @@ private fun MobileOfflineSettingsSection(
     ) {
         item {
             MobileSwitchRow(
-                title = "Stahovat pouze přes Wi-Fi",
-                subtitle = "Chrání mobilní data — při přechodu na 4G/5G automaticky pozastaví frontu",
+                title = s.settingsOfflineWifiOnly,
+                subtitle = s.settingsOfflineWifiOnlyDesc,
                 checked = settings.mobileDownloadWifiOnly,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(mobileDownloadWifiOnly = v) } }
             )
         }
         item {
             MobileSwitchRow(
-                title = "Smazat offline kopii po zhlédnutí",
-                subtitle = "Po dokončení filmu nebo epizody automaticky uvolní místo v telefonu",
+                title = s.settingsOfflineAutoDelete,
+                subtitle = s.settingsOfflineAutoDeleteMobileDesc,
                 checked = settings.autoDeleteOfflineAfterWatch,
                 onCheckedChange = { v -> controller.updateSettings { it.copy(autoDeleteOfflineAfterWatch = v) } }
             )
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Limit místa pro offline data", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsOfflineLimit, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     limits.forEach { (gb, lbl) ->
                         MobilePill(
@@ -969,41 +999,41 @@ private fun MobileOfflineSettingsSection(
         }
         item {
             MobileSheetActionRow(
-                title = "Exportovat zálohu knihovny (JSON)",
-                subtitle = "Uloží kolekce a historii do vybraného souboru v telefonu",
+                title = s.settingsExportBackup,
+                subtitle = s.settingsExportBackupMobileDesc,
                 icon = KelpIconType.FILE_JSON,
-                trailingText = "Uložit",
+                trailingText = s.commonSave,
                 onClick = { exportLauncher.launch("kelp_library_backup.json") }
             )
         }
         item {
             MobileSheetActionRow(
-                title = "Importovat zálohu knihovny (JSON)",
-                subtitle = "Načte zálohu JSON ze zařízení a sloučí ji do aktivního profilu",
+                title = s.settingsImportBackup,
+                subtitle = s.settingsImportBackupMobileDesc,
                 icon = KelpIconType.DOWNLOAD,
-                trailingText = "Vybrat",
+                trailingText = s.commonSelect,
                 onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
             )
         }
         item {
             MobileSheetActionRow(
-                title = "Vyčistit nedokončené soubory (.part)",
-                subtitle = "Obsazeno: ${formatOfflineBytes(stats.usedBytes)}  •  Volné: ${formatOfflineBytes(stats.availableBytes)}",
+                title = s.settingsCleanupPartTitle,
+                subtitle = s.settingsOfflineStorageUsage(formatOfflineBytes(stats.usedBytes), formatOfflineBytes(stats.availableBytes)),
                 icon = KelpIconType.TRASH,
                 onClick = {
                     val freed = controller.offlineManager.cleanupPartialFiles()
-                    onStatus("Uvolněno ${formatOfflineBytes(freed)} dočasných souborů.")
+                    onStatus(s.settingsCleanupFreedToast(formatOfflineBytes(freed)))
                 }
             )
         }
         item {
             MobileSheetActionRow(
-                title = "Smazat všechna offline data",
-                subtitle = "Odstraní všech ${stats.totalCount} stažených položek z telefonu",
+                title = s.settingsDeleteAllOfflineTitle,
+                subtitle = s.settingsDeleteAllOfflineDesc(stats.totalCount, formatOfflineBytes(stats.usedBytes)),
                 icon = KelpIconType.TRASH,
                 onClick = {
                     controller.offlineManager.deleteAllDownloads()
-                    onStatus("Všechny offline soubory byly smazány.")
+                    onStatus(s.settingsDeleteAllOfflineDoneToast)
                 }
             )
         }
@@ -1016,8 +1046,10 @@ private fun MobileAppSettingsSection(
     onRestartOnboarding: () -> Unit,
     onStatus: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val settings by controller.appSettings.collectAsState()
-    val languages = listOf("cs-CZ" to "Čeština", "sk-SK" to "Slovenština", "en-US" to "English")
+    val activeProfile by controller.storage.activeProfile.collectAsState()
+    val profileName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) s.profileMainDefault else activeProfile.name
     val fontScales = listOf(85 to "85 %", 100 to "100 %", 115 to "115 %", 130 to "130 %")
 
     LazyColumn(
@@ -1027,15 +1059,15 @@ private fun MobileAppSettingsSection(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Jazyk katalogu (TMDb)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsLanguageTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    languages.forEach { (code, lbl) ->
+                    KelpLanguage.entries.forEach { lang ->
                         MobilePill(
-                            text = lbl,
-                            selected = settings.language == code,
+                            text = lang.nativeName,
+                            selected = KelpLanguage.fromCode(settings.language) == lang,
                             onClick = {
-                                controller.updateSettings { it.copy(language = code) }
-                                onStatus("Jazyk katalogu přepnut na $lbl.")
+                                controller.updateSettings { it.copy(language = lang.code) }
+                                onStatus(KelpI18n.stringsFor(lang).settingsLanguageChangedToast(lang.nativeName))
                             }
                         )
                     }
@@ -1044,7 +1076,7 @@ private fun MobileAppSettingsSection(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Měřítko písma", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(s.settingsFontScaleTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     fontScales.forEach { (pct, lbl) ->
                         MobilePill(
@@ -1058,28 +1090,28 @@ private fun MobileAppSettingsSection(
         }
         item {
             MobileSheetActionRow(
-                title = "Vymazat historii vyhledávání",
+                title = s.settingsClearSearchHistory,
                 icon = KelpIconType.TRASH,
                 onClick = {
                     controller.clearSearchHistory()
-                    onStatus("Historie vyhledávání byla vymazána.")
+                    onStatus(s.settingsClearSearchHistoryToast)
                 }
             )
         }
         item {
             MobileSheetActionRow(
-                title = "Vymazat historii sledování",
+                title = s.settingsClearWatchHistory,
                 icon = KelpIconType.TRASH,
                 onClick = {
                     controller.clearWatchedHistory()
-                    onStatus("Historie sledování v aktivním profilu byla vymazána.")
+                    onStatus(s.settingsClearWatchHistoryToast(profileName))
                 }
             )
         }
         item {
             MobileSheetActionRow(
-                title = "Spustit úvodního průvodce",
-                subtitle = "Znovu otevře nastavení profilu, jazyka, zdrojů a párování",
+                title = s.settingsRunOnboarding,
+                subtitle = s.settingsRunOnboardingDesc,
                 icon = KelpIconType.HOME,
                 trailingIcon = KelpIconType.CHEVRON_RIGHT,
                 onClick = onRestartOnboarding

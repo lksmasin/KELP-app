@@ -66,6 +66,9 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.kelpStrings
 import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -81,27 +84,53 @@ import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 
-enum class TvLibrarySection(val label: String, val icon: KelpIconType) {
-    CONTINUE_WATCHING("Rozkoukané", KelpIconType.PLAY),
-    COLLECTIONS("Kolekce", KelpIconType.COLLECTION),
-    OFFLINE("Stažené", KelpIconType.DOWNLOAD),
-    HISTORY("Historie", KelpIconType.TIMELINE_LIST)
+enum class TvLibrarySection(val icon: KelpIconType) {
+    CONTINUE_WATCHING(KelpIconType.PLAY),
+    COLLECTIONS(KelpIconType.COLLECTION),
+    OFFLINE(KelpIconType.DOWNLOAD),
+    HISTORY(KelpIconType.TIMELINE_LIST);
+
+    fun localizedLabel(s: KelpStrings = KelpI18n.current): String = when (this) {
+        CONTINUE_WATCHING -> s.librarySectionContinue
+        COLLECTIONS -> s.librarySectionCollections
+        OFFLINE -> s.librarySectionDownloads
+        HISTORY -> s.librarySectionHistory
+    }
+
+    val label: String
+        get() = localizedLabel()
 }
 
-private enum class TvLibraryQuickFilter(val label: String) {
-    ALL("Vše"),
-    MOVIES("Filmy"),
-    SERIES("Seriály"),
-    OFFLINE("Offline"),
-    UNWATCHED("Nezhlédnuté"),
-    WATCHED("Zhlédnuto")
+private enum class TvLibraryQuickFilter {
+    ALL,
+    MOVIES,
+    SERIES,
+    OFFLINE,
+    UNWATCHED,
+    WATCHED;
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        ALL -> s.commonAll
+        MOVIES -> s.mediaMovies
+        SERIES -> s.mediaSeriesPlural
+        OFFLINE -> s.mediaOffline
+        UNWATCHED -> s.mediaUnwatched
+        WATCHED -> s.mediaWatched
+    }
 }
 
-private enum class TvLibrarySortMode(val label: String) {
-    RECENT("Nedávné"),
-    TITLE_ASC("A–Z"),
-    YEAR_DESC("Rok"),
-    RATING_DESC("Hodnocení")
+private enum class TvLibrarySortMode {
+    RECENT,
+    TITLE_ASC,
+    YEAR_DESC,
+    RATING_DESC;
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        RECENT -> s.librarySortRecent
+        TITLE_ASC -> s.librarySortAZ
+        YEAR_DESC -> s.librarySortYear
+        RATING_DESC -> s.librarySortRating
+    }
 }
 
 private data class TvLibraryEntry(
@@ -153,6 +182,7 @@ private const val TV_LIBRARY_DIMMED_ALPHA = 0.48f
 fun TvLibraryScreen(
     controller: KelpAppController
 ) {
+    val s = kelpStrings()
     var activeTab by remember { mutableStateOf(TvLibrarySection.CONTINUE_WATCHING) }
     var activeFilter by remember { mutableStateOf(TvLibraryQuickFilter.ALL) }
     var sortMode by remember { mutableStateOf(TvLibrarySortMode.RECENT) }
@@ -241,7 +271,7 @@ fun TvLibraryScreen(
         ((totalSec / 3600.0) * 10.0).roundToInt() / 10.0
     }
 
-    val continueEntries = remember(upNextItems, completedOfflineMovieByTmdb, completedOfflineShowCounts) {
+    val continueEntries = remember(upNextItems, completedOfflineMovieByTmdb, completedOfflineShowCounts, s) {
         upNextItems.mapIndexed { idx, item ->
             val tmdbId = item.showTmdbId ?: item.tmdbId
             val isSeries = item.type == WatchedType.EPISODE
@@ -251,15 +281,15 @@ fun TvLibraryScreen(
             } else null
 
             val statusText = when {
-                isResume && isSeries -> "S${item.seasonNumber ?: 1}, E${item.episodeNumber ?: 1} • Pokračovat od ${formatLibraryResumeClockExt(item.resumePositionSeconds)}"
-                isResume -> "Pokračovat od ${formatLibraryResumeClockExt(item.resumePositionSeconds)}"
-                isSeries -> "Další díl: S${item.seasonNumber ?: 1}, E${item.episodeNumber ?: 1}"
-                else -> "Rozkoukáno"
+                isResume && isSeries -> s.libraryEpisodeResumeLine(item.seasonNumber ?: 1, item.episodeNumber ?: 1, formatLibraryResumeClockExt(item.resumePositionSeconds))
+                isResume -> s.detailResumeFrom(formatLibraryResumeClockExt(item.resumePositionSeconds))
+                isSeries -> s.libraryNextEpisodeShort(item.seasonNumber ?: 1, item.episodeNumber ?: 1)
+                else -> s.mediaInProgress
             }
             val pillText = when {
                 isSeries && item.seasonNumber != null && item.episodeNumber != null ->
                     "S${item.seasonNumber}:E${item.episodeNumber}"
-                isResume -> "ROZKOUKÁNO"
+                isResume -> s.mediaInProgressBadge
                 else -> null
             }
             val offMovie = if (!isSeries) completedOfflineMovieByTmdb[tmdbId] else null
@@ -274,7 +304,7 @@ fun TvLibraryScreen(
                     type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
                     posterUrl = item.posterUrl
                 ),
-                typeLabel = if (isSeries) "Seriál" else "Film",
+                typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                 statusBadge = statusText,
                 pillBadge = pillText,
                 progressFraction = fraction,
@@ -298,7 +328,8 @@ fun TvLibraryScreen(
         watchedMovieIds,
         watchedShowIds,
         completedOfflineMovieByTmdb,
-        completedOfflineShowCounts
+        completedOfflineShowCounts,
+        s
     ) {
         val rawItems = mediaListItems[selectedCollectionId].orEmpty()
         rawItems.mapIndexed { idx, media ->
@@ -311,12 +342,12 @@ fun TvLibraryScreen(
             TvLibraryEntry(
                 key = "col_${selectedCollectionId}_${media.type.name}_${media.id}_$idx",
                 media = media,
-                typeLabel = if (isSeries) "Seriál" else "Film",
+                typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                 statusBadge = listOfNotNull(
                     media.year.takeIf { it.isNotBlank() },
-                    if (hasOff) (if (isSeries) "Offline ($offShowCount)" else "Offline") else null
-                ).joinToString(" • ").ifBlank { "V kolekci" },
-                pillBadge = if (isW) "ZHLÉDNUTO" else null,
+                    if (hasOff) (if (isSeries) s.detailOfflineShortCount(offShowCount) else s.mediaOffline) else null
+                ).joinToString(" • ").ifBlank { s.collectionInCollection },
+                pillBadge = if (isW) s.mediaWatchedBadge else null,
                 progressFraction = null,
                 isWatched = isW,
                 hasOfflineCopy = hasOff,
@@ -326,7 +357,7 @@ fun TvLibraryScreen(
         }
     }
 
-    val historyEntries = remember(watchedItems, completedOfflineMovieByTmdb, completedOfflineShowCounts) {
+    val historyEntries = remember(watchedItems, completedOfflineMovieByTmdb, completedOfflineShowCounts, s) {
         val seenIds = mutableSetOf<String>()
         buildList {
             for (item in watchedItems) {
@@ -338,15 +369,15 @@ fun TvLibraryScreen(
                 val isCompleted = item.status == WatchedStatus.WATCHED
                 val resumeSec = item.watchedDurationSeconds ?: 0
                 val statusText = when {
-                    isCompleted && isSeries -> "Zhlédnuto • S${item.seasonNumber ?: 1}, E${item.episodeNumber ?: 1}"
-                    !isCompleted && isSeries -> "Rozkoukáno • S${item.seasonNumber ?: 1}, E${item.episodeNumber ?: 1} (${formatLibraryResumeClockExt(resumeSec)})"
-                    isCompleted -> "Zhlédnuto"
-                    else -> "Rozkoukáno (${formatLibraryResumeClockExt(resumeSec)})"
+                    isCompleted && isSeries -> s.libraryWatchedEpisodeLine(item.seasonNumber ?: 1, item.episodeNumber ?: 1)
+                    !isCompleted && isSeries -> s.libraryInProgressEpisodeLine(item.seasonNumber ?: 1, item.episodeNumber ?: 1, formatLibraryResumeClockExt(resumeSec))
+                    isCompleted -> s.mediaWatched
+                    else -> s.libraryInProgressClock(formatLibraryResumeClockExt(resumeSec))
                 }
                 val pillText = if (isSeries && item.seasonNumber != null && item.episodeNumber != null) {
                     "S${item.seasonNumber}:E${item.episodeNumber}"
                 } else if (isCompleted) {
-                    "ZHLÉDNUTO"
+                    s.mediaWatchedBadge
                 } else null
                 val fraction = if (!isCompleted && item.progress > 0.0) {
                     item.progress.toFloat().coerceIn(0.04f, 0.96f)
@@ -364,7 +395,7 @@ fun TvLibraryScreen(
                             type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
                             posterUrl = item.posterPath
                         ),
-                        typeLabel = if (isSeries) "Seriál" else "Film",
+                        typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                         statusBadge = statusText,
                         pillBadge = pillText,
                         progressFraction = fraction,
@@ -558,7 +589,7 @@ fun TvLibraryScreen(
                         },
                         headlineContent = {
                             Text(
-                                text = tab.label,
+                                text = tab.localizedLabel(s),
                                 fontSize = 14.sp,
                                 fontWeight = if (isSelected || isItemFocused) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
@@ -578,6 +609,11 @@ fun TvLibraryScreen(
             }
 
             // Calm, non-focusable profile & storage footer
+            val profileDisplayName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+                s.profileMainDefault
+            } else {
+                activeProfile.name
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -588,7 +624,7 @@ fun TvLibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = activeProfile.name,
+                    text = profileDisplayName,
                     color = Color.White.copy(alpha = 0.88f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -596,14 +632,14 @@ fun TvLibraryScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$watchedMoviesCount filmů • $watchedEpisodesCount dílů • $totalWatchHours h",
+                    text = s.watchedMoviesEpisodesHours(watchedMoviesCount, watchedEpisodesCount, totalWatchHours.roundToInt()),
                     color = Color(0xFF8E8E8E),
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Offline: ${storageStats.completedCount} (${formatOfflineBytes(storageStats.usedBytes)})",
+                    text = s.offlineCompactStats(storageStats.completedCount, formatOfflineBytes(storageStats.usedBytes)),
                     color = Color(0xFF8E8E8E),
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -639,6 +675,9 @@ fun TvLibraryScreen(
             } else {
                 // Single Clean Header Bar: Active Focused Item Info + 2 Cycle Controls
                 val currentFocus = focusedEntry ?: displayEntries.firstOrNull()
+                val activeCollectionDisplayName = activeCollection?.let { col ->
+                    if (KelpI18n.isDefaultFavoritesName(col.name)) s.collectionFavorites else col.name
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -653,9 +692,9 @@ fun TvLibraryScreen(
                         Text(
                             text = currentFocus?.media?.title
                                 ?: if (activeTab == TvLibrarySection.COLLECTIONS) {
-                                    activeCollection?.name ?: activeTab.label
+                                    activeCollectionDisplayName ?: activeTab.localizedLabel(s)
                                 } else {
-                                    activeTab.label
+                                    activeTab.localizedLabel(s)
                                 },
                             color = Color.White,
                             fontSize = 21.sp,
@@ -668,7 +707,7 @@ fun TvLibraryScreen(
                                 !statusMessage.isNullOrBlank() -> statusMessage!!
                                 currentFocus != null ->
                                     "${currentFocus.typeLabel}  •  ${currentFocus.statusBadge}"
-                                else -> "Žádné tituly"
+                                else -> s.libraryNoTitles
                             },
                             color = Color(0xFF9E9E9E),
                             fontSize = 12.sp,
@@ -679,7 +718,7 @@ fun TvLibraryScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvLibCyclePill(
-                            label = "Filtr: ${activeFilter.label}",
+                            label = "${s.libraryFilterTitle}: ${activeFilter.localizedLabel(s)}",
                             active = activeFilter != TvLibraryQuickFilter.ALL,
                             icon = KelpIconType.FILTER,
                             onClick = {
@@ -717,7 +756,7 @@ fun TvLibraryScreen(
                         )
 
                         TvLibCyclePill(
-                            label = "Řadit: ${sortMode.label}",
+                            label = s.streamSortChip(sortMode.localizedLabel(s)),
                             active = sortMode != TvLibrarySortMode.RECENT,
                             icon = KelpIconType.SORT,
                             onClick = {
@@ -758,7 +797,7 @@ fun TvLibraryScreen(
 
                         if (showClearHistoryButton) {
                             TvLibCyclePill(
-                                label = "Vymazat",
+                                label = s.commonClear,
                                 active = false,
                                 icon = KelpIconType.TRASH,
                                 onClick = { controller.clearWatchHistory() },
@@ -804,8 +843,9 @@ fun TvLibraryScreen(
                     ) {
                         itemsIndexed(mediaLists, key = { _, col -> col.id }) { idx, col ->
                             val itemCount = mediaListItems[col.id]?.size ?: 0
+                            val colDisplayName = if (KelpI18n.isDefaultFavoritesName(col.name)) s.collectionFavorites else col.name
                             TvLibCyclePill(
-                                label = "${col.name} ($itemCount)",
+                                label = "$colDisplayName ($itemCount)",
                                 active = col.id == selectedCollectionId,
                                 icon = if (col.id == KelpStorageRepository.FAVORITES_LIST_ID) KelpIconType.HEART else KelpIconType.COLLECTION,
                                 onClick = { selectedCollectionId = col.id },
@@ -849,7 +889,7 @@ fun TvLibraryScreen(
                         val newIdx = mediaLists.size
                         item(key = "col_new_btn") {
                             TvLibCyclePill(
-                                label = "Nová",
+                                label = s.collectionNewShort,
                                 active = false,
                                 icon = KelpIconType.PLUS,
                                 onClick = { showCreateCollectionSheet = true },
@@ -893,7 +933,7 @@ fun TvLibraryScreen(
                             val delIdx = mediaLists.size + 1
                             item(key = "col_del_btn") {
                                 TvLibCyclePill(
-                                    label = "Smazat",
+                                    label = s.commonDelete,
                                     active = false,
                                     icon = KelpIconType.TRASH,
                                     onClick = { controller.deleteCollection(deletableCollection.id) },
@@ -930,13 +970,13 @@ fun TvLibraryScreen(
                 if (displayEntries.isEmpty()) {
                     val emptyMessage = when {
                         rawGridEntries.isNotEmpty() ->
-                            "Žádný titul neodpovídá zvolenému filtru (${activeFilter.label})."
+                            s.libraryNoneMatchFilter(activeFilter.localizedLabel(s))
                         activeTab == TvLibrarySection.CONTINUE_WATCHING ->
-                            "Zatím nemáte žádné rozkoukané filmy ani seriály."
+                            s.libraryEmptyContinue
                         activeTab == TvLibrarySection.COLLECTIONS ->
-                            "Kolekce „${activeCollection?.name ?: "Oblíbené"}“ je prázdná.\nPřidejte si tituly z detailu filmu nebo seriálu."
+                            s.libraryEmptyCollection(activeCollectionDisplayName ?: s.collectionFavorites)
                         else ->
-                            "Historie sledování v tomto profilu je zatím prázdná."
+                            s.libraryEmptyHistory
                     }
                     Box(
                         modifier = Modifier
@@ -1017,7 +1057,7 @@ fun TvLibraryScreen(
                     }
 
                     Text(
-                        text = "Pro více možností podržte tlačítko OK",
+                        text = s.detailLongPressHint,
                         color = Color.White.copy(alpha = 0.40f),
                         fontSize = 11.sp
                     )
@@ -1137,33 +1177,33 @@ fun TvLibraryScreen(
                             OfflineDownloadStatus.DOWNLOADING,
                             OfflineDownloadStatus.QUEUED,
                             OfflineDownloadStatus.RESOLVING -> add(
-                                TvSheetAction("pause", "Pozastavit stahování", icon = KelpIconType.PAUSE) {
+                                TvSheetAction("pause", s.detailPauseDownload, icon = KelpIconType.PAUSE) {
                                     controller.offlineManager.pauseDownload(latest.id)
                                     selectedOfflineRowForSheet = null
                                 }
                             )
                             OfflineDownloadStatus.PAUSED -> add(
-                                TvSheetAction("resume", "Pokračovat ve stahování", icon = KelpIconType.PLAY) {
+                                TvSheetAction("resume", s.detailResumeDownload, icon = KelpIconType.PLAY) {
                                     controller.offlineManager.resumeDownload(latest.id)
                                     selectedOfflineRowForSheet = null
                                 }
                             )
                             OfflineDownloadStatus.FAILED -> {
                                 add(
-                                    TvSheetAction("retry", "Zkusit stáhnout znovu", icon = KelpIconType.REFRESH) {
+                                    TvSheetAction("retry", s.detailRetryDownload, icon = KelpIconType.REFRESH) {
                                         controller.offlineManager.retryDownload(latest.id)
                                         selectedOfflineRowForSheet = null
                                     }
                                 )
                                 add(
-                                    TvSheetAction("assign", "Vybrat jiný zdroj", icon = KelpIconType.PLAY) {
+                                    TvSheetAction("assign", s.offlineSelectOtherSource, icon = KelpIconType.PLAY) {
                                         selectedOfflineRowForSheet = null
                                         controller.openStreamPickerForOfflineAssignment(latest)
                                     }
                                 )
                             }
                             OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> add(
-                                TvSheetAction("assign", "Vybrat zdroj ručně", icon = KelpIconType.PLAY) {
+                                TvSheetAction("assign", s.offlineSelectSourceManual, icon = KelpIconType.PLAY) {
                                     selectedOfflineRowForSheet = null
                                     controller.openStreamPickerForOfflineAssignment(latest)
                                 }
@@ -1171,7 +1211,7 @@ fun TvLibraryScreen(
                             OfflineDownloadStatus.COMPLETED -> {}
                         }
                         add(
-                            TvSheetAction("delete", "Zrušit a smazat", icon = KelpIconType.TRASH) {
+                            TvSheetAction("delete", s.offlineCancelAndDelete, icon = KelpIconType.TRASH) {
                                 controller.offlineManager.cancelAndDeleteDownload(latest.id)
                                 selectedOfflineRowForSheet = null
                             }
@@ -1179,7 +1219,7 @@ fun TvLibraryScreen(
                     }
                     TvTrappedSideSheetDialog(
                         title = latest.displayTitle,
-                        subtitle = latest.errorMessage ?: "Správa stahování",
+                        subtitle = latest.errorMessage ?: s.offlineManageDownloads,
                         actions = actions,
                         onDismiss = { selectedOfflineRowForSheet = null }
                     )
@@ -1196,15 +1236,15 @@ fun TvLibraryScreen(
                         movie.sizeLabel
                     ).joinToString(" • "),
                     actions = listOf(
-                        TvSheetAction("play", "Přehrát offline", icon = KelpIconType.PLAY) {
+                        TvSheetAction("play", s.detailPlayOffline, icon = KelpIconType.PLAY) {
                             selectedOfflineRowForSheet = null
                             controller.playOfflineItemDirectly(movie)
                         },
-                        TvSheetAction("detail", "Otevřít detail filmu", icon = KelpIconType.INFO) {
+                        TvSheetAction("detail", s.libraryOpenMovieDetail, icon = KelpIconType.INFO) {
                             selectedOfflineRowForSheet = null
                             controller.openMediaDetail(movie.toMediaSummary())
                         },
-                        TvSheetAction("delete", "Smazat offline kopii", icon = KelpIconType.TRASH) {
+                        TvSheetAction("delete", s.detailDeleteOfflineCopy, icon = KelpIconType.TRASH) {
                             controller.offlineManager.cancelAndDeleteDownload(movie.id)
                             selectedOfflineRowForSheet = null
                         }
@@ -1226,12 +1266,12 @@ fun TvLibraryScreen(
                             add(
                                 TvSheetAction(
                                     id = "ep_${ep.id}",
-                                    title = "${ep.episodeTag ?: ""} ${ep.episodeTitle ?: "Epizoda ${ep.episodeNumber ?: 1}"}".trim(),
+                                    title = "${ep.episodeTag ?: ""} ${ep.episodeTitle ?: s.episodeNumberLabel(ep.episodeNumber ?: 1)}".trim(),
                                     subtitle = listOfNotNull(
                                         ep.streamResolution.takeIf { it.isNotBlank() },
                                         ep.sizeLabel
                                     ).joinToString(" • "),
-                                    trailing = "Přehrát",
+                                    trailing = s.playerPlay,
                                     icon = KelpIconType.PLAY
                                 ) {
                                     selectedOfflineRowForSheet = null
@@ -1240,7 +1280,7 @@ fun TvLibraryScreen(
                             )
                         }
                         add(
-                            TvSheetAction("detail", "Otevřít detail seriálu", icon = KelpIconType.INFO) {
+                            TvSheetAction("detail", s.libraryOpenSeriesDetail, icon = KelpIconType.INFO) {
                                 selectedOfflineRowForSheet = null
                                 controller.openMediaDetail(first.toMediaSummary())
                             }
@@ -1248,7 +1288,7 @@ fun TvLibraryScreen(
                         add(
                             TvSheetAction(
                                 id = "del_all",
-                                title = "Smazat všechny offline díly (${liveEps.size})",
+                                title = s.detailDeleteAllOfflineEpisodes(liveEps.size),
                                 icon = KelpIconType.TRASH
                             ) {
                                 controller.offlineManager.deleteSeriesDownloads(row.showTmdbId)
@@ -1258,7 +1298,7 @@ fun TvLibraryScreen(
                     }
                     TvTrappedSideSheetDialog(
                         title = first.showTitle ?: first.title,
-                        subtitle = "${liveEps.size} stažených epizod • ${formatOfflineBytes(liveEps.sumOf { it.effectiveSizeBytes })}",
+                        subtitle = s.offlineSeriesDownloadedSummary(liveEps.size, formatOfflineBytes(liveEps.sumOf { it.effectiveSizeBytes })),
                         actions = actions,
                         onDismiss = { selectedOfflineRowForSheet = null }
                     )
@@ -1285,15 +1325,16 @@ private fun TvOfflinePane(
     onDeleteAll: () -> Unit,
     onOpenRowSheet: (TvOfflineRow) -> Unit
 ) {
+    val s = kelpStrings()
     val hasActive = downloads.any { it.isActive }
     val hasPausedOrFailed = downloads.any {
         it.status == OfflineDownloadStatus.PAUSED || it.status == OfflineDownloadStatus.FAILED
     }
 
     val controlItems = buildList<Triple<String, KelpIconType, () -> Unit>> {
-        if (hasActive) add(Triple("Pozastavit vše", KelpIconType.PAUSE, onPauseAll))
-        if (hasPausedOrFailed) add(Triple("Pokračovat vše", KelpIconType.PLAY, onResumeAll))
-        if (downloads.isNotEmpty()) add(Triple("Smazat vše", KelpIconType.TRASH, onDeleteAll))
+        if (hasActive) add(Triple(s.offlinePauseAll, KelpIconType.PAUSE, onPauseAll))
+        if (hasPausedOrFailed) add(Triple(s.offlineResumeAll, KelpIconType.PLAY, onResumeAll))
+        if (downloads.isNotEmpty()) add(Triple(s.commonDeleteAll, KelpIconType.TRASH, onDeleteAll))
     }
     val controlRequesters = remember(controlItems.size) { List(controlItems.size) { FocusRequester() } }
     val rowRequesters = remember(offlineRows.size) { List(offlineRows.size) { FocusRequester() } }
@@ -1315,7 +1356,7 @@ private fun TvOfflinePane(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    text = "Offline úložiště: ${formatOfflineBytes(stats.usedBytes)} obsazeno  •  ${formatOfflineBytes(stats.availableBytes)} volné",
+                    text = s.offlineStorageHeader(formatOfflineBytes(stats.usedBytes), formatOfflineBytes(stats.availableBytes)),
                     color = Color.White,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1323,7 +1364,11 @@ private fun TvOfflinePane(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Staženo: ${stats.completedCount}  •  Ve frontě: ${downloads.count { !it.isCompleted }}  •  Limit: ${if (storageLimitGb > 0) "$storageLimitGb GB" else "Bez limitu"}",
+                    text = s.offlineStorageStatsLine(
+                        stats.completedCount,
+                        downloads.count { !it.isCompleted },
+                        if (storageLimitGb > 0) "$storageLimitGb GB" else s.settingsOfflineNoLimit
+                    ),
                     color = Color(0xFF969696),
                     fontSize = 12.sp
                 )
@@ -1382,7 +1427,7 @@ private fun TvOfflinePane(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Zatím nemáte žádné offline tituly.\nU filmu zvolte „Další → Připravit offline“, u seriálu podržte tlačítko OK na sérii nebo epizodě.",
+                    text = s.libraryEmptyDownloadsTv,
                     color = Color(0xFF8A8A8A),
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
@@ -1414,21 +1459,21 @@ private fun TvOfflinePane(
                             val dl = live?.downloadedBytes ?: item.downloadedBytes
                             val pct = ((live?.fraction ?: item.progressFraction) * 100f).roundToInt()
                             val sub = when (item.status) {
-                                OfflineDownloadStatus.QUEUED -> "Čeká ve frontě…"
-                                OfflineDownloadStatus.RESOLVING -> "Vyhledávám odpovídající stream…"
+                                OfflineDownloadStatus.QUEUED -> s.offlineQueuedEllipsis
+                                OfflineDownloadStatus.RESOLVING -> s.offlineResolving
                                 OfflineDownloadStatus.DOWNLOADING ->
-                                    "Stahování $pct % • ${formatOfflineBytes(dl)}${if (live?.speedLabel?.isNotBlank() == true) " • ${live.speedLabel}" else ""}"
-                                OfflineDownloadStatus.PAUSED -> "Pozastaveno ($pct %)"
-                                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> "Vyžaduje ruční výběr zdroje"
-                                OfflineDownloadStatus.FAILED -> "Chyba: ${item.errorMessage ?: "Selhalo"}"
-                                OfflineDownloadStatus.COMPLETED -> "Hotovo"
+                                    s.offlineDownloadingPercentBytes(pct, formatOfflineBytes(dl), null, live?.speedLabel)
+                                OfflineDownloadStatus.PAUSED -> s.offlinePausedPercent(pct)
+                                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> s.offlineNeedsSource
+                                OfflineDownloadStatus.FAILED -> s.offlineErrorPrefix(item.errorMessage ?: s.offlineStatusFailedShort)
+                                OfflineDownloadStatus.COMPLETED -> s.commonDone
                             }
                             val tr = when (item.status) {
                                 OfflineDownloadStatus.DOWNLOADING -> "$pct %"
-                                OfflineDownloadStatus.PAUSED -> "Pozastaveno"
-                                OfflineDownloadStatus.FAILED -> "Chyba"
-                                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> "Vybrat zdroj"
-                                else -> "Fronta"
+                                OfflineDownloadStatus.PAUSED -> s.offlinePaused
+                                OfflineDownloadStatus.FAILED -> s.commonError
+                                OfflineDownloadStatus.NEEDS_STREAM_SELECTION -> s.offlineSelectSource
+                                else -> s.offlineQueued
                             }
                             Quadruple(item.displayTitle, sub, tr, KelpIconType.DOWNLOAD)
                         }
@@ -1436,8 +1481,8 @@ private fun TvOfflinePane(
                             val m = row.item
                             Quadruple(
                                 m.title,
-                                listOfNotNull("Film", m.year.takeIf { it.isNotBlank() }, m.streamResolution.takeIf { it.isNotBlank() }, m.sizeLabel).joinToString(" • "),
-                                "Offline",
+                                listOfNotNull(s.mediaMovie, m.year.takeIf { it.isNotBlank() }, m.streamResolution.takeIf { it.isNotBlank() }, m.sizeLabel).joinToString(" • "),
+                                s.mediaOffline,
                                 KelpIconType.OFFLINE_CHECK
                             )
                         }
@@ -1446,8 +1491,8 @@ private fun TvOfflinePane(
                             val total = row.episodes.sumOf { it.effectiveSizeBytes }
                             Quadruple(
                                 first.showTitle ?: first.title,
-                                "Seriál • ${row.episodes.size} stažených epizod • ${formatOfflineBytes(total)}",
-                                "${row.episodes.size} dílů",
+                                s.offlineSeriesRowSummary(row.episodes.size, formatOfflineBytes(total)),
+                                s.episodesCount(row.episodes.size),
                                 KelpIconType.SERIES
                             )
                         }
@@ -1540,6 +1585,7 @@ private fun TvExtendedVerticalPosterCard(
     onLongClickOrMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = kelpStrings()
     var isFocused by remember { mutableStateOf(false) }
     val posterAlpha by animateFloatAsState(
         targetValue = if (isFocused) 1.0f else TV_LIBRARY_DIMMED_ALPHA,
@@ -1595,7 +1641,7 @@ private fun TvExtendedVerticalPosterCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "OFFLINE",
+                        text = s.mediaOfflineBadge,
                         color = Color.Black,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
@@ -1659,35 +1705,37 @@ private fun TvLibraryManageItemDialog(
     onRemoveFromHistory: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
+    val s = kelpStrings()
     var step by remember { mutableStateOf(0) } // 0 = Main actions, 1 = Collections checklist, 2 = Quick new collection
 
     when (step) {
         0 -> {
             val actions = buildList {
                 if (onPlayOffline != null) {
-                    add(TvSheetAction("play_off", "Přehrát offline", icon = KelpIconType.OFFLINE_CHECK, onClick = onPlayOffline))
+                    add(TvSheetAction("play_off", s.detailPlayOffline, icon = KelpIconType.OFFLINE_CHECK, onClick = onPlayOffline))
                 }
-                add(TvSheetAction("detail", "Otevřít detail", icon = KelpIconType.INFO, onClick = onOpenDetail))
+                add(TvSheetAction("detail", s.commonOpenDetail, icon = KelpIconType.INFO, onClick = onOpenDetail))
                 if (onPrepareOffline != null) {
-                    add(TvSheetAction("prep_off", "Připravit offline", icon = KelpIconType.DOWNLOAD, onClick = onPrepareOffline))
+                    add(TvSheetAction("prep_off", s.detailPrepareOffline, icon = KelpIconType.DOWNLOAD, onClick = onPrepareOffline))
                 }
                 if (onDeleteOffline != null) {
-                    add(TvSheetAction("del_off", "Smazat offline kopii", icon = KelpIconType.TRASH, onClick = onDeleteOffline))
+                    add(TvSheetAction("del_off", s.detailDeleteOfflineCopy, icon = KelpIconType.TRASH, onClick = onDeleteOffline))
                 }
                 add(
                     TvSheetAction(
                         id = "collections",
-                        title = "Uložit do kolekce",
-                        trailing = if (collectionIdsContaining.isNotEmpty()) "${collectionIdsContaining.size} vybráno" else "Přidat",
+                        title = s.detailSaveToCollection,
+                        trailing = if (collectionIdsContaining.isNotEmpty()) s.collectionSelectedCount(collectionIdsContaining.size) else s.commonAdd,
                         icon = KelpIconType.COLLECTION,
                         onClick = { step = 1 }
                     )
                 )
                 if (onRemoveFromActiveCollection != null && activeCollection != null) {
+                    val colName = if (KelpI18n.isDefaultFavoritesName(activeCollection.name)) s.collectionFavorites else activeCollection.name
                     add(
                         TvSheetAction(
                             id = "rm_col",
-                            title = "Odebrat z kolekce „${activeCollection.name}“",
+                            title = s.collectionRemoveFrom(colName),
                             icon = KelpIconType.CLOSE,
                             onClick = onRemoveFromActiveCollection
                         )
@@ -1696,7 +1744,7 @@ private fun TvLibraryManageItemDialog(
                 add(
                     TvSheetAction(
                         id = "watched",
-                        title = if (entry.isWatched) "Resetovat stav zhlédnutí" else "Označit jako zhlédnuto",
+                        title = if (entry.isWatched) s.detailResetWatchedState else s.detailMarkWatched,
                         icon = if (entry.isWatched) KelpIconType.REFRESH else KelpIconType.EYE,
                         onClick = onToggleWatched
                     )
@@ -1705,15 +1753,15 @@ private fun TvLibraryManageItemDialog(
                     add(
                         TvSheetAction(
                             id = "rm_cont",
-                            title = "Odebrat z rozkoukaných",
-                            subtitle = "Ponechá historii zhlédnutí",
+                            title = s.libraryRemoveFromContinue,
+                            subtitle = s.libraryKeepWatchHistoryDesc,
                             icon = KelpIconType.CLOSE,
                             onClick = onRemoveFromContinueWatching
                         )
                     )
                 }
                 if (onRemoveFromHistory != null) {
-                    add(TvSheetAction("rm_hist", "Odebrat z historie", icon = KelpIconType.TRASH, onClick = onRemoveFromHistory))
+                    add(TvSheetAction("rm_hist", s.libraryRemoveFromHistory, icon = KelpIconType.TRASH, onClick = onRemoveFromHistory))
                 }
             }
             TvTrappedSideSheetDialog(
@@ -1727,17 +1775,18 @@ private fun TvLibraryManageItemDialog(
         1 -> {
             val colActions = buildList {
                 add(
-                    TvSheetAction("back", "Zpět na možnosti", icon = KelpIconType.ARROW_LEFT) {
+                    TvSheetAction("back", s.libraryBackToOptions, icon = KelpIconType.ARROW_LEFT) {
                         step = 0
                     }
                 )
                 collections.forEach { col ->
                     val checked = col.id in collectionIdsContaining
+                    val colName = if (KelpI18n.isDefaultFavoritesName(col.name)) s.collectionFavorites else col.name
                     add(
                         TvSheetAction(
                             id = "col_${col.id}",
-                            title = col.name,
-                            trailing = if (checked) "Přidáno" else "Přidat",
+                            title = colName,
+                            trailing = if (checked) s.commonAdded else s.commonAdd,
                             icon = if (col.id == KelpStorageRepository.FAVORITES_LIST_ID) KelpIconType.HEART else KelpIconType.COLLECTION,
                             selected = checked,
                             onClick = { onToggleCollection(col.id) }
@@ -1745,13 +1794,13 @@ private fun TvLibraryManageItemDialog(
                     )
                 }
                 add(
-                    TvSheetAction("new_col", "Nová kolekce…", icon = KelpIconType.PLUS) {
+                    TvSheetAction("new_col", s.collectionNewEllipsis, icon = KelpIconType.PLUS) {
                         step = 2
                     }
                 )
             }
             TvTrappedSideSheetDialog(
-                title = "Kolekce",
+                title = s.librarySectionCollections,
                 subtitle = entry.media.title,
                 actions = colActions,
                 onDismiss = { step = 0 }
@@ -1777,17 +1826,25 @@ internal fun TvCreateCollectionDialog(
     onCreate: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = kelpStrings()
     var useCustomKeyboard by remember { mutableStateOf(false) }
 
     if (!useCustomKeyboard) {
-        val presets = listOf("Koukám brzy", "Sci-Fi & Akce", "Rodinné", "Na cesty", "Klasika", "Komedie", "Horor")
-            .filter { it.lowercase() !in existingNames }
+        val presets = listOf(
+            s.collectionPresetWatchSoon,
+            s.collectionPresetSciFiAction,
+            s.collectionPresetFamily,
+            s.collectionPresetTravel,
+            s.collectionPresetClassics,
+            s.collectionPresetComedy,
+            s.collectionPresetHorror
+        ).filter { it.lowercase() !in existingNames }
         val actions = buildList {
             add(
                 TvSheetAction(
                     id = "custom_kb",
-                    title = "Vlastní název…",
-                    subtitle = "Zadat libovolný název na klávesnici",
+                    title = s.collectionCustomName,
+                    subtitle = s.collectionCustomNameDesc,
                     icon = KelpIconType.PLUS
                 ) { useCustomKeyboard = true }
             )
@@ -1796,23 +1853,23 @@ internal fun TvCreateCollectionDialog(
                     TvSheetAction(
                         id = "preset_$preset",
                         title = preset,
-                        trailing = "Vytvořit",
+                        trailing = s.commonCreate,
                         icon = KelpIconType.COLLECTION
                     ) { onCreate(preset) }
                 )
             }
         }
         TvTrappedSideSheetDialog(
-            title = "Nová kolekce",
-            subtitle = "Vyberte návrh nebo zadejte vlastní název",
+            title = s.collectionNew,
+            subtitle = s.collectionNewNameSubtitle,
             actions = actions,
             onDismiss = onDismiss
         )
     } else {
         TvCustomTextInputDialog(
-            title = "Název nové kolekce",
-            subtitle = "Zadejte název a potvrďte tlačítkem Vytvořit",
-            confirmLabel = "Vytvořit",
+            title = s.collectionNewNameTitle,
+            subtitle = s.collectionNewNamePrompt,
+            confirmLabel = s.commonCreate,
             onConfirm = { raw ->
                 val clean = raw.trim()
                 if (clean.isNotBlank()) onCreate(clean)
@@ -1834,6 +1891,7 @@ internal fun TvTrappedSideSheetDialog(
     actions: List<TvSheetAction>,
     onDismiss: () -> Unit
 ) {
+    val s = kelpStrings()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1969,7 +2027,7 @@ internal fun TvTrappedSideSheetDialog(
                 }
 
                 Text(
-                    text = "Zpět: Zavřít",
+                    text = s.commonBackToClose,
                     color = Color(0xFF707070),
                     fontSize = 11.sp
                 )
@@ -1990,6 +2048,7 @@ private fun TvCustomTextInputDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = kelpStrings()
     val rows = remember {
         listOf(
             listOf("A", "B", "C", "D", "E", "F", "G", "H", "I"),
@@ -2043,7 +2102,7 @@ private fun TvCustomTextInputDialog(
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = if (value.isEmpty()) "Zadejte název…" else "$value|",
+                        text = if (value.isEmpty()) s.keyboardEnterNameEllipsis else "$value|",
                         color = if (value.isEmpty()) Color(0xFF666666) else Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -2118,8 +2177,8 @@ private fun TvCustomTextInputDialog(
                 }
 
                 val bottomActions = listOf(
-                    Triple("Smazat znak", false) { if (value.isNotEmpty()) value = value.dropLast(1) },
-                    Triple("Zrušit", false) { onDismiss() },
+                    Triple(s.keyboardDeleteChar, false) { if (value.isNotEmpty()) value = value.dropLast(1) },
+                    Triple(s.commonCancel, false) { onDismiss() },
                     Triple(confirmLabel, true) { if (value.isNotBlank()) onConfirm(value) }
                 )
 

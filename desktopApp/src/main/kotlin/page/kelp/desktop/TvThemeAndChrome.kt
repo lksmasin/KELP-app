@@ -47,6 +47,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.kelpStrings
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.UpNextItem
@@ -88,14 +91,27 @@ object TvPalette {
  * Top navigation tabs matching the user's specification:
  * Centered: Search icon (Lupa), Domů, Filmy, Seriály, TV, Knihovna.
  */
-enum class TvSectionTab(val label: String, val isIconOnly: Boolean = false) {
-    SEARCH("Hledat", isIconOnly = true),
-    HOME("Domů"),
-    MOVIES("Filmy"),
-    SERIES("Seriály"),
-    LIVE_TV("TV"),
-    LIBRARY("Knihovna"),
-    SETTINGS("Nastavení")
+enum class TvSectionTab(val isIconOnly: Boolean = false) {
+    SEARCH(isIconOnly = true),
+    HOME,
+    MOVIES,
+    SERIES,
+    LIVE_TV,
+    LIBRARY,
+    SETTINGS;
+
+    fun localizedLabel(s: KelpStrings = KelpI18n.current): String = when (this) {
+        SEARCH -> s.navSearch
+        HOME -> s.navHome
+        MOVIES -> s.navMovies
+        SERIES -> s.navSeries
+        LIVE_TV -> s.navLiveTv
+        LIBRARY -> s.navLibrary
+        SETTINGS -> s.settingsTitle
+    }
+
+    val label: String
+        get() = localizedLabel()
 }
 
 /**
@@ -166,6 +182,7 @@ fun TvChromeScaffold(
     onToggleMediaCenterMode: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
+    val s = kelpStrings()
     var isSideMenuOpen by remember { mutableStateOf(false) }
     var showAccountManagerModal by remember { mutableStateOf(false) }
     var showAboutModal by remember { mutableStateOf(false) }
@@ -416,7 +433,7 @@ fun TvChromeScaffold(
                                     }
                                 } else {
                                     Text(
-                                        text = tab.label,
+                                        text = tab.localizedLabel(s),
                                         fontSize = 15.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
@@ -493,6 +510,9 @@ fun TvChromeScaffold(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Active account header
+                    val activeProfileDisplayName = activeProfile?.name?.let {
+                        if (KelpI18n.isDefaultMainProfileName(it)) s.profileMainDefault else it
+                    } ?: s.profileMainDefault
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -504,13 +524,13 @@ fun TvChromeScaffold(
                         )
                         Column {
                             Text(
-                                text = activeProfile?.name ?: "Hlavní profil",
+                                text = activeProfileDisplayName,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (activeProfile?.isKids == true) "Dětský účet" else "Aktivní účet",
+                                text = if (activeProfile?.isKids == true) s.profileKidsAccount else s.profileActiveAccount,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TvPalette.TextSecondary
                             )
@@ -519,7 +539,7 @@ fun TvChromeScaffold(
 
                     // 1. PŘEPÍNÁNÍ ÚČTU (Account Switcher)
                     Text(
-                        text = "Přepnout účet",
+                        text = s.profileSwitchAccount,
                         style = MaterialTheme.typography.labelMedium,
                         color = TvPalette.TextMuted,
                         modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
@@ -528,6 +548,7 @@ fun TvChromeScaffold(
                     profiles.forEachIndexed { idx, profile ->
                         val isCurrent = profile.id == activeProfile?.id
                         var isItemFocused by remember { mutableStateOf(false) }
+                        val displayName = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name
 
                         ListItem(
                             selected = isCurrent,
@@ -551,12 +572,12 @@ fun TvChromeScaffold(
                             },
                             headlineContent = {
                                 Text(
-                                    text = profile.name,
+                                    text = displayName,
                                     fontWeight = if (isCurrent || isItemFocused) FontWeight.SemiBold else FontWeight.Normal
                                 )
                             },
                             supportingContent = if (profile.isKids) {
-                                { Text(text = "Dětský profil", fontSize = 11.sp) }
+                                { Text(text = s.profileKidsProfile, fontSize = 11.sp) }
                             } else null,
                             trailingContent = {
                                 if (isCurrent) {
@@ -603,7 +624,7 @@ fun TvChromeScaffold(
                             )
                         },
                         headlineContent = {
-                            Text(text = "Spravovat účty")
+                            Text(text = s.profileManageAccounts)
                         },
                         colors = ListItemDefaults.colors(
                             containerColor = Color.Transparent,
@@ -646,7 +667,7 @@ fun TvChromeScaffold(
                         },
                         headlineContent = {
                             Text(
-                                text = "Nastavení",
+                                text = s.settingsTitle,
                                 fontWeight = FontWeight.Medium
                             )
                         },
@@ -686,7 +707,7 @@ fun TvChromeScaffold(
                         },
                         headlineContent = {
                             Text(
-                                text = "O aplikaci",
+                                text = s.aboutTitle,
                                 fontWeight = FontWeight.Medium
                             )
                         },
@@ -748,8 +769,11 @@ fun TvChromeScaffold(
 
         // Clean "O aplikaci" Modal
         if (showAboutModal) {
+            val activeName = activeProfile?.name?.let {
+                if (KelpI18n.isDefaultMainProfileName(it)) s.profileMainDefault else it
+            } ?: s.profileMainDefault
             TvAboutAppModal(
-                activeProfileName = activeProfile?.name ?: "Hlavní profil",
+                activeProfileName = activeName,
                 installedAddonsCount = installedAddonsCount,
                 onDismiss = {
                     showAboutModal = false
@@ -780,16 +804,18 @@ private fun TvAccountManagerModal(
     onDeleteProfile: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val rows = remember(profiles, activeProfile) {
+    val s = kelpStrings()
+    val rows = remember(profiles, activeProfile, s) {
         buildList {
             profiles.forEach { profile ->
                 val isCurrent = profile.id == activeProfile?.id
+                val profileName = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name
                 add(
                     TvAccountActionRow(
                         key = "select_${profile.id}",
-                        title = profile.name,
-                        subtitle = if (profile.isKids) "Dětský účet" else "Standardní účet",
-                        trailing = if (isCurrent) "Aktivní" else "Přepnout",
+                        title = profileName,
+                        subtitle = if (profile.isKids) s.profileKidsAccount else s.profileStandardAccount,
+                        trailing = if (isCurrent) s.commonActive else s.profileSwitchBtn,
                         isSelected = isCurrent,
                         icon = KelpIconType.USER_PROFILE,
                         onClick = { onSelectProfile(profile.id) }
@@ -799,9 +825,9 @@ private fun TvAccountManagerModal(
                     add(
                         TvAccountActionRow(
                             key = "delete_${profile.id}",
-                            title = "Smazat účet '${profile.name}'",
-                            subtitle = "Trvale odstraní tento účet a jeho historii",
-                            trailing = "Smazat",
+                            title = s.profileDeleteAccount(profileName),
+                            subtitle = s.profileDeleteAccountDesc,
+                            trailing = s.commonDelete,
                             icon = KelpIconType.TRASH,
                             onClick = { onDeleteProfile(profile.id) }
                         )
@@ -811,29 +837,29 @@ private fun TvAccountManagerModal(
             add(
                 TvAccountActionRow(
                     key = "create_standard",
-                    title = "Vytvořit nový účet",
-                    subtitle = "Přidá samostatný profil s vlastní historií sledování",
-                    trailing = "Přidat",
+                    title = s.profileCreateNewAccount,
+                    subtitle = s.profileCreateNewAccountDesc,
+                    trailing = s.commonAdd,
                     icon = KelpIconType.PLUS,
-                    onClick = { onCreateProfile("Profil ${profiles.size + 1}", false) }
+                    onClick = { onCreateProfile(s.profileDefaultIndexed(profiles.size + 1), false) }
                 )
             )
             add(
                 TvAccountActionRow(
                     key = "create_kids",
-                    title = "Vytvořit dětský účet",
-                    subtitle = "Přidá profil určený pro dětské diváky",
-                    trailing = "Přidat",
+                    title = s.profileCreateKidsAccount,
+                    subtitle = s.profileCreateKidsAccountDesc,
+                    trailing = s.commonAdd,
                     icon = KelpIconType.PLUS,
-                    onClick = { onCreateProfile("Děti ${profiles.size + 1}", true) }
+                    onClick = { onCreateProfile(s.profileKidsIndexed(profiles.size + 1), true) }
                 )
             )
             add(
                 TvAccountActionRow(
                     key = "close_modal",
-                    title = "Zavřít správu účtů",
-                    subtitle = "Návrat na předchozí obrazovku",
-                    trailing = "Zpět",
+                    title = s.profileCloseManageAccounts,
+                    subtitle = s.commonReturnPrevious,
+                    trailing = s.commonBack,
                     icon = KelpIconType.CLOSE,
                     onClick = onDismiss
                 )
@@ -861,7 +887,7 @@ private fun TvAccountManagerModal(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Správa účtů",
+                text = s.profileManageAccountsTitle,
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -933,6 +959,7 @@ private fun TvAboutAppModal(
     installedAddonsCount: Int,
     onDismiss: () -> Unit
 ) {
+    val s = kelpStrings()
     val closeFocusRequester = remember { FocusRequester() }
     val singleRequesterList = remember { listOf(closeFocusRequester) }
     var isCloseFocused by remember { mutableStateOf(false) }
@@ -970,7 +997,7 @@ private fun TvAboutAppModal(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "Kelp Entertains Lazy People",
+                        text = s.brandTagline,
                         color = TvPalette.TextSecondary,
                         fontSize = 13.sp
                     )
@@ -984,14 +1011,14 @@ private fun TvAboutAppModal(
                     .background(TvPalette.Divider)
             )
 
-            TvAboutInfoRow(label = "Verze", value = "2.0.0 (Desktop)")
-            TvAboutInfoRow(label = "Aktivní účet", value = activeProfileName)
-            TvAboutInfoRow(label = "Přehrávač", value = "libmpv (JNA FFI) / Compose Desktop")
-            TvAboutInfoRow(label = "Rozhraní", value = "Desktop UI")
-            TvAboutInfoRow(label = "Nainstalované doplňky", value = "$installedAddonsCount")
+            TvAboutInfoRow(label = s.aboutVersionLabel, value = "2.0.0 (Desktop)")
+            TvAboutInfoRow(label = s.profileActiveAccount, value = activeProfileName)
+            TvAboutInfoRow(label = s.aboutPlayerLabel, value = "libmpv (JNA FFI) / Compose Desktop")
+            TvAboutInfoRow(label = s.aboutUiLabel, value = s.aboutDesktopUiValue)
+            TvAboutInfoRow(label = s.aboutInstalledAddonsLabel, value = "$installedAddonsCount")
 
             Text(
-                text = "KELP je neutrální přehrávač médií. Aplikace neobsahuje ani neposkytuje žádný vlastní audiovizuální obsah; veškeré zdroje si uživatel připojuje prostřednictvím externích manifestů doplňků.",
+                text = s.aboutNeutralDisclaimer,
                 color = TvPalette.TextMuted,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
@@ -1022,7 +1049,7 @@ private fun TvAboutAppModal(
                 },
                 headlineContent = {
                     Text(
-                        text = "Zavřít",
+                        text = s.commonClose,
                         fontWeight = FontWeight.SemiBold
                     )
                 }

@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.kelpStrings
 import page.kelp.core.onboarding.OnboardingCatalogData
 import page.kelp.core.onboarding.OnboardingStep
 import page.kelp.core.sync.SyncRunState
@@ -66,6 +68,7 @@ fun KelpDesktopOnboardingScreen(
     controller: KelpAppController,
     onFinished: () -> Unit
 ) {
+    val s = kelpStrings()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val settings by controller.appSettings.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
@@ -150,13 +153,13 @@ fun KelpDesktopOnboardingScreen(
                         }
                     }
                     Text(
-                        text = "Krok ${currentStep.stepNumber} ze ${OnboardingStep.TOTAL_STEPS}",
+                        text = s.onboardingStepCounter(currentStep.stepNumber, OnboardingStep.TOTAL_STEPS),
                         color = TvPalette.TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     DesktopOnboardingButton(
-                        text = "Přeskočit",
+                        text = s.commonSkip,
                         icon = null,
                         emphasized = false,
                         compact = true,
@@ -186,14 +189,14 @@ fun KelpDesktopOnboardingScreen(
                         ) {
                             KelpBrandLogo(height = 52.dp)
                             Text(
-                                text = currentStep.title,
+                                text = currentStep.localizedTitle(s),
                                 color = Color.White,
                                 fontSize = 32.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = currentStep.subtitle,
+                                text = currentStep.localizedSubtitle(s),
                                 color = TvPalette.TextSecondary,
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp,
@@ -210,20 +213,20 @@ fun KelpDesktopOnboardingScreen(
                         ) {
                             DesktopOnboardingFeatureCard(
                                 icon = KelpIconType.EXTENSION_ADDON,
-                                title = "Otevřené zdroje bez omezení",
-                                subtitle = "Doplňky Stremio v3, JSON manifesty, WebDAV, lokální disky a Živá TV (M3U / Xtream / EPG).",
+                                title = s.onboardingFeatSourcesTitleDesktop,
+                                subtitle = s.onboardingFeatSourcesDescDesktop,
                                 modifier = Modifier.weight(1f)
                             )
                             DesktopOnboardingFeatureCard(
                                 icon = KelpIconType.SYNC,
-                                title = "Šifrovaná synchronizace",
-                                subtitle = "Propojte počítač, Android TV a telefon bez účtu — v domácí LAN i vzdáleně přes E2EE.",
+                                title = s.onboardingFeatSyncTitleDesktop,
+                                subtitle = s.onboardingFeatSyncDescDesktop,
                                 modifier = Modifier.weight(1f)
                             )
                             DesktopOnboardingFeatureCard(
                                 icon = KelpIconType.PLAY,
-                                title = "Nativní libmpv přehrávač",
-                                subtitle = "Hardwarové 4K HDR dekódování, titulky, offline stahování a klávesové zkratky (F11, Ctrl +/-/0).",
+                                title = s.onboardingFeatPlayerTitleDesktop,
+                                subtitle = s.onboardingFeatPlayerDescDesktop,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -231,6 +234,11 @@ fun KelpDesktopOnboardingScreen(
 
                     OnboardingStep.PROFILE_LANGUAGE -> {
                         DesktopOnboardingHeader(currentStep)
+                        val displayProfileName = if (profileName.isBlank() || KelpI18n.isDefaultMainProfileName(profileName)) {
+                            s.profileMainDefault
+                        } else {
+                            profileName
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -243,7 +251,7 @@ fun KelpDesktopOnboardingScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Jazyk katalogu a metadat", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(s.onboardingLanguageHeading, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -259,23 +267,23 @@ fun KelpDesktopOnboardingScreen(
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Název profilu", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(s.onboardingProfileNameHeading, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     DesktopOnboardingTextField(
-                                        value = profileName,
+                                        value = if (KelpI18n.isDefaultMainProfileName(profileName)) displayProfileName else profileName,
                                         onValueChange = { profileName = it },
-                                        placeholder = "Např. Lukáš, Pracovna, Obývák…"
+                                        placeholder = s.onboardingProfileNamePlaceholderDesktop
                                     )
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        OnboardingCatalogData.profileNamePresets.forEach { preset ->
+                                        OnboardingCatalogData.localizedProfileNamePresets(s).forEach { preset ->
                                             DesktopOnboardingPill(
                                                 text = preset,
-                                                selected = profileName.equals(preset, ignoreCase = true),
+                                                selected = displayProfileName.equals(preset, ignoreCase = true),
                                                 onClick = {
                                                     profileName = preset
-                                                    if (preset == "Děti") profileIsKids = true
+                                                    if (preset == s.onboardingProfilePresetKids) profileIsKids = true
                                                 }
                                             )
                                         }
@@ -295,9 +303,9 @@ fun KelpDesktopOnboardingScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("Dětský profil", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(s.profileKidsProfile, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            "Oddělená knihovna a zelený profilový avatar.",
+                                            s.onboardingKidsProfileDesc,
                                             color = TvPalette.TextSecondary,
                                             fontSize = 12.sp
                                         )
@@ -325,7 +333,7 @@ fun KelpDesktopOnboardingScreen(
                                     .padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text("NÁHLED PROFILU", color = TvPalette.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(s.onboardingProfilePreviewUpper, color = TvPalette.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Box(
                                     modifier = Modifier
                                         .size(60.dp)
@@ -336,7 +344,7 @@ fun KelpDesktopOnboardingScreen(
                                     KelpIcon(icon = KelpIconType.USER_PROFILE, color = Color.White, size = 36.dp)
                                 }
                                 Text(
-                                    text = profileName.ifBlank { "Hlavní profil" },
+                                    text = displayProfileName,
                                     color = Color.White,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
@@ -344,13 +352,13 @@ fun KelpDesktopOnboardingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = (if (profileIsKids) "Dětský profil" else "Standardní profil") +
+                                    text = (if (profileIsKids) s.profileKidsProfile else s.profileStandardProfile) +
                                         "  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}",
                                     color = TvPalette.TextSecondary,
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = "Tip: Na Desktopu můžete kdykoliv měnit měřítko rozhraní zkratkami Ctrl + / - / 0 a přepnout celou obrazovku přes F11.",
+                                    text = s.onboardingDesktopShortcutsTip,
                                     color = TvPalette.TextMuted,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
@@ -382,10 +390,10 @@ fun KelpDesktopOnboardingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     KelpIcon(icon = KelpIconType.EXTENSION_ADDON, color = Color.White, size = 16.dp)
-                                    Text("Instalovat doplněk z URL", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(s.settingsInstallAddonUrl, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Text(
-                                    "Podporuje Stremio v3 manifest.json i deklarativní KELP JSON doplňky.",
+                                    s.onboardingInstallAddonDescDesktop,
                                     color = TvPalette.TextSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
@@ -397,7 +405,7 @@ fun KelpDesktopOnboardingScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     DesktopOnboardingButton(
-                                        text = "Vložit (Ctrl+V)",
+                                        text = s.commonPasteCtrlV,
                                         icon = KelpIconType.PASTE,
                                         emphasized = false,
                                         compact = true,
@@ -407,7 +415,7 @@ fun KelpDesktopOnboardingScreen(
                                         }
                                     )
                                     DesktopOnboardingButton(
-                                        text = if (isInstallingAddon) "Instaluji…" else "Nainstalovat",
+                                        text = if (isInstallingAddon) s.commonInstalling else s.commonInstall,
                                         icon = KelpIconType.PLUS,
                                         emphasized = true,
                                         compact = true,
@@ -415,15 +423,15 @@ fun KelpDesktopOnboardingScreen(
                                             val url = addonUrlInput.trim()
                                             if (url.isBlank() || isInstallingAddon) return@DesktopOnboardingButton
                                             isInstallingAddon = true
-                                            sourceStatus = "Ověřuji a instaluji doplněk…"
+                                            sourceStatus = s.settingsAddonVerifyingAndInstalling
                                             controller.scope.launch {
                                                 runCatching {
                                                     controller.addonRegistry.installAddonAutoDetectFromUrl(url)
                                                 }.onSuccess { entry ->
                                                     addonUrlInput = ""
-                                                    sourceStatus = "Doplněk „${entry.manifest.name}“ byl úspěšně nainstalován."
+                                                    sourceStatus = s.settingsAddonInstalledToast(entry.manifest.name)
                                                 }.onFailure { err ->
-                                                    sourceStatus = "Chyba instalace: ${err.message}"
+                                                    sourceStatus = s.settingsAddonInstallError(err.message ?: "")
                                                 }
                                                 isInstallingAddon = false
                                             }
@@ -447,10 +455,10 @@ fun KelpDesktopOnboardingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     KelpIcon(icon = KelpIconType.LIVE_TV, color = Color.White, size = 16.dp)
-                                    Text("Přidat Živou TV (M3U)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(s.onboardingAddLiveTvM3uShort, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Text(
-                                    "Volitelný M3U / M3U8 playlist kanálů. Xtream Codes a XMLTV EPG lze doplnit i v sekci TV.",
+                                    s.onboardingAddLiveTvM3uDescDesktop,
                                     color = TvPalette.TextSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
@@ -462,7 +470,7 @@ fun KelpDesktopOnboardingScreen(
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     DesktopOnboardingButton(
-                                        text = "Vložit",
+                                        text = s.commonPaste,
                                         icon = KelpIconType.PASTE,
                                         emphasized = false,
                                         compact = true,
@@ -472,7 +480,7 @@ fun KelpDesktopOnboardingScreen(
                                         }
                                     )
                                     DesktopOnboardingButton(
-                                        text = "Přidat M3U",
+                                        text = s.liveTvAddM3uShort,
                                         icon = KelpIconType.PLUS,
                                         emphasized = true,
                                         compact = true,
@@ -481,7 +489,7 @@ fun KelpDesktopOnboardingScreen(
                                             if (url.isNotBlank()) {
                                                 controller.addLiveTvM3uSource("M3U Playlist", url)
                                                 m3uUrlInput = ""
-                                                sourceStatus = "Zdroj Živé TV byl přidán."
+                                                sourceStatus = s.onboardingLiveTvAddedToast
                                             }
                                         }
                                     )
@@ -505,7 +513,7 @@ fun KelpDesktopOnboardingScreen(
                         if (installedAddons.isNotEmpty() || liveTvState.sources.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Přidané zdroje (${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)})",
+                                    text = s.onboardingAddedSourcesHeading(OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)),
                                     color = TvPalette.TextSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -518,7 +526,7 @@ fun KelpDesktopOnboardingScreen(
                                         DesktopOnboardingAddedChip("${entry.manifest.name}  •  v${entry.manifest.version}")
                                     }
                                     liveTvState.sources.forEach { src ->
-                                        DesktopOnboardingAddedChip("${src.name}  •  Živá TV")
+                                        DesktopOnboardingAddedChip("${src.name}  •  ${s.navLiveTv}")
                                     }
                                 }
                             }
@@ -548,10 +556,10 @@ fun KelpDesktopOnboardingScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     KelpIcon(icon = KelpIconType.LINK, color = Color.White, size = 16.dp)
-                                    Text("Připojit k existujícímu zařízení", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text(s.onboardingPairExistingTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Text(
-                                    "Zadejte 6znakový kód z telefonu nebo Android TV, případně celý SyncKey nebo kelp://pair odkaz.",
+                                    s.onboardingPairExistingDescDesktop,
                                     color = TvPalette.TextSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 17.sp
@@ -559,11 +567,11 @@ fun KelpDesktopOnboardingScreen(
                                 DesktopOnboardingTextField(
                                     value = pairCodeInput,
                                     onValueChange = { pairCodeInput = it },
-                                    placeholder = "Např. K7P-9M2 nebo kelp://pair?…"
+                                    placeholder = s.syncPairInputPlaceholder
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     DesktopOnboardingButton(
-                                        text = "Vložit (Ctrl+V)",
+                                        text = s.commonPasteCtrlV,
                                         icon = KelpIconType.PASTE,
                                         emphasized = false,
                                         compact = true,
@@ -573,7 +581,7 @@ fun KelpDesktopOnboardingScreen(
                                         }
                                     )
                                     DesktopOnboardingButton(
-                                        text = "Spárovat",
+                                        text = s.syncPairActionBtn,
                                         icon = KelpIconType.CHECK,
                                         emphasized = true,
                                         compact = true,
@@ -590,7 +598,7 @@ fun KelpDesktopOnboardingScreen(
                                 }
                                 if (syncPeers.isNotEmpty()) {
                                     Text(
-                                        text = "Spárovaná zařízení: ${syncPeers.joinToString(", ") { it.name }}",
+                                        text = s.syncPairedDevicesInline(syncPeers.joinToString(", ") { it.name }),
                                         color = TvPalette.TextSecondary,
                                         fontSize = 12.sp
                                     )
@@ -615,7 +623,7 @@ fun KelpDesktopOnboardingScreen(
                                 ) {
                                     KelpIcon(icon = KelpIconType.QR_CODE, color = Color.White, size = 16.dp)
                                     Text(
-                                        text = if (syncConfig.isConfigured) "Synchronizace aktivní" else "Spárovat z tohoto počítače",
+                                        text = if (syncConfig.isConfigured) s.syncActive else s.onboardingPairFromThisPc,
                                         color = Color.White,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold
@@ -624,20 +632,20 @@ fun KelpDesktopOnboardingScreen(
 
                                 if (!syncConfig.isConfigured) {
                                     Text(
-                                        text = "Zapněte šifrovanou synchronizaci a naskenujte QR kód mobilní aplikací KELP nebo zadejte krátký kód na Android TV.",
+                                        text = s.onboardingPairFromThisPcDesc,
                                         color = TvPalette.TextSecondary,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     DesktopOnboardingButton(
-                                        text = "Zapnout a zobrazit QR kód",
+                                        text = s.onboardingEnableAndShowQr,
                                         icon = KelpIconType.SYNC,
                                         emphasized = true,
                                         compact = true,
                                         onClick = {
                                             controller.syncCoordinator.enableNewSyncGroup()
-                                            syncStatusMsg = "Synchronizace zapnuta. QR kód je připraven ke skenování."
+                                            syncStatusMsg = s.syncStatusEnabledDesktopOnboarding
                                         }
                                     )
                                 } else {
@@ -675,7 +683,7 @@ fun KelpDesktopOnboardingScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         DesktopOnboardingButton(
-                                            text = "Vygenerovat kód",
+                                            text = s.syncGenerateCodeShort,
                                             icon = KelpIconType.KEY,
                                             emphasized = false,
                                             compact = true,
@@ -686,13 +694,13 @@ fun KelpDesktopOnboardingScreen(
                                             }
                                         )
                                         DesktopOnboardingButton(
-                                            text = "Kopírovat SyncKey",
+                                            text = s.syncCopySyncKeyBtn,
                                             icon = KelpIconType.COPY,
                                             emphasized = false,
                                             compact = true,
                                             onClick = {
                                                 clipboardManager.setText(AnnotatedString(syncConfig.syncKeyBase64Url))
-                                                syncStatusMsg = "SyncKey zkopírován do schránky."
+                                                syncStatusMsg = s.syncKeyCopiedToast
                                             }
                                         )
                                     }
@@ -730,12 +738,15 @@ fun KelpDesktopOnboardingScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val syncLabel = when {
-                    syncStatus.runState == SyncRunState.SYNCING -> "Synchronizuji…"
-                    syncConfig.isConfigured -> "Synchronizace aktivní"
-                    else -> "Bez synchronizace"
+                    syncStatus.runState == SyncRunState.SYNCING -> s.syncSyncing
+                    syncConfig.isConfigured -> s.syncActive
+                    else -> s.syncWithoutSync
+                }
+                val footerProfileName = profileName.ifBlank { activeProfile.name }.let {
+                    if (KelpI18n.isDefaultMainProfileName(it)) s.profileMainDefault else it
                 }
                 Text(
-                    text = "${profileName.ifBlank { activeProfile.name }}  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)}  •  $syncLabel",
+                    text = "$footerProfileName  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)}  •  $syncLabel",
                     color = TvPalette.TextMuted,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -747,7 +758,7 @@ fun KelpDesktopOnboardingScreen(
                     when (currentStep) {
                         OnboardingStep.WELCOME -> {
                             DesktopOnboardingButton(
-                                text = "Už mám KELP na jiném zařízení",
+                                text = s.onboardingAlreadyHaveKelp,
                                 icon = KelpIconType.SYNC,
                                 emphasized = false,
                                 onClick = {
@@ -756,7 +767,7 @@ fun KelpDesktopOnboardingScreen(
                                 }
                             )
                             DesktopOnboardingButton(
-                                text = "Začít nové nastavení",
+                                text = s.onboardingStartNewSetup,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 emphasized = true,
                                 onClick = {
@@ -768,17 +779,22 @@ fun KelpDesktopOnboardingScreen(
 
                         OnboardingStep.PROFILE_LANGUAGE -> {
                             DesktopOnboardingButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 emphasized = false,
                                 onClick = navigateBack
                             )
                             DesktopOnboardingButton(
-                                text = "Pokračovat",
+                                text = s.commonContinue,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 emphasized = true,
                                 onClick = {
-                                    controller.updateActiveProfile(profileName, profileIsKids)
+                                    val savedName = if (profileName.isBlank() || KelpI18n.isDefaultMainProfileName(profileName)) {
+                                        s.profileMainDefault
+                                    } else {
+                                        profileName
+                                    }
+                                    controller.updateActiveProfile(savedName, profileIsKids)
                                     currentStep = OnboardingStep.SOURCES
                                 }
                             )
@@ -787,13 +803,13 @@ fun KelpDesktopOnboardingScreen(
                         OnboardingStep.SOURCES -> {
                             val hasAnySource = installedAddons.isNotEmpty() || liveTvState.sources.isNotEmpty()
                             DesktopOnboardingButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 emphasized = false,
                                 onClick = navigateBack
                             )
                             DesktopOnboardingButton(
-                                text = if (hasAnySource) "Pokračovat" else "Pokračovat bez doplňků",
+                                text = if (hasAnySource) s.commonContinue else s.onboardingContinueWithoutAddons,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 emphasized = true,
                                 onClick = { currentStep = OnboardingStep.SYNC_PAIR }
@@ -802,13 +818,13 @@ fun KelpDesktopOnboardingScreen(
 
                         OnboardingStep.SYNC_PAIR -> {
                             DesktopOnboardingButton(
-                                text = "Zpět",
+                                text = s.commonBack,
                                 icon = KelpIconType.ARROW_LEFT,
                                 emphasized = false,
                                 onClick = navigateBack
                             )
                             DesktopOnboardingButton(
-                                text = "Spustit KELP",
+                                text = s.onboardingLaunchKelp,
                                 icon = KelpIconType.CHECK,
                                 emphasized = true,
                                 onClick = {
@@ -826,22 +842,23 @@ fun KelpDesktopOnboardingScreen(
 
 @Composable
 private fun DesktopOnboardingHeader(step: OnboardingStep) {
+    val s = kelpStrings()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = "KROK ${step.stepNumber} ZE ${OnboardingStep.TOTAL_STEPS}",
+            text = s.onboardingStepCounterUpper(step.stepNumber, OnboardingStep.TOTAL_STEPS),
             color = TvPalette.TextMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp
         )
         Text(
-            text = step.title,
+            text = step.localizedTitle(s),
             color = Color.White,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = step.subtitle,
+            text = step.localizedSubtitle(s),
             color = TvPalette.TextSecondary,
             fontSize = 13.sp,
             lineHeight = 19.sp

@@ -58,6 +58,8 @@ import androidx.tv.material3.Switch
 import androidx.tv.material3.SwitchDefaults
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
+import page.kelp.core.i18n.KelpI18n
+import page.kelp.core.i18n.kelpStrings
 import page.kelp.core.onboarding.OnboardingCatalogData
 import page.kelp.core.onboarding.OnboardingStep
 import page.kelp.core.sync.SyncRunState
@@ -86,6 +88,7 @@ fun KelpTvOnboardingScreen(
     controller: KelpAppController,
     onFinished: () -> Unit
 ) {
+    val s = kelpStrings()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val settings by controller.appSettings.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
@@ -162,7 +165,7 @@ fun KelpTvOnboardingScreen(
                     }
                 }
                 Text(
-                    text = "Krok ${currentStep.stepNumber} ze ${OnboardingStep.TOTAL_STEPS}",
+                    text = s.onboardingStepCounter(currentStep.stepNumber, OnboardingStep.TOTAL_STEPS),
                     color = TvPalette.TextSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -200,14 +203,14 @@ fun KelpTvOnboardingScreen(
                             KelpBrandLogo(height = 50.dp)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = currentStep.title,
+                                text = currentStep.localizedTitle(s),
                                 color = Color.White,
                                 fontSize = 30.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = currentStep.subtitle,
+                                text = currentStep.localizedSubtitle(s),
                                 color = TvPalette.TextSecondary,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
@@ -222,20 +225,20 @@ fun KelpTvOnboardingScreen(
                         ) {
                             TvOnboardingFeatureCard(
                                 icon = KelpIconType.EXTENSION_ADDON,
-                                title = "Otevřené zdroje",
-                                subtitle = "Doplňky Stremio v3, JSON, WebDAV a Živá TV (M3U / Xtream).",
+                                title = s.onboardingFeatSourcesTitle,
+                                subtitle = s.onboardingFeatSourcesDescTv,
                                 modifier = Modifier.weight(1f)
                             )
                             TvOnboardingFeatureCard(
                                 icon = KelpIconType.SYNC,
-                                title = "Synchronizace bez účtu",
-                                subtitle = "Naskenujte QR kód v mobilu a přeneste vše šifrovaně do TV.",
+                                title = s.onboardingFeatSyncTitle,
+                                subtitle = s.onboardingFeatSyncDescTv,
                                 modifier = Modifier.weight(1f)
                             )
                             TvOnboardingFeatureCard(
                                 icon = KelpIconType.PLAY,
-                                title = "4K kino na TV",
-                                subtitle = "Nativní Media3 přehrávač s AFR, titulky a offline knihovnou.",
+                                title = s.onboardingFeatPlayerTitleTv,
+                                subtitle = s.onboardingFeatPlayerDescTv,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -246,7 +249,7 @@ fun KelpTvOnboardingScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TvOnboardingButton(
-                                text = "Začít nové nastavení",
+                                text = s.onboardingStartNewSetup,
                                 icon = KelpIconType.ARROW_RIGHT,
                                 emphasized = true,
                                 onClick = {
@@ -258,7 +261,7 @@ fun KelpTvOnboardingScreen(
                                     .tvOnboardingHorizontalNav(0, btnRequesters)
                             )
                             TvOnboardingButton(
-                                text = "Už mám KELP na telefonu / PC",
+                                text = s.onboardingAlreadyHaveKelpTv,
                                 icon = KelpIconType.SYNC,
                                 emphasized = false,
                                 onClick = {
@@ -270,7 +273,7 @@ fun KelpTvOnboardingScreen(
                                     .tvOnboardingHorizontalNav(1, btnRequesters)
                             )
                             TvOnboardingButton(
-                                text = "Přeskočit",
+                                text = s.commonSkip,
                                 icon = null,
                                 emphasized = false,
                                 onClick = {
@@ -294,17 +297,22 @@ fun KelpTvOnboardingScreen(
                     }
 
                     val langOptions = OnboardingCatalogData.languageOptions
-                    val presets = OnboardingCatalogData.profileNamePresets
+                    val presets = OnboardingCatalogData.localizedProfileNamePresets(s)
+                    val displayProfileName = if (profileName.isBlank() || KelpI18n.isDefaultMainProfileName(profileName)) {
+                        s.profileMainDefault
+                    } else {
+                        profileName
+                    }
                     val cycleLanguage = {
                         val idx = langOptions.indexOfFirst { it.first == settings.language }.coerceAtLeast(0)
                         val next = langOptions[(idx + 1) % langOptions.size]
                         controller.updateSettings { it.copy(language = next.first) }
                     }
                     val cyclePreset = {
-                        val idx = presets.indexOfFirst { it.equals(profileName, ignoreCase = true) }
+                        val idx = presets.indexOfFirst { it.equals(displayProfileName, ignoreCase = true) }
                         val nextName = presets[(idx + 1) % presets.size]
                         profileName = nextName
-                        if (nextName == "Děti") profileIsKids = true
+                        if (nextName == s.onboardingProfilePresetKids) profileIsKids = true
                     }
 
                     Row(
@@ -316,8 +324,8 @@ fun KelpTvOnboardingScreen(
                             modifier = Modifier.width(300.dp).fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Text(currentStep.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text(currentStep.subtitle, color = TvPalette.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                            Text(currentStep.localizedTitle(s), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            Text(currentStep.localizedSubtitle(s), color = TvPalette.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
 
                             Spacer(Modifier.height(8.dp))
 
@@ -340,7 +348,7 @@ fun KelpTvOnboardingScreen(
                                     KelpIcon(icon = KelpIconType.USER_PROFILE, color = Color.White, size = 34.dp)
                                 }
                                 Text(
-                                    text = profileName.ifBlank { "Hlavní profil" },
+                                    text = displayProfileName,
                                     color = Color.White,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
@@ -348,7 +356,7 @@ fun KelpTvOnboardingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = (if (profileIsKids) "Dětský profil" else "Standardní profil") +
+                                    text = (if (profileIsKids) s.profileKidsProfile else s.profileStandardProfile) +
                                         "  •  ${OnboardingCatalogData.languageDisplayName(settings.language)}",
                                     color = TvPalette.TextSecondary,
                                     fontSize = 13.sp
@@ -363,8 +371,8 @@ fun KelpTvOnboardingScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TvOnboardingListItem(
-                                    title = "Jazyk katalogu a metadat",
-                                    subtitle = "Stiskněte OK nebo šipku vpravo pro změnu jazyka",
+                                    title = s.onboardingLanguageHeading,
+                                    subtitle = s.onboardingLanguageTvHint,
                                     trailingText = OnboardingCatalogData.languageDisplayName(settings.language),
                                     icon = KelpIconType.PALETTE,
                                     onClick = cycleLanguage,
@@ -373,9 +381,9 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingListNav(0, itemRequesters, navRequesters[1], onRight = cycleLanguage)
                                 )
                                 TvOnboardingListItem(
-                                    title = "Název profilu (rychlý výběr)",
+                                    title = s.onboardingProfileQuickPick,
                                     subtitle = presets.joinToString("  •  "),
-                                    trailingText = profileName.ifBlank { "Hlavní profil" },
+                                    trailingText = displayProfileName,
                                     icon = KelpIconType.USER_PROFILE,
                                     onClick = cyclePreset,
                                     modifier = Modifier
@@ -383,15 +391,15 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingListNav(1, itemRequesters, navRequesters[1], onRight = cyclePreset)
                                 )
                                 TvOnboardingListItem(
-                                    title = "Zadat vlastní název profilu",
-                                    subtitle = "Otevře klávesnici na obrazovce",
-                                    trailingText = "Upravit",
+                                    title = s.onboardingProfileCustomName,
+                                    subtitle = s.onboardingProfileCustomNameHint,
+                                    trailingText = s.commonEdit,
                                     icon = KelpIconType.SLIDERS,
                                     onClick = {
                                         activeInputPrompt = TvOnboardingInputPrompt(
-                                            title = "Název profilu",
-                                            subtitle = "Zadejte jméno pro váš hlavní profil",
-                                            initialValue = profileName,
+                                            title = s.onboardingProfileNameHeading,
+                                            subtitle = s.onboardingProfileNamePrompt,
+                                            initialValue = displayProfileName,
                                             onConfirm = { v ->
                                                 val trimmed = v.trim()
                                                 if (trimmed.isNotEmpty()) profileName = trimmed
@@ -403,8 +411,8 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingListNav(2, itemRequesters, navRequesters[1])
                                 )
                                 TvOnboardingSwitchItem(
-                                    title = "Dětský profil",
-                                    subtitle = "Označení dětského účtu se zeleným avatarem",
+                                    title = s.profileKidsProfile,
+                                    subtitle = s.onboardingKidsProfileDescTv,
                                     checked = profileIsKids,
                                     onToggle = { profileIsKids = !profileIsKids },
                                     modifier = Modifier
@@ -418,7 +426,7 @@ fun KelpTvOnboardingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
                             ) {
                                 TvOnboardingButton(
-                                    text = "Zpět",
+                                    text = s.commonBack,
                                     icon = KelpIconType.ARROW_LEFT,
                                     emphasized = false,
                                     onClick = navigateBack,
@@ -427,11 +435,11 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingBottomNav(0, navRequesters, upTarget = itemRequesters.last())
                                 )
                                 TvOnboardingButton(
-                                    text = "Pokračovat",
+                                    text = s.commonContinue,
                                     icon = KelpIconType.ARROW_RIGHT,
                                     emphasized = true,
                                     onClick = {
-                                        controller.updateActiveProfile(profileName, profileIsKids)
+                                        controller.updateActiveProfile(displayProfileName, profileIsKids)
                                         currentStep = OnboardingStep.SOURCES
                                     },
                                     modifier = Modifier
@@ -460,8 +468,8 @@ fun KelpTvOnboardingScreen(
                             modifier = Modifier.width(320.dp).fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(currentStep.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Text(currentStep.subtitle, color = TvPalette.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
+                            Text(currentStep.localizedTitle(s), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            Text(currentStep.localizedSubtitle(s), color = TvPalette.TextSecondary, fontSize = 13.sp, lineHeight = 19.sp)
 
                             Box(
                                 modifier = Modifier
@@ -478,14 +486,14 @@ fun KelpTvOnboardingScreen(
                                     ) {
                                         KelpIcon(icon = KelpIconType.PHONE, color = Color.White, size = 15.dp)
                                         Text(
-                                            "Tip pro Android TV",
+                                            s.onboardingTvTipTitle,
                                             color = Color.White,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                     Text(
-                                        "Nechcete zadávat dlouhé URL ovladačem? Přidejte doplňky pohodlně v mobilní aplikaci KELP a v dalším kroku spárujte TV přes QR kód.",
+                                        s.onboardingTvTipBody,
                                         color = TvPalette.TextSecondary,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp
@@ -496,7 +504,7 @@ fun KelpTvOnboardingScreen(
                             if (installedAddons.isNotEmpty() || liveTvState.sources.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = "Přidáno: ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)}",
+                                        text = s.onboardingAddedSourcesTv(OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)),
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -512,7 +520,7 @@ fun KelpTvOnboardingScreen(
                                     }
                                     liveTvState.sources.take(2).forEach { src ->
                                         Text(
-                                            text = "• ${src.name} (Živá TV)",
+                                            text = "• ${src.name} (${s.navLiveTv})",
                                             color = TvPalette.TextSecondary,
                                             fontSize = 12.sp,
                                             maxLines = 1,
@@ -530,26 +538,26 @@ fun KelpTvOnboardingScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TvOnboardingListItem(
-                                    title = "Instalovat doplněk z URL adresy",
-                                    subtitle = "Podporuje Stremio v3 manifest.json i KELP JSON doplňky",
-                                    trailingText = "Zadat URL",
+                                    title = s.settingsInstallAddonUrlLong,
+                                    subtitle = s.onboardingInstallAddonDescTv,
+                                    trailingText = s.settingsEnterUrlShort,
                                     icon = KelpIconType.PLUS,
                                     onClick = {
                                         activeInputPrompt = TvOnboardingInputPrompt(
-                                            title = "Instalovat doplněk z URL",
-                                            subtitle = "Zadejte HTTP/HTTPS adresu manifest.json nebo addon.json",
+                                            title = s.settingsInstallAddonUrl,
+                                            subtitle = s.onboardingInstallAddonPromptTv,
                                             initialValue = "https://",
                                             onConfirm = { raw ->
                                                 val targetUrl = raw.trim()
                                                 if (targetUrl.isNotBlank() && targetUrl != "https://") {
-                                                    statusBanner = "Instaluji doplněk…"
+                                                    statusBanner = s.commonInstalling
                                                     controller.scope.launch {
                                                         runCatching {
                                                             controller.addonRegistry.installAddonAutoDetectFromUrl(targetUrl)
                                                         }.onSuccess { entry ->
-                                                            statusBanner = "Doplněk „${entry.manifest.name}“ byl nainstalován."
+                                                            statusBanner = s.settingsAddonInstalledToast(entry.manifest.name)
                                                         }.onFailure { err ->
-                                                            statusBanner = "Chyba instalace: ${err.message}"
+                                                            statusBanner = s.settingsAddonInstallError(err.message ?: "")
                                                         }
                                                     }
                                                 }
@@ -562,20 +570,20 @@ fun KelpTvOnboardingScreen(
                                 )
 
                                 TvOnboardingListItem(
-                                    title = "Přidat Živou TV (M3U playlist)",
-                                    subtitle = "Volitelná URL adresa M3U / M3U8 playlistu kanálů",
-                                    trailingText = "Zadat URL",
+                                    title = s.onboardingAddLiveTvM3u,
+                                    subtitle = s.onboardingAddLiveTvM3uDescTv,
+                                    trailingText = s.settingsEnterUrlShort,
                                     icon = KelpIconType.LIVE_TV,
                                     onClick = {
                                         activeInputPrompt = TvOnboardingInputPrompt(
-                                            title = "Přidat M3U playlist",
-                                            subtitle = "Zadejte URL adresu M3U / M3U8 souboru",
+                                            title = s.liveTvAddM3uBtn,
+                                            subtitle = s.onboardingAddLiveTvM3uPrompt,
                                             initialValue = "https://",
                                             onConfirm = { raw ->
                                                 val url = raw.trim()
                                                 if (url.isNotBlank() && url != "https://") {
                                                     controller.addLiveTvM3uSource("M3U Playlist", url)
-                                                    statusBanner = "Zdroj Živé TV byl přidán."
+                                                    statusBanner = s.onboardingLiveTvAddedToast
                                                 }
                                             }
                                         )
@@ -606,7 +614,7 @@ fun KelpTvOnboardingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
                             ) {
                                 TvOnboardingButton(
-                                    text = "Zpět",
+                                    text = s.commonBack,
                                     icon = KelpIconType.ARROW_LEFT,
                                     emphasized = false,
                                     onClick = navigateBack,
@@ -615,7 +623,7 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingBottomNav(0, navRequesters, upTarget = itemRequesters.last())
                                 )
                                 TvOnboardingButton(
-                                    text = if (hasAnySource) "Pokračovat" else "Pokračovat bez doplňků",
+                                    text = if (hasAnySource) s.commonContinue else s.onboardingContinueWithoutAddons,
                                     icon = KelpIconType.ARROW_RIGHT,
                                     emphasized = true,
                                     onClick = {
@@ -648,7 +656,7 @@ fun KelpTvOnboardingScreen(
                             modifier = Modifier.width(310.dp).fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(currentStep.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                            Text(currentStep.localizedTitle(s), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
                             val qrUri = remember(syncConfig.syncKeyBase64Url, syncStatus.lanPort, syncStatus.lanIps) {
                                 if (syncConfig.isConfigured) controller.syncCoordinator.buildCurrentPairingQrUri() else null
@@ -694,14 +702,14 @@ fun KelpTvOnboardingScreen(
                                 } else {
                                     KelpIcon(icon = KelpIconType.QR_CODE, color = Color.White, size = 38.dp)
                                     Text(
-                                        text = "Okamžité párování přes mobil",
+                                        text = s.onboardingInstantPairingTvTitle,
                                         color = Color.White,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "Zobrazte QR kód na TV a naskenujte jej telefonem, nebo zadejte 6znakový kód z telefonu či PC.",
+                                        text = s.onboardingInstantPairingTvBody,
                                         color = TvPalette.TextSecondary,
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
@@ -711,12 +719,17 @@ fun KelpTvOnboardingScreen(
                             }
 
                             val syncLabel = when {
-                                syncStatus.runState == SyncRunState.SYNCING -> "Synchronizuji…"
-                                syncConfig.isConfigured -> "Aktivní (${syncPeers.size} zař.)"
-                                else -> "Vypnuto"
+                                syncStatus.runState == SyncRunState.SYNCING -> s.syncSyncing
+                                syncConfig.isConfigured -> s.syncActivePeersBadge(syncPeers.size)
+                                else -> s.commonOff
+                            }
+                            val activeDisplayName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+                                s.profileMainDefault
+                            } else {
+                                activeProfile.name
                             }
                             Text(
-                                text = "${activeProfile.name}  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size)}  •  Sync: $syncLabel",
+                                text = "$activeDisplayName  •  ${OnboardingCatalogData.formatSourcesCount(installedAddons.size, liveTvState.sources.size, s)}  •  ${s.settingsCatSync}: $syncLabel",
                                 color = TvPalette.TextMuted,
                                 fontSize = 11.sp,
                                 maxLines = 2
@@ -730,21 +743,21 @@ fun KelpTvOnboardingScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TvOnboardingListItem(
-                                    title = if (syncConfig.isConfigured) "Synchronizovat nyní" else "Zapnout a zobrazit QR kód pro telefon",
+                                    title = if (syncConfig.isConfigured) s.syncNow else s.onboardingEnableAndShowQrTv,
                                     subtitle = if (syncConfig.isConfigured) {
-                                        "Okamžitě stáhne profily, doplňky a historii z ostatních zařízení"
+                                        s.onboardingSyncNowDesc
                                     } else {
-                                        "Vytvoří šifrovanou skupinu a zobrazí QR kód k naskenování v mobilu"
+                                        s.onboardingEnableAndShowQrTvDesc
                                     },
-                                    trailingText = if (syncConfig.isConfigured) "Spustit" else "Zobrazit QR",
+                                    trailingText = if (syncConfig.isConfigured) s.commonStart else s.onboardingShowQrBtn,
                                     icon = if (syncConfig.isConfigured) KelpIconType.REFRESH else KelpIconType.QR_CODE,
                                     onClick = {
                                         if (syncConfig.isConfigured) {
                                             controller.syncCoordinator.syncNow()
-                                            statusBanner = "Spouštím synchronizaci…"
+                                            statusBanner = s.syncStarting
                                         } else {
                                             controller.syncCoordinator.enableNewSyncGroup()
-                                            statusBanner = "QR kód je připraven — naskenujte jej v mobilní aplikaci KELP."
+                                            statusBanner = s.syncStatusQrReady
                                         }
                                     },
                                     modifier = Modifier
@@ -753,19 +766,19 @@ fun KelpTvOnboardingScreen(
                                 )
 
                                 TvOnboardingListItem(
-                                    title = "Zadat 6znakový kód z telefonu / PC",
-                                    subtitle = "Připojí tuto TV k již existující knihovně a doplňkům",
-                                    trailingText = "Zadat kód",
+                                    title = s.onboardingEnterCodeTvTitle,
+                                    subtitle = s.onboardingEnterCodeTvDesc,
+                                    trailingText = s.syncPairByCodeBtn,
                                     icon = KelpIconType.KEY,
                                     onClick = {
                                         activeInputPrompt = TvOnboardingInputPrompt(
-                                            title = "Párovací kód z telefonu nebo PC",
-                                            subtitle = "Zadejte 6znakový kód (např. K7P-9M2) z Nastavení → Synchronizace",
+                                            title = s.syncPairTitleFromPhonePc,
+                                            subtitle = s.onboardingEnterCodeTvPrompt,
                                             initialValue = "",
                                             onConfirm = { raw ->
                                                 val code = raw.trim()
                                                 if (code.isNotBlank()) {
-                                                    statusBanner = "Ověřuji párovací kód…"
+                                                    statusBanner = s.syncVerifyingCode
                                                     controller.syncCoordinator.pairFromQrOrCode(code) { _, msg ->
                                                         statusBanner = msg
                                                     }
@@ -779,12 +792,12 @@ fun KelpTvOnboardingScreen(
                                 )
 
                                 TvOnboardingListItem(
-                                    title = "Vygenerovat 6znakový kód na této TV",
-                                    subtitle = "Kód platí 5 minut — zadejte jej na PC nebo v telefonu bez kamery",
-                                    trailingText = syncStatus.activeShortPairCode ?: "Vygenerovat",
+                                    title = s.onboardingGenerateCodeTvTitle,
+                                    subtitle = s.syncCodeValid5MinHint,
+                                    trailingText = syncStatus.activeShortPairCode ?: s.syncGenerateAction,
                                     icon = KelpIconType.SYNC,
                                     onClick = {
-                                        statusBanner = "Generuji párovací kód…"
+                                        statusBanner = s.syncGeneratingCode
                                         controller.syncCoordinator.generateShortPairCode { _, msg ->
                                             statusBanner = msg
                                         }
@@ -814,7 +827,7 @@ fun KelpTvOnboardingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
                             ) {
                                 TvOnboardingButton(
-                                    text = "Zpět",
+                                    text = s.commonBack,
                                     icon = KelpIconType.ARROW_LEFT,
                                     emphasized = false,
                                     onClick = navigateBack,
@@ -823,7 +836,7 @@ fun KelpTvOnboardingScreen(
                                         .tvOnboardingBottomNav(0, navRequesters, upTarget = itemRequesters.last())
                                 )
                                 TvOnboardingButton(
-                                    text = "Spustit KELP",
+                                    text = s.onboardingLaunchKelp,
                                     icon = KelpIconType.CHECK,
                                     emphasized = true,
                                     onClick = {
@@ -1055,6 +1068,7 @@ private fun TvOnboardingKeyboardDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val s = kelpStrings()
     var textValue by remember(prompt) { mutableStateOf(prompt.initialValue) }
     var isUpperCase by remember { mutableStateOf(false) }
 
@@ -1123,7 +1137,7 @@ private fun TvOnboardingKeyboardDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = textValue.ifEmpty { "Vyberte znaky níže nebo pište na klávesnici…" },
+                        text = textValue.ifEmpty { s.keyboardHintTv },
                         color = if (textValue.isEmpty()) Color(0xFF6E6E6E) else Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Medium,
@@ -1199,14 +1213,14 @@ private fun TvOnboardingKeyboardDialog(
 
                 val actionRows = listOf(
                     listOf(
-                        (if (isUpperCase) "a–z Malá" else "A–Z Velká") to { isUpperCase = !isUpperCase },
-                        "Mezera" to { textValue += " " },
-                        "Smazat znak" to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
+                        (if (isUpperCase) s.keyboardLowercase else s.keyboardUppercase) to { isUpperCase = !isUpperCase },
+                        s.keyboardSpace to { textValue += " " },
+                        s.keyboardDeleteChar to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
                     ),
                     listOf(
-                        "Vymazat vše" to { textValue = "" },
-                        "Potvrdit" to { onConfirm(textValue) },
-                        "Zrušit" to onDismiss
+                        s.commonClearAll to { textValue = "" },
+                        s.commonConfirm to { onConfirm(textValue) },
+                        s.commonCancel to onDismiss
                     )
                 )
 

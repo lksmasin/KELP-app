@@ -247,7 +247,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                         _state.value = _state.value.copy(
                             isPlaying = false,
                             isBuffering = false,
-                            errorMessage = "Chyba přehrávání ($detailMsg)"
+                            errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrPlayback(detailMsg)
                         )
                     }
                 })
@@ -286,9 +286,9 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     ) {
         runCatching {
             val player = ensurePlayerInitialized()
-                ?: throw IllegalStateException("Kontext přehrávače není inicializován")
+                ?: throw IllegalStateException(page.kelp.core.i18n.KelpI18n.current.playerErrContextNotInit)
             val ctx = AndroidSqlDriverContext.appContext
-                ?: throw IllegalStateException("Kontext aplikace není dostupný")
+                ?: throw IllegalStateException(page.kelp.core.i18n.KelpI18n.current.playerErrAppContextUnavailable)
 
             val safeHeaders = headers.filterKeys { it.isNotBlank() }
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -334,10 +334,11 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             mainHandler.removeCallbacks(progressRunnable)
             mainHandler.post(progressRunnable)
         }.onFailure { err ->
+            val s = page.kelp.core.i18n.KelpI18n.current
             _state.value = _state.value.copy(
                 isPlaying = false,
                 isBuffering = false,
-                errorMessage = "Nelze otevřít stream: ${err.localizedMessage ?: "Neplatná adresa"}"
+                errorMessage = s.playerErrCannotOpenStream(err.localizedMessage ?: s.playerErrInvalidAddress)
             )
         }
     }
@@ -383,7 +384,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             _state.value = PlayerState(
                 isPlaying = false,
                 isBuffering = false,
-                errorMessage = "Nepodařilo se získat adresu streamu. Zkontrolujte přihlášení k doplňku v Nastavení."
+                errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveStreamCheckSettings
             )
             return
         }
@@ -662,7 +663,8 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                         if (trackGroup.isTrackSelected(i)) {
                             selectedAudio = idx
                         }
-                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" } ?: "Stopa ${idx + 1}"
+                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" }
+                            ?: page.kelp.core.i18n.KelpI18n.current.playerTrackFallback(idx + 1)
                         val title = fmt.label?.takeIf { it.isNotBlank() } ?: langLabel
                         audios.add(
                             AudioTrackInfo(
@@ -683,7 +685,8 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                         if (trackGroup.isTrackSelected(i)) {
                             selectedSub = idx
                         }
-                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" } ?: "Titulky ${idx + 1}"
+                        val langLabel = fmt.language?.uppercase()?.takeIf { it != "UND" }
+                            ?: page.kelp.core.i18n.KelpI18n.current.playerSubtitleTrackFallback(idx + 1)
                         val title = fmt.label?.takeIf { it.isNotBlank() } ?: langLabel
                         subs.add(
                             SubtitleTrackInfo(

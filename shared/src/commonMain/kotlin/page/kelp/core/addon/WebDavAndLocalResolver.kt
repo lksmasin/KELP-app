@@ -32,19 +32,23 @@ class WebDavMediaSourceResolver(
     private val bearerToken: String? = null
 ) : MediaSourceResolver {
 
-    override val manifest: AddonManifest = AddonManifest(
-        id = serverId,
-        name = displayName,
-        version = "1.0.0",
-        description = "User HTTP / WebDAV media directory source",
-        protocolType = AddonProtocolType.WEBDAV,
-        endpointUrl = baseUrl,
-        capabilities = setOf(AddonCapability.STREAM, AddonCapability.SEARCH, AddonCapability.AUTH),
-        authFields = listOf(
-            AddonAuthField("username", "Username", required = false),
-            AddonAuthField("password", "Password", isSecret = true, required = false)
-        )
-    )
+    override val manifest: AddonManifest
+        get() {
+            val s = page.kelp.core.i18n.KelpI18n.current
+            return AddonManifest(
+                id = serverId,
+                name = displayName,
+                version = "1.0.0",
+                description = s.webDavDesc,
+                protocolType = AddonProtocolType.WEBDAV,
+                endpointUrl = baseUrl,
+                capabilities = setOf(AddonCapability.STREAM, AddonCapability.SEARCH, AddonCapability.AUTH),
+                authFields = listOf(
+                    AddonAuthField("username", s.liveTvUsername, required = false),
+                    AddonAuthField("password", s.liveTvPassword, isSecret = true, required = false)
+                )
+            )
+        }
 
     private var activeUser: String? = username
     private var activePass: String? = password
@@ -239,7 +243,7 @@ class WebDavMediaSourceResolver(
  */
 class LocalDiskMediaSourceResolver(
     val sourceId: String = "local_disk",
-    val displayName: String = "Local Storage",
+    val displayName: String = page.kelp.core.i18n.KelpI18n.current.localStorageName,
     var directoryPaths: List<String>,
     override val priority: Int = 110
 ) : MediaSourceResolver {
@@ -249,7 +253,7 @@ class LocalDiskMediaSourceResolver(
             id = sourceId,
             name = displayName,
             version = "1.0.0",
-            description = "Local disk & mounted directory scanner",
+            description = page.kelp.core.i18n.KelpI18n.current.localStorageDesc,
             protocolType = AddonProtocolType.LOCAL_DISK,
             endpointUrl = directoryPaths.firstOrNull().orEmpty(),
             capabilities = setOf(AddonCapability.STREAM, AddonCapability.SEARCH, AddonCapability.SUBTITLES)

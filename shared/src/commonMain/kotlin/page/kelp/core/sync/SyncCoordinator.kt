@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.model.LiveTvSource
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.platform.currentPlatformKind
@@ -50,9 +51,9 @@ class SyncCoordinator(
         SyncStatusUiState(
             runState = if (_config.value.isConfigured) SyncRunState.IDLE else SyncRunState.DISABLED,
             statusText = if (_config.value.isConfigured) {
-                _config.value.lastSyncSummary.ifBlank { "Připraveno k synchronizaci" }
+                _config.value.lastSyncSummary.ifBlank { KelpI18n.current.syncReady }
             } else {
-                "Synchronizace je vypnutá"
+                KelpI18n.current.syncDisabled
             },
             lastSyncEpochMs = _config.value.lastSyncEpochMs,
             lanIps = getLocalLanIpv4Addresses()
@@ -146,7 +147,7 @@ class SyncCoordinator(
         startPeriodicSyncLoop()
         _status.value = _status.value.copy(
             runState = SyncRunState.IDLE,
-            statusText = "Synchronizace zapnuta — naskenujte QR na druhém zařízení",
+            statusText = KelpI18n.current.syncStatusEnabledScanQr,
             lanIps = getLocalLanIpv4Addresses(),
             lastError = null
         )
@@ -163,7 +164,7 @@ class SyncCoordinator(
             stopTransport()
             _status.value = _status.value.copy(
                 runState = SyncRunState.DISABLED,
-                statusText = "Synchronizace je vypnutá",
+                statusText = KelpI18n.current.syncDisabled,
                 lanPort = 0
             )
         } else {
@@ -195,7 +196,7 @@ class SyncCoordinator(
         persistConfig(updated)
         _status.value = SyncStatusUiState(
             runState = SyncRunState.DISABLED,
-            statusText = if (clearKey) "Zařízení odpojeno od synchronizace" else "Synchronizace pozastavena",
+            statusText = if (clearKey) KelpI18n.current.syncDisconnected else KelpI18n.current.syncPaused,
             lanIps = getLocalLanIpv4Addresses()
         )
     }
@@ -214,15 +215,16 @@ class SyncCoordinator(
             val code = relayClient.depositShortPairCode(cfg.relayBaseUrl, info)
             if (code != null) {
                 val expiresAt = currentTimeMillis() + 5L * 60L * 1000L
+                val s = KelpI18n.current
                 _status.value = _status.value.copy(
                     activeShortPairCode = code,
                     activeShortPairCodeExpiresAtMs = expiresAt,
-                    statusText = "Párovací kód: $code (platí 5 minut)",
+                    statusText = s.syncShortCodeStatus(code),
                     lastError = null
                 )
-                onResult(code, "Párovací kód $code platí 5 minut.")
+                onResult(code, s.syncShortCodeResult(code))
             } else {
-                val msg = "Nepodařilo se vytvořit krátký kód (zkontrolujte připojení k relay serveru nebo použijte QR kód)."
+                val msg = KelpI18n.current.syncShortCodeFailed
                 _status.value = _status.value.copy(lastError = msg)
                 onResult(null, msg)
             }
@@ -242,23 +244,23 @@ class SyncCoordinator(
 
                 is ParsedPairingInput.DirectPairing -> {
                     applyPairingInfo(parsed.info)
-                    onComplete(true, "Spárováno! Probíhá první synchronizace…")
+                    onComplete(true, KelpI18n.current.syncPairedStartingSync)
                     syncNow()
                 }
 
                 is ParsedPairingInput.ShortRelayCode -> {
                     _status.value = _status.value.copy(
                         runState = SyncRunState.SYNCING,
-                        statusText = "Ověřování párovacího kódu…"
+                        statusText = KelpI18n.current.syncVerifyingCode
                     )
                     val relayBase = _config.value.relayBaseUrl.ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL }
                     val claimed = relayClient.claimShortPairCode(relayBase, parsed.normalizedCode)
                     if (claimed != null) {
                         applyPairingInfo(claimed)
-                        onComplete(true, "Kód přijat! Probíhá první synchronizace…")
+                        onComplete(true, KelpI18n.current.syncCodeAcceptedStartingSync)
                         syncNow()
                     } else {
-                        val err = "Párovací kód nebyl nalezen nebo vypršel (platí 5 minut)."
+                        val err = KelpI18n.current.syncCodeNotFoundOrExpired
                         _status.value = _status.value.copy(
                             runState = if (_config.value.isConfigured) SyncRunState.ERROR else SyncRunState.DISABLED,
                             statusText = err,
@@ -291,7 +293,7 @@ class SyncCoordinator(
         if (!info.lanHost.isNullOrBlank() && info.lanPort > 0) {
             val bootstrapPeer = SyncPeerInfo(
                 deviceId = "lan_${info.lanHost}_${info.lanPort}",
-                name = info.senderName?.takeIf { it.isNotBlank() } ?: "Spárované zařízení",
+                name = info.senderName?.takeIf { it.isNotBlank() } ?: KelpI18n.current.syncPairedDeviceFallback,
                 platform = SyncPlatformKind.ANDROID_TV,
                 lastHost = info.lanHost,
                 lastPort = info.lanPort,
@@ -335,13 +337,13 @@ class SyncCoordinator(
         val cfg = _config.value
         val host = peer.lastHost
         if (!cfg.isConfigured || host.isNullOrBlank() || peer.lastPort <= 0) {
-            onResult(false, "Cílové zařízení není dostupné v lokální síti.")
+            onResult(false, KelpI18n.current.syncTargetUnavailableLan)
             return
         }
         scope.launch {
             val material = runCatching { SyncCrypto.deriveVaultMaterial(cfg.syncKeyBase64Url) }.getOrNull()
             if (material == null) {
-                onResult(false, "Neplatný synchronizační klíč.")
+                onResult(false, KelpI18n.current.syncInvalidKey)
                 return@launch
             }
             val cmd = RemoteOpenCommand(
@@ -355,9 +357,9 @@ class SyncCoordinator(
             val envelope = SyncCrypto.encryptRemoteOpen(cmd, cfg.deviceId, material)
             val ok = lanTransport.sendRemoteOpen(host, peer.lastPort, envelope)
             if (ok) {
-                onResult(true, "Odesláno do „${peer.name}“.")
+                onResult(true, KelpI18n.current.syncSentToPeer(peer.name))
             } else {
-                onResult(false, "Zařízení „${peer.name}“ neodpovídá v domácí Wi-Fi.")
+                onResult(false, KelpI18n.current.syncPeerNotRespondingLan(peer.name))
             }
         }
     }
@@ -481,7 +483,7 @@ class SyncCoordinator(
                 )
             )
             val replyDoc = buildLocalDocument(cfg)
-            val summary = "LAN sync s „${remoteDoc.sourceDeviceName}“"
+            val summary = KelpI18n.current.syncLanSuccessWithPeer(remoteDoc.sourceDeviceName)
             markSyncSuccess(summary)
             SyncCrypto.encryptDocument(replyDoc, material)
         }
@@ -502,7 +504,7 @@ class SyncCoordinator(
         val material = runCatching { SyncCrypto.deriveVaultMaterial(cfg.syncKeyBase64Url) }.getOrElse {
             _status.value = _status.value.copy(
                 runState = SyncRunState.ERROR,
-                statusText = "Neplatný synchronizační klíč",
+                statusText = KelpI18n.current.syncInvalidKey,
                 lastError = it.message
             )
             return
@@ -510,7 +512,7 @@ class SyncCoordinator(
 
         _status.value = _status.value.copy(
             runState = SyncRunState.SYNCING,
-            statusText = "Synchronizuji…",
+            statusText = KelpI18n.current.syncSyncing,
             lastError = null
         )
 
@@ -624,15 +626,16 @@ class SyncCoordinator(
             }
         }
 
+        val s = KelpI18n.current
         val summary = when {
             lanSyncedCount > 0 && relayPushed ->
-                "Synchronizováno (LAN: $lanSyncedCount, vzdáleně: OK)"
+                s.syncSummaryLanAndRelay(lanSyncedCount)
             lanSyncedCount > 0 ->
-                "Synchronizováno v domácí Wi-Fi ($lanSyncedCount zařízení)"
+                s.syncSummaryLanOnly(lanSyncedCount)
             relayPushed && relayPulledCount > 0 ->
-                "Vzdálená synchronizace dokončena ($relayPulledCount zařízení)"
+                s.syncSummaryRelayPulled(relayPulledCount)
             relayPushed ->
-                "Zálohováno do šifrované schránky"
+                s.syncSummaryRelayBackedUp
             else -> null
         }
 
@@ -640,9 +643,9 @@ class SyncCoordinator(
             markSyncSuccess(summary)
         } else {
             val err = if (cfg.remoteRelayEnabled) {
-                "Žádné zařízení v LAN a relay server není momentálně dostupný"
+                s.syncErrNoLanNoRelay
             } else {
-                "V domácí Wi-Fi nebylo nalezeno žádné spárované zařízení"
+                s.syncErrNoLanPeers
             }
             _status.value = _status.value.copy(
                 runState = SyncRunState.IDLE,

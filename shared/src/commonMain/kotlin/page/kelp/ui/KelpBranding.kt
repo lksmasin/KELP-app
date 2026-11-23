@@ -21,6 +21,7 @@ import kelp.shared.generated.resources.Res
 import kelp.shared.generated.resources.kelp_banner
 import kelp.shared.generated.resources.kelp_icon
 import org.jetbrains.compose.resources.painterResource
+import page.kelp.core.i18n.LocalKelpStrings
 
 /**
  * Authentic KELP brand assets and vector brand marks derived from the official KELP identity.
@@ -173,9 +174,10 @@ fun KelpAppIcon(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val strings = LocalKelpStrings.current
     Image(
         painter = painterResource(Res.drawable.kelp_icon),
-        contentDescription = "Ikona aplikace KELP",
+        contentDescription = strings.brandAppIconDesc,
         contentScale = ContentScale.Crop,
         modifier = modifier
             .size(size)
@@ -199,9 +201,10 @@ fun KelpAppBanner(
     cornerRadius: Dp = 10.dp
 ) {
     val shape = RoundedCornerShape(cornerRadius)
+    val strings = LocalKelpStrings.current
     Image(
         painter = painterResource(Res.drawable.kelp_banner),
-        contentDescription = "Banner aplikace KELP",
+        contentDescription = strings.brandBannerDesc,
         contentScale = ContentScale.Crop,
         modifier = modifier
             .clip(shape)

@@ -137,7 +137,8 @@ object M3uParser {
                     j++
                 }
                 if (streamUrl.isNotEmpty()) {
-                    val name = displayName.ifEmpty { attrs["tvg-name"] ?: "Neznámý kanál" }
+                    val strings = page.kelp.core.i18n.KelpI18n.current
+                    val name = displayName.ifEmpty { attrs["tvg-name"] ?: strings.liveTvUnknownChannel }
                     val id = attrs["tvg-id"]?.takeIf { it.isNotBlank() } ?: "ch_${channels.size}_${name.hashCode()}"
                     val catchupDays = attrs["catchup-days"]?.toIntOrNull()
                         ?: attrs["tvg-rec"]?.toIntOrNull()
@@ -147,7 +148,7 @@ object M3uParser {
                         name = name,
                         logo = attrs["tvg-logo"]?.takeIf { it.isNotBlank() },
                         url = streamUrl,
-                        group = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: "Ostatní",
+                        group = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: strings.liveTvOtherGroup,
                         epgId = attrs["tvg-id"]?.takeIf { it.isNotBlank() },
                         catchupType = attrs["catchup"],
                         catchupDays = catchupDays,
@@ -208,11 +209,12 @@ object XtreamCodesParser {
             for (element in array) {
                 val obj = element.jsonObject
                 val streamId = obj["stream_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Kanál $streamId"
+                val strings = page.kelp.core.i18n.KelpI18n.current
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: strings.liveTvChannelNumber(streamId)
                 val icon = obj["stream_icon"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val epgChannelId = obj["epg_channel_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 val catId = obj["category_id"]?.jsonPrimitive?.contentOrNull
-                val groupName = (catId?.let { categoriesById[it] })?.takeIf { it.isNotBlank() } ?: "Živá TV"
+                val groupName = (catId?.let { categoriesById[it] })?.takeIf { it.isNotBlank() } ?: strings.liveTvTitle
                 val tvArchive = obj["tv_archive"]?.jsonPrimitive?.intOrNull ?: 0
                 val tvArchiveDuration = obj["tv_archive_duration"]?.jsonPrimitive?.intOrNull ?: 0
 

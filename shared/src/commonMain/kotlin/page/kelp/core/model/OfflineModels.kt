@@ -167,7 +167,7 @@ data class OfflineDownloadItem(
             url = toFileUri(localVideoPath),
             title = streamTitle.ifBlank { displayTitle },
             sourceAddonId = "kelp_offline",
-            sourceAddonName = "Offline (v zařízení)",
+            sourceAddonName = page.kelp.core.i18n.KelpI18n.current.streamOfflineAddonName,
             quality = streamQuality.ifBlank { streamResolution.ifBlank { "OFFLINE" } },
             resolution = streamResolution.ifBlank { "OFFLINE" },
             codecs = streamCodecs,

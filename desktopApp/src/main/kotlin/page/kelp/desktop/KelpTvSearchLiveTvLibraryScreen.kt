@@ -74,6 +74,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.LiveTvSourceType
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
@@ -84,6 +85,7 @@ import page.kelp.core.platform.currentTimeMillis
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.LiveTvViewState
 
 private val TvDpadKeyboardRows = listOf(
     listOf("a", "b", "c", "d", "e", "f"),
@@ -108,6 +110,7 @@ private val TvDpadKeyboardRows = listOf(
 fun TvSearchScreen(
     controller: KelpAppController
 ) {
+    val s = LocalKelpStrings.current
     val searchState by controller.searchState.collectAsState()
     val feed by controller.discoveryFeed.collectAsState()
     val history = searchState.history
@@ -178,7 +181,7 @@ fun TvSearchScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = "Kategorie",
+                    text = s.searchCategories,
                     color = TvPalette.TextMuted,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -186,9 +189,9 @@ fun TvSearchScreen(
                 )
 
                 val filterOptions = listOf(
-                    Triple(null, "Všechny tituly", rawResults.size),
-                    Triple(MediaType.MOVIE, "Filmy", moviesCount),
-                    Triple(MediaType.SERIES, "Seriály", seriesCount)
+                    Triple(null, s.searchAllTitles, rawResults.size),
+                    Triple(MediaType.MOVIE, s.mediaMovies, moviesCount),
+                    Triple(MediaType.SERIES, s.mediaSeriesPlural, seriesCount)
                 )
                 filterOptions.forEachIndexed { idx, (type, label, count) ->
                     val isSelected = selectedTypeFilter == type
@@ -275,7 +278,7 @@ fun TvSearchScreen(
                                 size = 14.dp
                             )
                             Text(
-                                text = "Nedávná vyhledávání",
+                                text = s.searchRecentSearches,
                                 color = TvPalette.TextMuted,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
@@ -293,7 +296,7 @@ fun TvSearchScreen(
                             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f)
                         ) {
                             Text(
-                                text = "Vymazat",
+                                text = s.commonClear,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -350,7 +353,7 @@ fun TvSearchScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (showVirtualKeyboard) "Skrýt klávesnici na obrazovce" else "Klávesnice na obrazovce",
+                    text = if (showVirtualKeyboard) s.searchHideOsk else s.searchShowOsk,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -366,7 +369,7 @@ fun TvSearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         TvMinimalKeyButton(
-                            label = "Mezera",
+                            label = s.keyboardSpace,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(32.dp),
@@ -436,7 +439,7 @@ fun TvSearchScreen(
                     ) {
                         if (localQuery.isEmpty()) {
                             Text(
-                                text = "Hledejte filmy nebo seriály…",
+                                text = s.searchPlaceholder,
                                 color = TvPalette.TextMuted,
                                 fontSize = 20.sp,
                                 fontStyle = FontStyle.Italic,
@@ -486,7 +489,7 @@ fun TvSearchScreen(
 
                     if (isLoading) {
                         Text(
-                            text = "Hledám…",
+                            text = s.searchSearching,
                             color = TvPalette.TextSecondary,
                             fontSize = 13.sp
                         )
@@ -519,7 +522,7 @@ fun TvSearchScreen(
                                     size = 12.dp
                                 )
                                 Text(
-                                    text = "Vymazat",
+                                    text = s.commonClear,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -548,7 +551,7 @@ fun TvSearchScreen(
             }
 
             Text(
-                text = if (localQuery.isBlank()) "Populární tituly" else "Výsledky vyhledávání (${results.size})",
+                text = if (localQuery.isBlank()) s.searchPopularTitles else s.searchResultsCount(results.size),
                 color = Color.White,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
@@ -564,9 +567,9 @@ fun TvSearchScreen(
                 ) {
                     Text(
                         text = when {
-                            isLoading -> "Vyhledávání titulů…"
-                            rawResults.isNotEmpty() -> "Žádný výsledek v této kategorii."
-                            else -> "Žádné výsledky pro dotaz „$localQuery“."
+                            isLoading -> s.searchSearchingTitles
+                            rawResults.isNotEmpty() -> s.searchNoResultsInCategory
+                            else -> s.searchNoResultsForQuery(localQuery)
                         },
                         color = TvPalette.TextSecondary,
                         fontSize = 16.sp
@@ -622,6 +625,7 @@ private fun TvSearchVerticalPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKelpStrings.current
     val ratingPct = if (item.voteAverage > 0.0) (item.voteAverage * 10.0).roundToInt().coerceIn(1, 99) else 0
     val subtitleLine = remember(item) {
         buildList {
@@ -678,7 +682,7 @@ private fun TvSearchVerticalPosterCard(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (item.type == MediaType.SERIES) "SERIÁL" else "FILM",
+                        text = if (item.type == MediaType.SERIES) s.mediaSeriesBadge else s.mediaMovieBadge,
                         color = Color.White,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
@@ -799,6 +803,7 @@ private fun formatLibraryResumeClock(seconds: Int): String {
 fun TvLiveTvScreen(
     controller: KelpAppController
 ) {
+    val s = LocalKelpStrings.current
     val liveTvState by controller.liveTvState.collectAsState()
     val channels = liveTvState.channels
     val sources = liveTvState.sources
@@ -846,10 +851,10 @@ fun TvLiveTvScreen(
     }
 
     val groups = remember(channels) {
-        listOf("Všechny kanály") + channels.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
+        listOf(LiveTvViewState.ALL_CHANNELS_GROUP) + channels.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
     }
     val visibleChannels = remember(channels, selectedGroup) {
-        if (selectedGroup == "Všechny kanály") channels
+        if (selectedGroup == LiveTvViewState.ALL_CHANNELS_GROUP) channels
         else channels.filter { it.group == selectedGroup }
     }
     var focusedChannel by remember(visibleChannels) {
@@ -893,17 +898,17 @@ fun TvLiveTvScreen(
                     draftEpgUrl = draftEpgUrl,
                     onEditName = {
                         pendingTextInput = TvLiveTvTextInputRequest(
-                            title = "Název zdroje",
-                            subtitle = "Zadejte přehledný název zdroje Živé TV",
+                            title = s.liveTvSourceName,
+                            subtitle = s.liveTvSourceNamePrompt,
                             initialValue = draftName,
                             onConfirm = { draftName = it.trim() }
                         )
                     },
                     onEditUrl = {
                         val (title, subtitle) = when (activeAddMode!!) {
-                            LiveTvSourceType.M3U -> "Adresa M3U / M3U8 playlistu" to "Zadejte HTTP/HTTPS odkaz na .m3u nebo .m3u8 playlist"
-                            LiveTvSourceType.XTREAM -> "Adresa Xtream Codes serveru" to "Např. http://iptv.provider.cz:8080"
-                            LiveTvSourceType.EPG -> "Adresa XMLTV EPG souboru" to "Zadejte HTTP/HTTPS odkaz na XMLTV průvodce (xmltv.xml)"
+                            LiveTvSourceType.M3U -> s.liveTvM3uUrlTitle to s.liveTvM3uUrlPrompt
+                            LiveTvSourceType.XTREAM -> s.liveTvXtreamUrlTitle to s.liveTvServerUrlExampleProvider
+                            LiveTvSourceType.EPG -> s.liveTvEpgUrlTitle to s.liveTvEpgUrlPrompt
                         }
                         pendingTextInput = TvLiveTvTextInputRequest(
                             title = title,
@@ -914,16 +919,16 @@ fun TvLiveTvScreen(
                     },
                     onEditUsername = {
                         pendingTextInput = TvLiveTvTextInputRequest(
-                            title = "Xtream Codes — Uživatelské jméno",
-                            subtitle = "Zadejte přihlašovací jméno k Xtream Codes účtu",
+                            title = s.liveTvXtreamUsernameTitle,
+                            subtitle = s.liveTvUsernamePrompt,
                             initialValue = draftUsername,
                             onConfirm = { draftUsername = it.trim() }
                         )
                     },
                     onEditPassword = {
                         pendingTextInput = TvLiveTvTextInputRequest(
-                            title = "Xtream Codes — Heslo",
-                            subtitle = "Zadejte heslo k Xtream Codes účtu",
+                            title = s.liveTvXtreamPasswordTitle,
+                            subtitle = s.liveTvPasswordPrompt,
                             initialValue = "",
                             isSecret = true,
                             onConfirm = { draftPassword = it.trim() }
@@ -931,8 +936,8 @@ fun TvLiveTvScreen(
                     },
                     onEditEpgUrl = {
                         pendingTextInput = TvLiveTvTextInputRequest(
-                            title = "Volitelná adresa XMLTV EPG",
-                            subtitle = "Pokud M3U obsahuje url-tvg nebo x-tvg-url v hlavičce, načte se EPG automaticky",
+                            title = s.liveTvOptionalEpgTitle,
+                            subtitle = s.liveTvOptionalEpgDesc,
                             initialValue = draftEpgUrl,
                             onConfirm = { draftEpgUrl = it.trim() }
                         )
@@ -1014,7 +1019,7 @@ fun TvLiveTvScreen(
                         key = { _, grp -> "tv_ltv_grp_$grp" }
                     ) { idx, grp ->
                         TvLiveMonochromePill(
-                            label = grp,
+                            label = if (grp == LiveTvViewState.ALL_CHANNELS_GROUP) s.liveTvAllChannels else grp,
                             selected = grp == selectedGroup,
                             onClick = { controller.selectLiveTvGroup(grp) },
                             modifier = Modifier
@@ -1032,13 +1037,13 @@ fun TvLiveTvScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Živá TV & EPG",
+                        text = s.liveTvTitleAndEpg,
                         color = Color.White,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = statusMessage ?: "M3U / M3U8 playlisty • Xtream Codes API • XMLTV EPG průvodce",
+                        text = statusMessage ?: s.liveTvSubtitle,
                         color = Color(0xFF8E8E8E),
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -1052,7 +1057,7 @@ fun TvLiveTvScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TvLiveMonochromePill(
-                    label = if (sources.isEmpty()) "Přidat zdroj (M3U / Xtream / EPG)" else "Zdroje (${sources.size})",
+                    label = if (sources.isEmpty()) s.liveTvAddSourceTitle else s.liveTvSourcesButton(sources.size),
                     selected = false,
                     icon = KelpIconType.SETTINGS,
                     onClick = {
@@ -1069,7 +1074,7 @@ fun TvLiveTvScreen(
 
                 if (sources.isNotEmpty()) {
                     TvLiveMonochromePill(
-                        label = if (isLoading) "Načítání..." else "Obnovit",
+                        label = if (isLoading) s.commonLoadingEllipsis else s.commonRefresh,
                         selected = false,
                         icon = KelpIconType.REFRESH,
                         onClick = { controller.refreshAllLiveTvSources() },
@@ -1098,16 +1103,15 @@ fun TvLiveTvScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (isLoading) "Načítám televizní kanály a EPG průvodce..."
-                    else "Zatím nejsou přidány žádné televizní kanály",
+                    text = if (isLoading) s.liveTvLoadingChannelsAndEpg
+                    else s.liveTvNoChannelsYet,
                     color = Color.White,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = statusMessage
-                        ?: "Připojte svůj M3U playlist nebo Xtream Codes server. EPG průvodce (XMLTV) se spáruje automaticky.",
+                    text = statusMessage ?: s.liveTvEmptyPrompt,
                     color = Color(0xFF8E8E8E),
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
@@ -1119,7 +1123,7 @@ fun TvLiveTvScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TvLiveMonochromePill(
-                        label = "+ Přidat M3U playlist",
+                        label = "+ ${s.liveTvAddM3uBtn}",
                         selected = true,
                         icon = KelpIconType.LIVE_TV,
                         onClick = {
@@ -1137,7 +1141,7 @@ fun TvLiveTvScreen(
                     )
 
                     TvLiveMonochromePill(
-                        label = "+ Připojit Xtream Codes",
+                        label = "+ ${s.liveTvConnectXtreamBtn}",
                         selected = false,
                         icon = KelpIconType.KEY,
                         onClick = {
@@ -1154,7 +1158,7 @@ fun TvLiveTvScreen(
                     )
 
                     TvLiveMonochromePill(
-                        label = "+ Přidat EPG (XMLTV)",
+                        label = "+ ${s.liveTvAddEpgBtn}",
                         selected = false,
                         icon = KelpIconType.TIMELINE_LIST,
                         onClick = {
@@ -1269,7 +1273,7 @@ fun TvLiveTvScreen(
                                     )
                                     if (ch.hasCatchup) {
                                         Text(
-                                            text = "ARCHIV",
+                                            text = s.liveTvArchiveBadge,
                                             color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
@@ -1282,7 +1286,7 @@ fun TvLiveTvScreen(
                                     Text(
                                         text = currentProg?.let {
                                             "${formatEpgClock(it.startEpochSeconds)}  ${it.title}"
-                                        } ?: (ch.group ?: "Živé vysílání"),
+                                        } ?: (ch.group ?: s.liveTvLiveBroadcast),
                                         color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -1333,10 +1337,10 @@ fun TvLiveTvScreen(
                     ) {
                         // Metadata header
                         val metaTags = buildList {
-                            add("ŽIVÉ VYSÍLÁNÍ")
+                            add(s.liveTvLiveBroadcastUpper)
                             activeCh.group?.takeIf { it.isNotBlank() }?.let { add(it) }
                             if (activeCh.hasCatchup) {
-                                add("Zpětné zhlédnutí ${activeCh.catchupDays} dní")
+                                add(s.liveTvCatchupDays(activeCh.catchupDays))
                             }
                         }
                         Text(
@@ -1364,7 +1368,7 @@ fun TvLiveTvScreen(
                             )
                             Spacer(Modifier.width(16.dp))
                             TvLiveMonochromePill(
-                                label = "Spustit živě",
+                                label = s.liveTvStartLive,
                                 selected = true,
                                 icon = KelpIconType.PLAY,
                                 onClick = { controller.playLiveChannel(activeCh) },
@@ -1381,7 +1385,11 @@ fun TvLiveTvScreen(
                         if (nowProg != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Právě běží (${formatEpgClock(nowProg.startEpochSeconds)} – ${formatEpgClock(nowProg.stopEpochSeconds)}): ${nowProg.title}",
+                                    text = s.liveTvNowPlayingLine(
+                                        formatEpgClock(nowProg.startEpochSeconds),
+                                        formatEpgClock(nowProg.stopEpochSeconds),
+                                        nowProg.title
+                                    ),
                                     color = Color.White,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -1402,9 +1410,9 @@ fun TvLiveTvScreen(
                         } else {
                             Text(
                                 text = if (epgMap.isEmpty()) {
-                                    "EPG průvodce není načten. Přidejte XMLTV zdroj nebo M3U/Xtream s EPG."
+                                    s.liveTvNoEpgLoaded
                                 } else {
-                                    "Pro tuto stanici nejsou v EPG průvodci momentálně uvedena data vysílání."
+                                    s.liveTvNoEpgForChannel
                                 },
                                 color = Color(0xFF8E8E8E),
                                 fontSize = 13.sp
@@ -1419,7 +1427,7 @@ fun TvLiveTvScreen(
                         )
 
                         Text(
-                            text = "Programový průvodce (EPG)",
+                            text = s.liveTvEpgGuideTitle,
                             color = Color(0xFF9E9E9E),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1433,7 +1441,7 @@ fun TvLiveTvScreen(
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 Text(
-                                    text = "Žádné pořady v průvodci pro stanici ${activeCh.name}.",
+                                    text = s.liveTvNoProgramsForChannel(activeCh.name),
                                     color = Color(0xFF6E6E6E),
                                     fontSize = 14.sp
                                 )
@@ -1456,10 +1464,10 @@ fun TvLiveTvScreen(
                                     val canCatchup = isPast && activeCh.hasCatchup
 
                                     val badgeText = when {
-                                        isRunning -> "PRÁVĚ BĚŽÍ • PŘEHRÁT"
-                                        canCatchup -> "ARCHIV • PŘEHRÁT"
-                                        isPast -> "UPLYNULO"
-                                        else -> "NÁSLEDUJE"
+                                        isRunning -> s.liveTvNowPlayingPlayBadge
+                                        canCatchup -> s.liveTvArchivePlayBadge
+                                        isPast -> s.liveTvElapsedBadge
+                                        else -> s.liveTvUpNextBadge
                                     }
 
                                     ListItem(
@@ -1599,6 +1607,7 @@ private fun TvLiveTvSourcesListPane(
     onOpenAddMode: (LiveTvSourceType) -> Unit,
     onClose: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val liveTvState by controller.liveTvState.collectAsState()
     val sources = liveTvState.sources
     val totalItemCount = 5 + sources.size
@@ -1615,14 +1624,14 @@ private fun TvLiveTvSourcesListPane(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "Správa zdrojů Živé TV (M3U • Xtream Codes • EPG)",
+                text = s.liveTvManageSourcesTitle,
                 color = Color.White,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = liveTvState.errorMessage
-                    ?: "Aktivní kanály: ${liveTvState.channels.size} • Stanice s EPG: ${liveTvState.epgByChannel.size}",
+                    ?: s.liveTvActiveChannelsStats(liveTvState.channels.size, liveTvState.epgByChannel.size),
                 color = Color(0xFF8E8E8E),
                 fontSize = 13.sp
             )
@@ -1635,9 +1644,9 @@ private fun TvLiveTvSourcesListPane(
         ) {
             item {
                 TvLiveSourceActionRow(
-                    title = "Zpět na přehled kanálů a EPG",
-                    subtitle = "Návrat do televizního průvodce",
-                    trailing = "Zpět",
+                    title = s.liveTvBackToGuide,
+                    subtitle = s.liveTvBackToGuideDesc,
+                    trailing = s.commonBack,
                     icon = KelpIconType.ARROW_LEFT,
                     onClick = onClose,
                     modifier = Modifier.tvTrappedVerticalNav(0, requesters)
@@ -1645,9 +1654,9 @@ private fun TvLiveTvSourcesListPane(
             }
             item {
                 TvLiveSourceActionRow(
-                    title = "+ Přidat M3U / M3U8 playlist",
-                    subtitle = "Načte kanály, skupiny, zpětné zhlédnutí (catchup) a automatické url-tvg EPG",
-                    trailing = "Přidat M3U",
+                    title = "+ ${s.liveTvAddM3uFull}",
+                    subtitle = s.liveTvAddM3uDesc,
+                    trailing = s.liveTvAddM3uShort,
                     icon = KelpIconType.LIVE_TV,
                     onClick = { onOpenAddMode(LiveTvSourceType.M3U) },
                     modifier = Modifier.tvTrappedVerticalNav(1, requesters)
@@ -1655,9 +1664,9 @@ private fun TvLiveTvSourcesListPane(
             }
             item {
                 TvLiveSourceActionRow(
-                    title = "+ Připojit Xtream Codes server",
-                    subtitle = "Přihlášení přes server URL, jméno a heslo (automaticky načte živé TV kategorie, streamy, archiv i XMLTV EPG)",
-                    trailing = "Připojit Xtream",
+                    title = "+ ${s.liveTvConnectXtreamFull}",
+                    subtitle = s.liveTvConnectXtreamDesc,
+                    trailing = s.liveTvConnectXtreamShort,
                     icon = KelpIconType.KEY,
                     onClick = { onOpenAddMode(LiveTvSourceType.XTREAM) },
                     modifier = Modifier.tvTrappedVerticalNav(2, requesters)
@@ -1665,9 +1674,9 @@ private fun TvLiveTvSourcesListPane(
             }
             item {
                 TvLiveSourceActionRow(
-                    title = "+ Přidat externí XMLTV EPG průvodce",
-                    subtitle = "Spáruje televizní program se stanicemi podle tvg-id nebo názvu kanálu",
-                    trailing = "Přidat EPG",
+                    title = "+ ${s.liveTvAddEpgFull}",
+                    subtitle = s.liveTvAddEpgDesc,
+                    trailing = s.liveTvAddEpgShort,
                     icon = KelpIconType.TIMELINE_LIST,
                     onClick = { onOpenAddMode(LiveTvSourceType.EPG) },
                     modifier = Modifier.tvTrappedVerticalNav(3, requesters)
@@ -1675,9 +1684,9 @@ private fun TvLiveTvSourcesListPane(
             }
             item {
                 TvLiveSourceActionRow(
-                    title = "Obnovit všechny zdroje a EPG nyní",
-                    subtitle = if (liveTvState.isLoading) "Probíhá stahování playlistů a EPG..." else "Znovu stáhne kanály a televizní program ze všech uložených zdrojů",
-                    trailing = if (liveTvState.isLoading) "Načítání..." else "Obnovit",
+                    title = s.liveTvRefreshAllNow,
+                    subtitle = if (liveTvState.isLoading) s.liveTvDownloadingPlaylists else s.liveTvRefreshAllDesc,
+                    trailing = if (liveTvState.isLoading) s.commonLoadingEllipsis else s.commonRefresh,
                     icon = KelpIconType.REFRESH,
                     onClick = { controller.refreshAllLiveTvSources() },
                     modifier = Modifier.tvTrappedVerticalNav(4, requesters)
@@ -1696,13 +1705,13 @@ private fun TvLiveTvSourcesListPane(
                 val details = buildString {
                     append(src.url)
                     if (!src.username.isNullOrBlank()) {
-                        append(" • Uživatel: ${src.username}")
+                        append(s.liveTvUserTag(src.username!!))
                     }
                 }
                 TvLiveSourceActionRow(
                     title = "[$badge] ${src.name}",
                     subtitle = details,
-                    trailing = "Odebrat zdroj",
+                    trailing = s.liveTvRemoveSource,
                     icon = KelpIconType.TRASH,
                     onClick = { controller.removeLiveTvSource(src.id) },
                     modifier = Modifier.tvTrappedVerticalNav(5 + idx, requesters)
@@ -1729,6 +1738,7 @@ private fun TvLiveTvAddSourceForm(
     onSubmit: () -> Unit,
     onBack: () -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val itemCount = when (mode) {
         LiveTvSourceType.M3U -> 5
         LiveTvSourceType.XTREAM -> 6
@@ -1742,9 +1752,9 @@ private fun TvLiveTvAddSourceForm(
     }
 
     val title = when (mode) {
-        LiveTvSourceType.M3U -> "Přidat M3U / M3U8 playlist"
-        LiveTvSourceType.XTREAM -> "Připojit Xtream Codes server"
-        LiveTvSourceType.EPG -> "Přidat XMLTV EPG průvodce"
+        LiveTvSourceType.M3U -> s.liveTvAddM3uFull
+        LiveTvSourceType.XTREAM -> s.liveTvConnectXtreamFull
+        LiveTvSourceType.EPG -> s.liveTvAddEpgFull
     }
 
     Column(
@@ -1759,7 +1769,7 @@ private fun TvLiveTvAddSourceForm(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "Vyberte položku pro zadání textu a poté zvolte Uložit a načíst.",
+                text = s.liveTvFormInstructions,
                 color = Color(0xFF8E8E8E),
                 fontSize = 13.sp
             )
@@ -1771,9 +1781,9 @@ private fun TvLiveTvAddSourceForm(
         ) {
             item {
                 TvLiveSourceActionRow(
-                    title = "Zpět na seznam zdrojů",
-                    subtitle = "Zrušit přidávání zdroje",
-                    trailing = "Zpět",
+                    title = s.liveTvBackToSources,
+                    subtitle = s.liveTvCancelAddSource,
+                    trailing = s.commonBack,
                     icon = KelpIconType.ARROW_LEFT,
                     onClick = onBack,
                     modifier = Modifier.tvTrappedVerticalNav(0, requesters)
@@ -1782,9 +1792,9 @@ private fun TvLiveTvAddSourceForm(
 
             item {
                 TvLiveSourceActionRow(
-                    title = "Název zdroje",
-                    subtitle = "Vlastní pojmenování v seznamu zdrojů",
-                    trailing = draftName.ifBlank { "Nenastaveno" },
+                    title = s.liveTvSourceName,
+                    subtitle = s.liveTvSourceNameDesc,
+                    trailing = draftName.ifBlank { s.commonNotSet },
                     icon = KelpIconType.SLIDERS,
                     onClick = onEditName,
                     modifier = Modifier.tvTrappedVerticalNav(1, requesters)
@@ -1795,9 +1805,9 @@ private fun TvLiveTvAddSourceForm(
                 LiveTvSourceType.M3U -> {
                     item {
                         TvLiveSourceActionRow(
-                            title = "Adresa M3U / M3U8 playlistu",
-                            subtitle = "HTTP/HTTPS URL adresa playlistu",
-                            trailing = draftUrl.ifBlank { "Zadat URL..." },
+                            title = s.liveTvM3uUrlTitle,
+                            subtitle = s.liveTvM3uUrlDesc,
+                            trailing = draftUrl.ifBlank { s.liveTvEnterUrlPrompt },
                             icon = KelpIconType.LINK,
                             onClick = onEditUrl,
                             modifier = Modifier.tvTrappedVerticalNav(2, requesters)
@@ -1805,9 +1815,9 @@ private fun TvLiveTvAddSourceForm(
                     }
                     item {
                         TvLiveSourceActionRow(
-                            title = "Adresa XMLTV EPG (volitelné)",
-                            subtitle = "Pokud M3U obsahuje url-tvg v hlavičce, načte se EPG automaticky",
-                            trailing = draftEpgUrl.ifBlank { "Automaticky z M3U" },
+                            title = s.liveTvOptionalEpgTitle,
+                            subtitle = s.liveTvOptionalEpgShortDesc,
+                            trailing = draftEpgUrl.ifBlank { s.liveTvAutoFromM3u },
                             icon = KelpIconType.TIMELINE_LIST,
                             onClick = onEditEpgUrl,
                             modifier = Modifier.tvTrappedVerticalNav(3, requesters)
@@ -1815,9 +1825,9 @@ private fun TvLiveTvAddSourceForm(
                     }
                     item {
                         TvLiveSourceActionRow(
-                            title = "Uložit a načíst M3U playlist",
-                            subtitle = if (draftUrl.isBlank()) "Nejprve zadejte URL adresu M3U playlistu" else "Stáhne kanály a EPG průvodce",
-                            trailing = "Potvrdit",
+                            title = s.liveTvSaveAndLoadM3u,
+                            subtitle = if (draftUrl.isBlank()) s.liveTvEnterM3uUrlFirst else s.liveTvSaveAndLoadM3uDesc,
+                            trailing = s.commonConfirm,
                             icon = KelpIconType.CHECK,
                             onClick = onSubmit,
                             modifier = Modifier.tvTrappedVerticalNav(4, requesters)
@@ -1828,9 +1838,9 @@ private fun TvLiveTvAddSourceForm(
                 LiveTvSourceType.XTREAM -> {
                     item {
                         TvLiveSourceActionRow(
-                            title = "Adresa Xtream Codes serveru",
-                            subtitle = "Např. http://server.domain.tld:8080",
-                            trailing = draftUrl.ifBlank { "Zadat server URL..." },
+                            title = s.liveTvXtreamUrlTitle,
+                            subtitle = s.liveTvServerUrlExample,
+                            trailing = draftUrl.ifBlank { s.liveTvEnterServerUrlPrompt },
                             icon = KelpIconType.LINK,
                             onClick = onEditUrl,
                             modifier = Modifier.tvTrappedVerticalNav(2, requesters)
@@ -1838,9 +1848,9 @@ private fun TvLiveTvAddSourceForm(
                     }
                     item {
                         TvLiveSourceActionRow(
-                            title = "Uživatelské jméno",
-                            subtitle = "Přihlašovací jméno k Xtream účtu",
-                            trailing = draftUsername.ifBlank { "Zadat jméno..." },
+                            title = s.liveTvUsername,
+                            subtitle = s.liveTvUsernameDesc,
+                            trailing = draftUsername.ifBlank { s.liveTvEnterUsernamePrompt },
                             icon = KelpIconType.USER_PROFILE,
                             onClick = onEditUsername,
                             modifier = Modifier.tvTrappedVerticalNav(3, requesters)
@@ -1848,9 +1858,9 @@ private fun TvLiveTvAddSourceForm(
                     }
                     item {
                         TvLiveSourceActionRow(
-                            title = "Heslo",
-                            subtitle = "Přihlašovací heslo k Xtream účtu",
-                            trailing = if (draftPassword.isBlank()) "Zadat heslo..." else "•".repeat(draftPassword.length.coerceIn(4, 10)),
+                            title = s.liveTvPassword,
+                            subtitle = s.liveTvPasswordDesc,
+                            trailing = if (draftPassword.isBlank()) s.liveTvEnterPasswordPrompt else "•".repeat(draftPassword.length.coerceIn(4, 10)),
                             icon = KelpIconType.KEY,
                             onClick = onEditPassword,
                             modifier = Modifier.tvTrappedVerticalNav(4, requesters)
@@ -1859,9 +1869,9 @@ private fun TvLiveTvAddSourceForm(
                     item {
                         val ready = draftUrl.isNotBlank() && draftUsername.isNotBlank() && draftPassword.isNotBlank()
                         TvLiveSourceActionRow(
-                            title = "Připojit Xtream Codes server a načíst kanály + EPG",
-                            subtitle = if (!ready) "Vyplňte adresu serveru, uživatelské jméno i heslo" else "Načte živé TV kategorie, streamy, archiv i XMLTV EPG",
-                            trailing = "Připojit",
+                            title = s.liveTvConnectXtreamAndLoad,
+                            subtitle = if (!ready) s.liveTvFillXtreamFieldsFirst else s.liveTvConnectXtreamAndLoadDesc,
+                            trailing = s.commonConnect,
                             icon = KelpIconType.CHECK,
                             onClick = onSubmit,
                             modifier = Modifier.tvTrappedVerticalNav(5, requesters)
@@ -1872,9 +1882,9 @@ private fun TvLiveTvAddSourceForm(
                 LiveTvSourceType.EPG -> {
                     item {
                         TvLiveSourceActionRow(
-                            title = "Adresa XMLTV EPG souboru",
-                            subtitle = "HTTP/HTTPS odkaz na XMLTV televizní program",
-                            trailing = draftUrl.ifBlank { "Zadat EPG URL..." },
+                            title = s.liveTvEpgUrlTitle,
+                            subtitle = s.liveTvEpgUrlDesc,
+                            trailing = draftUrl.ifBlank { s.liveTvEnterEpgUrlPrompt },
                             icon = KelpIconType.TIMELINE_LIST,
                             onClick = onEditUrl,
                             modifier = Modifier.tvTrappedVerticalNav(2, requesters)
@@ -1882,9 +1892,9 @@ private fun TvLiveTvAddSourceForm(
                     }
                     item {
                         TvLiveSourceActionRow(
-                            title = "Uložit a načíst XMLTV EPG",
-                            subtitle = if (draftUrl.isBlank()) "Nejprve zadejte URL adresu XMLTV souboru" else "Spáruje pořady s kanály podle tvg-id i názvu stanice",
-                            trailing = "Potvrdit",
+                            title = s.liveTvSaveAndLoadEpg,
+                            subtitle = if (draftUrl.isBlank()) s.liveTvEnterEpgUrlFirst else s.liveTvSaveAndLoadEpgDesc,
+                            trailing = s.commonConfirm,
                             icon = KelpIconType.CHECK,
                             onClick = onSubmit,
                             modifier = Modifier.tvTrappedVerticalNav(3, requesters)
@@ -1969,6 +1979,7 @@ private fun TvLiveTvOskInputPane(
     onCancel: () -> Unit,
     onSubmit: (String) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     var textValue by remember(request) { mutableStateOf(request.initialValue) }
     var isUpperCase by remember { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
@@ -2034,7 +2045,7 @@ private fun TvLiveTvOskInputPane(
             ) {
                 if (textValue.isEmpty()) {
                     Text(
-                        text = "Pište na klávesnici, vložte přes Ctrl+V nebo vyberte znaky níže...",
+                        text = s.keyboardHintDesktop,
                         color = Color(0xFF6E6E6E),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Medium,
@@ -2150,19 +2161,19 @@ private fun TvLiveTvOskInputPane(
 
         val actionRows = listOf(
             listOf(
-                (if (isUpperCase) "a–z Malá" else "A–Z Velká") to { isUpperCase = !isUpperCase },
-                "Vložit (Ctrl+V)" to {
+                (if (isUpperCase) s.keyboardLowercase else s.keyboardUppercase) to { isUpperCase = !isUpperCase },
+                s.commonPasteCtrlV to {
                     val pasted = clipboardManager.getText()?.text.orEmpty()
                     if (pasted.isNotEmpty()) {
                         textValue += pasted.trim()
                     }
                 },
-                "⌫ Smazat znak" to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
+                s.keyboardDeleteCharWithGlyph to { if (textValue.isNotEmpty()) textValue = textValue.dropLast(1) }
             ),
             listOf(
-                "Vymazat vše" to { textValue = "" },
-                "Potvrdit" to { onSubmit(textValue) },
-                "Zrušit" to onCancel
+                s.commonClearAll to { textValue = "" },
+                s.commonConfirm to { onSubmit(textValue) },
+                s.commonCancel to onCancel
             )
         )
 

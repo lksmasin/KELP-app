@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.EpgProgram
 import page.kelp.core.model.LiveChannel
 import page.kelp.core.model.LiveTvSourceType
@@ -53,6 +54,7 @@ import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpAsyncImage
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.LiveTvViewState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,16 +69,17 @@ fun MobileLiveTvScreen(
     controller: KelpAppController,
     layoutClass: MobileLayoutClass
 ) {
+    val s = LocalKelpStrings.current
     val liveState by controller.liveTvState.collectAsState()
     var showSourcesSheet by remember { mutableStateOf(false) }
     var addMode by remember { mutableStateOf(LiveSourceAddMode.NONE) }
     var selectedChannelForEpg by remember { mutableStateOf<LiveChannel?>(null) }
 
     val groups = remember(liveState.channels) {
-        listOf("Všechny kanály") + liveState.channels.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
+        listOf(LiveTvViewState.ALL_CHANNELS_GROUP) + liveState.channels.mapNotNull { it.group?.takeIf { g -> g.isNotBlank() } }.distinct()
     }
     val visibleChannels = remember(liveState.channels, liveState.selectedGroup) {
-        if (liveState.selectedGroup == "Všechny kanály") liveState.channels
+        if (liveState.selectedGroup == LiveTvViewState.ALL_CHANNELS_GROUP) liveState.channels
         else liveState.channels.filter { it.group == liveState.selectedGroup }
     }
 
@@ -97,7 +100,7 @@ fun MobileLiveTvScreen(
         ) {
             item(key = "ltv_sources_btn") {
                 MobilePill(
-                    text = "Zdroje (${liveState.sources.size})",
+                    text = s.liveTvSourcesButton(liveState.sources.size),
                     selected = false,
                     icon = KelpIconType.SLIDERS,
                     onClick = {
@@ -109,7 +112,7 @@ fun MobileLiveTvScreen(
             if (liveState.sources.isNotEmpty()) {
                 item(key = "ltv_refresh_btn") {
                     MobilePill(
-                        text = if (liveState.isLoading) "Načítám…" else "Obnovit",
+                        text = if (liveState.isLoading) s.commonLoadingEllipsis else s.commonRefresh,
                         selected = false,
                         icon = KelpIconType.REFRESH,
                         onClick = { controller.refreshAllLiveTvSources() }
@@ -118,7 +121,7 @@ fun MobileLiveTvScreen(
             }
             items(groups, key = { "ltv_grp_$it" }) { group ->
                 MobilePill(
-                    text = group,
+                    text = if (group == LiveTvViewState.ALL_CHANNELS_GROUP) s.liveTvAllChannels else group,
                     selected = liveState.selectedGroup == group,
                     onClick = { controller.selectLiveTvGroup(group) }
                 )
@@ -140,23 +143,22 @@ fun MobileLiveTvScreen(
                 ) {
                     if (liveState.isLoading) {
                         CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
-                        Text("Načítání kanálů a EPG…", color = MobilePalette.TextSecondary, fontSize = 14.sp)
+                        Text(s.liveTvLoadingShort, color = MobilePalette.TextSecondary, fontSize = 14.sp)
                     } else {
                         KelpIcon(icon = KelpIconType.LIVE_TV, color = MobilePalette.TextMuted, size = 36.dp)
                         Text(
-                            text = "Žádné zdroje Živé TV",
+                            text = s.liveTvNoSourcesYet,
                             color = Color.White,
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = liveState.errorMessage
-                                ?: "Přidejte vlastní M3U playlist, účet Xtream Codes nebo XMLTV EPG průvodce.",
+                            text = liveState.errorMessage ?: s.liveTvEmptyMobilePrompt,
                             color = MobilePalette.TextSecondary,
                             fontSize = 13.sp
                         )
                         MobilePrimaryButton(
-                            text = "Přidat M3U playlist",
+                            text = s.liveTvAddM3uBtn,
                             icon = KelpIconType.PLUS,
                             onClick = {
                                 addMode = LiveSourceAddMode.M3U
@@ -165,7 +167,7 @@ fun MobileLiveTvScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         MobileSecondaryButton(
-                            text = "Připojit Xtream Codes",
+                            text = s.liveTvConnectXtreamBtn,
                             icon = KelpIconType.LINK,
                             onClick = {
                                 addMode = LiveSourceAddMode.XTREAM
@@ -174,7 +176,7 @@ fun MobileLiveTvScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         MobileSecondaryButton(
-                            text = "Přidat EPG (XMLTV)",
+                            text = s.liveTvAddEpgBtn,
                             icon = KelpIconType.TIMELINE_LIST,
                             onClick = {
                                 addMode = LiveSourceAddMode.EPG
@@ -269,12 +271,12 @@ fun MobileLiveTvScreen(
                                             .background(Color.White.copy(alpha = 0.14f))
                                             .padding(horizontal = 5.dp, vertical = 1.dp)
                                     ) {
-                                        Text("ARCHIV", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        Text(s.liveTvArchiveBadge, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
                             Text(
-                                text = currentProg?.title ?: (channel.group ?: "Živé vysílání"),
+                                text = currentProg?.title ?: (channel.group ?: s.liveTvLiveBroadcast),
                                 color = MobilePalette.TextSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -337,7 +339,7 @@ fun MobileLiveTvScreen(
             ) {
                 Text(ch.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 MobilePrimaryButton(
-                    text = "Spustit živě",
+                    text = s.liveTvStartLive,
                     icon = KelpIconType.PLAY,
                     onClick = {
                         selectedChannelForEpg = null
@@ -348,7 +350,7 @@ fun MobileLiveTvScreen(
                 HorizontalDivider(color = MobilePalette.Divider)
                 if (programs.isEmpty()) {
                     Text(
-                        text = "Pro tento kanál není k dispozici EPG program.",
+                        text = s.liveTvNoEpgForChannelShort,
                         color = MobilePalette.TextSecondary,
                         fontSize = 13.sp
                     )
@@ -404,7 +406,7 @@ fun MobileLiveTvScreen(
                                     }
                                 }
                                 if (canPlayArchive) {
-                                    Text("ARCHIV", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text(s.liveTvArchiveBadge, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -440,10 +442,10 @@ fun MobileLiveTvScreen(
             ) {
                 Text(
                     text = when (addMode) {
-                        LiveSourceAddMode.NONE -> "Zdroje Živé TV"
-                        LiveSourceAddMode.M3U -> "Přidat M3U playlist"
-                        LiveSourceAddMode.XTREAM -> "Připojit Xtream Codes"
-                        LiveSourceAddMode.EPG -> "Přidat EPG (XMLTV)"
+                        LiveSourceAddMode.NONE -> s.liveTvSourcesSheetTitle
+                        LiveSourceAddMode.M3U -> s.liveTvAddM3uBtn
+                        LiveSourceAddMode.XTREAM -> s.liveTvConnectXtreamBtn
+                        LiveSourceAddMode.EPG -> s.liveTvAddEpgBtn
                     },
                     color = Color.White,
                     fontSize = 19.sp,
@@ -452,7 +454,7 @@ fun MobileLiveTvScreen(
 
                 if (addMode == LiveSourceAddMode.NONE) {
                     if (liveState.sources.isEmpty()) {
-                        Text("Zatím nejsou přidány žádné zdroje.", color = MobilePalette.TextSecondary, fontSize = 13.sp)
+                        Text(s.liveTvNoSourcesAdded, color = MobilePalette.TextSecondary, fontSize = 13.sp)
                     } else {
                         liveState.sources.forEach { src ->
                             MobileSheetActionRow(
@@ -466,19 +468,19 @@ fun MobileLiveTvScreen(
                     }
                     HorizontalDivider(color = MobilePalette.Divider)
                     MobileSecondaryButton(
-                        text = "Přidat M3U playlist",
+                        text = s.liveTvAddM3uBtn,
                         icon = KelpIconType.PLUS,
                         onClick = { addMode = LiveSourceAddMode.M3U },
                         modifier = Modifier.fillMaxWidth()
                     )
                     MobileSecondaryButton(
-                        text = "Připojit Xtream Codes",
+                        text = s.liveTvConnectXtreamBtn,
                         icon = KelpIconType.LINK,
                         onClick = { addMode = LiveSourceAddMode.XTREAM },
                         modifier = Modifier.fillMaxWidth()
                     )
                     MobileSecondaryButton(
-                        text = "Přidat XMLTV EPG",
+                        text = s.liveTvAddEpgBtn,
                         icon = KelpIconType.TIMELINE_LIST,
                         onClick = { addMode = LiveSourceAddMode.EPG },
                         modifier = Modifier.fillMaxWidth()
@@ -487,12 +489,12 @@ fun MobileLiveTvScreen(
                     MobileTextFieldBox(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        placeholder = "Název zdroje (volitelné)…"
+                        placeholder = s.liveTvSourceNameOptional
                     )
                     MobileTextFieldBox(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        placeholder = if (addMode == LiveSourceAddMode.XTREAM) "URL serveru (https://…)" else "URL adresa (https://…)",
+                        placeholder = if (addMode == LiveSourceAddMode.XTREAM) s.liveTvServerUrlPlaceholder else s.liveTvUrlPlaceholder,
                         trailing = {
                             Box(
                                 modifier = Modifier
@@ -503,7 +505,7 @@ fun MobileLiveTvScreen(
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Text("Vložit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(s.commonPaste, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     )
@@ -511,23 +513,23 @@ fun MobileLiveTvScreen(
                         MobileTextFieldBox(
                             value = userInput,
                             onValueChange = { userInput = it },
-                            placeholder = "Uživatelské jméno"
+                            placeholder = s.liveTvUsername
                         )
                         MobileTextFieldBox(
                             value = passInput,
                             onValueChange = { passInput = it },
-                            placeholder = "Heslo",
+                            placeholder = s.liveTvPassword,
                             isSecret = true
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         MobileSecondaryButton(
-                            text = "Zpět",
+                            text = s.commonBack,
                             onClick = { addMode = LiveSourceAddMode.NONE },
                             modifier = Modifier.weight(1f)
                         )
                         MobilePrimaryButton(
-                            text = "Uložit",
+                            text = s.commonSave,
                             icon = KelpIconType.CHECK,
                             onClick = {
                                 when (addMode) {

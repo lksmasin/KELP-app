@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.ui.KelpAppController
@@ -50,10 +51,10 @@ import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import kotlin.math.roundToInt
 
-private enum class MobileSearchFilter(val label: String) {
-    ALL("Vše"),
-    MOVIES("Filmy"),
-    SERIES("Seriály")
+private enum class MobileSearchFilter {
+    ALL,
+    MOVIES,
+    SERIES
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -63,6 +64,7 @@ fun MobileSearchScreen(
     layoutClass: MobileLayoutClass,
     onOpenMedia: (MediaSummary) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val searchState by controller.searchState.collectAsState()
     var query by rememberSaveable { mutableStateOf(searchState.query) }
     var filter by rememberSaveable { mutableStateOf(MobileSearchFilter.ALL) }
@@ -107,7 +109,7 @@ fun MobileSearchScreen(
             Box(modifier = Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Hledejte filmy nebo seriály…",
+                        text = s.searchPlaceholder,
                         color = MobilePalette.TextMuted,
                         fontSize = 15.sp
                     )
@@ -159,17 +161,17 @@ fun MobileSearchScreen(
             val movieCount = searchState.mediaResults.count { it.type == MediaType.MOVIE }
             val seriesCount = searchState.mediaResults.count { it.type == MediaType.SERIES }
             MobilePill(
-                text = if (query.isNotBlank()) "Vše (${searchState.mediaResults.size})" else "Vše",
+                text = if (query.isNotBlank()) s.searchAllCount(searchState.mediaResults.size) else s.commonAll,
                 selected = filter == MobileSearchFilter.ALL,
                 onClick = { filter = MobileSearchFilter.ALL }
             )
             MobilePill(
-                text = if (query.isNotBlank()) "Filmy ($movieCount)" else "Filmy",
+                text = if (query.isNotBlank()) s.searchMoviesCount(movieCount) else s.mediaMovies,
                 selected = filter == MobileSearchFilter.MOVIES,
                 onClick = { filter = MobileSearchFilter.MOVIES }
             )
             MobilePill(
-                text = if (query.isNotBlank()) "Seriály ($seriesCount)" else "Seriály",
+                text = if (query.isNotBlank()) s.searchSeriesCount(seriesCount) else s.mediaSeriesPlural,
                 selected = filter == MobileSearchFilter.SERIES,
                 onClick = { filter = MobileSearchFilter.SERIES }
             )
@@ -184,13 +186,13 @@ fun MobileSearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Nedávná vyhledávání",
+                        text = s.searchRecentSearches,
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Vymazat",
+                        text = s.commonClear,
                         color = MobilePalette.TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -226,7 +228,7 @@ fun MobileSearchScreen(
                     ) {
                         KelpIcon(icon = KelpIconType.SEARCH, color = MobilePalette.TextMuted, size = 32.dp)
                         Text(
-                            text = "Zadejte název filmu nebo seriálu",
+                            text = s.searchEnterTitlePrompt,
                             color = MobilePalette.TextSecondary,
                             fontSize = 14.sp
                         )
@@ -239,7 +241,7 @@ fun MobileSearchScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Pro dotaz „$query“ nebylo nic nalezeno.",
+                    text = s.searchNoResultsForQuery(query),
                     color = MobilePalette.TextSecondary,
                     fontSize = 14.sp
                 )
@@ -262,8 +264,8 @@ fun MobileSearchScreen(
                     key = { idx, item -> "msearch_${item.type.name}_${item.id}_$idx" }
                 ) { _, item ->
                     val badge = if (item.voteAverage > 0.0) {
-                        "${(item.voteAverage * 10.0).roundToInt()} %"
-                    } else if (item.type == MediaType.SERIES) "SERIÁL" else "FILM"
+                        s.ratingPercent((item.voteAverage * 10.0).roundToInt())
+                    } else if (item.type == MediaType.SERIES) s.mediaSeriesBadge else s.mediaMovieBadge
                     MobilePosterCard(
                         summary = item,
                         httpClient = controller.httpClient,

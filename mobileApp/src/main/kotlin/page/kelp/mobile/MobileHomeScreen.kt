@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
+import page.kelp.core.i18n.KelpStrings
+import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.UpNextItem
@@ -56,10 +58,16 @@ import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import kotlin.math.roundToInt
 
-private enum class MobileHomeCategoryFilter(val label: String) {
-    ALL("Vše"),
-    MOVIES("Filmy"),
-    SERIES("Seriály")
+private enum class MobileHomeCategoryFilter {
+    ALL,
+    MOVIES,
+    SERIES;
+
+    fun localizedLabel(s: KelpStrings): String = when (this) {
+        ALL -> s.commonAll
+        MOVIES -> s.mediaMovies
+        SERIES -> s.mediaSeriesPlural
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,6 +78,7 @@ fun MobileHomeScreen(
     onOpenMedia: (MediaSummary) -> Unit,
     onPlayUpNext: (UpNextItem) -> Unit
 ) {
+    val s = LocalKelpStrings.current
     val feed by controller.discoveryFeed.collectAsState()
     val offlineDownloads by controller.offlineDownloads.collectAsState()
     val watchedItems by controller.storage.watchedItems.collectAsState()
@@ -110,28 +119,28 @@ fun MobileHomeScreen(
         }
     }
 
-    val catalogRows: List<Pair<String, List<MediaSummary>>> = remember(feed, filter) {
+    val catalogRows: List<Pair<String, List<MediaSummary>>> = remember(feed, filter, s) {
         when (filter) {
             MobileHomeCategoryFilter.ALL -> listOf(
-                "Trendy tohoto týdne" to feed.trending,
-                "Dnešní výběr pro vás" to feed.recommended,
-                "Populární filmy" to feed.popularMovies,
-                "Populární seriály" to feed.popularTv,
-                "Právě přidané novinky" to feed.newlyAddedFromCatalogs,
-                "Nejlépe hodnocené filmy" to feed.topRatedMovies,
-                "Nejlépe hodnocené seriály" to feed.topRatedTv
+                s.homeRowTrendingWeek to feed.trending,
+                s.homeRowTodaySelection to feed.recommended,
+                s.homeRowPopularMovies to feed.popularMovies,
+                s.homeRowPopularSeries to feed.popularTv,
+                s.homeRowNewlyAdded to feed.newlyAddedFromCatalogs,
+                s.homeRowTopRatedMovies to feed.topRatedMovies,
+                s.homeRowTopRatedSeries to feed.topRatedTv
             )
             MobileHomeCategoryFilter.MOVIES -> listOf(
-                "Právě v kinech a novinky" to feed.nowPlayingMovies,
-                "Populární filmy" to feed.popularMovies,
-                "Nejlépe hodnocené filmy" to feed.topRatedMovies,
-                "Trendy filmy" to feed.trending.filter { it.type == MediaType.MOVIE }
+                s.homeRowNowInTheaters to feed.nowPlayingMovies,
+                s.homeRowPopularMovies to feed.popularMovies,
+                s.homeRowTopRatedMovies to feed.topRatedMovies,
+                s.homeRowTrendingMovies to feed.trending.filter { it.type == MediaType.MOVIE }
             )
             MobileHomeCategoryFilter.SERIES -> listOf(
-                "Právě vysílané seriály" to feed.onTheAirTv,
-                "Populární seriály" to feed.popularTv,
-                "Nejlépe hodnocené seriály" to feed.topRatedTv,
-                "Trendy seriály" to feed.trending.filter { it.type == MediaType.SERIES }
+                s.homeRowOnTheAirSeries to feed.onTheAirTv,
+                s.homeRowPopularSeries to feed.popularTv,
+                s.homeRowTopRatedSeries to feed.topRatedTv,
+                s.homeRowTrendingSeries to feed.trending.filter { it.type == MediaType.SERIES }
             )
         }.map { (title, items) ->
             title to items.distinctBy { "${it.type.name}_${it.id}" }
@@ -166,7 +175,7 @@ fun MobileHomeScreen(
                 ) {
                     MobileHomeCategoryFilter.entries.forEach { cat ->
                         MobilePill(
-                            text = cat.label,
+                            text = cat.localizedLabel(s),
                             selected = filter == cat,
                             onClick = { filter = cat }
                         )
@@ -195,7 +204,7 @@ fun MobileHomeScreen(
                 item(key = "row_up_next") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Pokračovat ve sledování",
+                            text = s.homeRowContinueWatching,
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
@@ -253,7 +262,7 @@ fun MobileHomeScreen(
                                     summary = media,
                                     httpClient = controller.httpClient,
                                     onClick = { onOpenMedia(media) },
-                                    topLeftBadge = if (isOffline) "OFFLINE" else null,
+                                    topLeftBadge = if (isOffline) s.mediaOfflineBadge else null,
                                     topRightBadge = ratingBadge,
                                     modifier = Modifier.width(posterWidth)
                                 )
@@ -277,6 +286,7 @@ private fun MobileHeroSpotlightCard(
     isFavorite: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKelpStrings.current
     val shape = RoundedCornerShape(14.dp)
     val aspect = if (isTablet) 16f / 7.5f else 4f / 4.8f
 
@@ -349,10 +359,10 @@ private fun MobileHeroSpotlightCard(
             }
 
             val metaParts = buildList {
-                add(if (item.type == MediaType.SERIES) "Seriál" else "Film")
+                add(if (item.type == MediaType.SERIES) s.mediaSeries else s.mediaMovie)
                 if (item.year.isNotBlank()) add(item.year)
                 if (item.genres.isNotEmpty()) add(item.genres.take(2).joinToString(", "))
-                if (item.voteAverage > 0.0) add("${(item.voteAverage * 10.0).roundToInt()} %")
+                if (item.voteAverage > 0.0) add(s.ratingPercent((item.voteAverage * 10.0).roundToInt()))
             }
             Text(
                 text = metaParts.joinToString("  •  "),
@@ -379,14 +389,14 @@ private fun MobileHeroSpotlightCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MobilePrimaryButton(
-                    text = "Otevřít a přehrát",
+                    text = s.homeOpenAndPlay,
                     icon = KelpIconType.PLAY,
                     onClick = onPlayOrOpen,
                     modifier = Modifier.weight(1f),
                     height = 42.dp
                 )
                 MobileSecondaryButton(
-                    text = if (isFavorite) "V Oblíbených" else "Oblíbené",
+                    text = if (isFavorite) s.homeInFavorites else s.homeFavorites,
                     icon = if (isFavorite) KelpIconType.CHECK else KelpIconType.PLUS,
                     onClick = onToggleFavorite,
                     height = 42.dp
