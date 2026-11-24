@@ -22,6 +22,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -38,8 +39,11 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.metadata.Chapter
+import androidx.media3.extractor.metadata.id3.ChapterFrame
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +76,12 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var isTvEpisodeMode: Boolean = false
+    private var rawExternalChapters: List<VideoChapter> = emptyList()
+    private var containerChapters: List<VideoChapter> = emptyList()
+    private var detectedVideoFrameRate: Float = 0f
+    private var lastResolvedDurationSec: Double = -1.0
+    private var lastResolvedFps: Float = -1f
+    private var chaptersDirty: Boolean = false
 
     // Decoder resilience state: tracks broken codecs (such as c2.goldfish.hevc.decoder on emulator)
     // and automatically falls back to software decoders (c2.android.* / OMX.google.*).
@@ -89,7 +99,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             if (player != null) {
                 syncPlayerState(player)
                 if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) {
-                    mainHandler.postDelayed(this, 500L)
+                    mainHandler.postDelayed(this, 350L)
                 }
             }
         }
@@ -213,6 +223,18 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
                     override fun onTracksChanged(tracks: Tracks) {
                         updateTrackLists(player, tracks)
+                    }
+
+                    override fun onMetadata(metadata: Metadata) {
+                        val extracted = extractChaptersFromMetadata(
+                            listOf(metadata),
+                            durationMs = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                        )
+                        if (extracted.isNotEmpty() && extracted != containerChapters) {
+                            containerChapters = extracted
+                            chaptersDirty = true
+                            syncPlayerState(player)
+                        }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -351,10 +373,6 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         chapters: List<VideoChapter>,
         isTvEpisode: Boolean
     ) {
-        isTvEpisodeMode = isTvEpisode
-        loadedCues = emptyList()
-        decoderRetryCount = 0
-
         val validExternalSubs = externalSubtitles.filter { sub ->
             sub.url.startsWith("http://", ignoreCase = true) ||
                 sub.url.startsWith("https://", ignoreCase = true) ||
@@ -375,35 +393,45 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         }
 
         val trimmedUrl = url.trim()
-        lastOpenUrl = trimmedUrl
-        lastOpenHeaders = headers
-        lastOpenSubs = validExternalSubs
-        lastOpenChapters = chapters
-
-        if (trimmedUrl.isBlank()) {
-            _state.value = PlayerState(
-                isPlaying = false,
-                isBuffering = false,
-                errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveStreamCheckSettings
-            )
-            return
-        }
-
-        _state.value = PlayerState(
-            isPlaying = false,
-            isBuffering = true,
-            positionMs = startPositionMs,
-            subtitleTracks = mappedSubs,
-            chapters = chapters,
-            activeIntroChapter = ChapterDetector.findActiveIntroChapter(
-                chapters = chapters,
-                currentPositionSeconds = startPositionMs / 1000.0,
-                isTvEpisode = isTvEpisode
-            ),
-            errorMessage = null
-        )
 
         withContext(Dispatchers.Main.immediate) {
+            isTvEpisodeMode = isTvEpisode
+            loadedCues = emptyList()
+            decoderRetryCount = 0
+            rawExternalChapters = chapters
+            containerChapters = emptyList()
+            detectedVideoFrameRate = 0f
+            lastResolvedDurationSec = -1.0
+            lastResolvedFps = -1f
+            chaptersDirty = true
+            lastOpenUrl = trimmedUrl
+            lastOpenHeaders = headers
+            lastOpenSubs = validExternalSubs
+            lastOpenChapters = chapters
+
+            if (trimmedUrl.isBlank()) {
+                _state.value = PlayerState(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveStreamCheckSettings
+                )
+                return@withContext
+            }
+
+            _state.value = PlayerState(
+                isPlaying = false,
+                isBuffering = true,
+                positionMs = startPositionMs,
+                subtitleTracks = mappedSubs,
+                chapters = chapters,
+                activeIntroChapter = ChapterDetector.findActiveIntroChapter(
+                    chapters = chapters,
+                    currentPositionSeconds = startPositionMs / 1000.0,
+                    isTvEpisode = isTvEpisode
+                ),
+                errorMessage = null
+            )
+
             prepareAndPlayOnMain(
                 url = trimmedUrl,
                 headers = headers,
@@ -414,19 +442,24 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     }
 
     override fun setExternalChapters(chapters: List<VideoChapter>) {
-        lastOpenChapters = chapters
-        val cur = _state.value
-        val merged = ChapterDetector.mergeChapters(chapters, cur.chapters)
-        val sec = cur.positionMs / 1000.0
-        val durSec = cur.durationMs / 1000.0
-        val intro = ChapterDetector.findActiveIntroChapter(merged, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(merged, durSec, isTvEpisodeMode)
-        val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
-        _state.value = cur.copy(
-            chapters = merged,
-            activeIntroChapter = intro,
-            showUpNextPrompt = showUpNext
-        )
+        runOnMain {
+            if (lastOpenUrl.isBlank()) return@runOnMain
+            lastOpenChapters = chapters
+            rawExternalChapters = chapters
+            chaptersDirty = true
+            val cur = _state.value
+            val sec = cur.positionMs / 1000.0
+            val durSec = cur.durationMs / 1000.0
+            val resolved = resolveChaptersIfNeeded(cur.chapters, durSec)
+            val intro = ChapterDetector.findActiveIntroChapter(resolved, sec, isTvEpisodeMode)
+            val outroStart = ChapterDetector.findOutroStartSeconds(resolved, durSec, isTvEpisodeMode)
+            val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
+            _state.value = cur.copy(
+                chapters = resolved,
+                activeIntroChapter = intro,
+                showUpNextPrompt = showUpNext
+            )
+        }
     }
 
     override fun play() {
@@ -460,6 +493,12 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             lastOpenHeaders = emptyMap()
             lastOpenSubs = emptyList()
             lastOpenChapters = emptyList()
+            rawExternalChapters = emptyList()
+            containerChapters = emptyList()
+            detectedVideoFrameRate = 0f
+            lastResolvedDurationSec = -1.0
+            lastResolvedFps = -1f
+            chaptersDirty = false
             _state.value = PlayerState()
         }
     }
@@ -592,15 +631,81 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         }
     }
 
+    private fun resolveChaptersIfNeeded(currentChapters: List<VideoChapter>, durationSec: Double): List<VideoChapter> {
+        val durChanged = durationSec > 0.0 && abs(durationSec - lastResolvedDurationSec) >= 0.5
+        val fpsChanged = detectedVideoFrameRate > 0f && abs(detectedVideoFrameRate - lastResolvedFps) >= 0.05f
+        if (!chaptersDirty && !durChanged && !fpsChanged) {
+            return currentChapters
+        }
+        chaptersDirty = false
+        if (durationSec > 0.0) {
+            lastResolvedDurationSec = durationSec
+        }
+        if (detectedVideoFrameRate > 0f) {
+            lastResolvedFps = detectedVideoFrameRate
+        }
+        return ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = rawExternalChapters,
+            containerChapters = containerChapters,
+            totalDurationSeconds = durationSec,
+            videoFrameRate = detectedVideoFrameRate
+        )
+    }
+
+    private fun extractChaptersFromMetadata(
+        metadataList: List<Metadata>,
+        durationMs: Long
+    ): List<VideoChapter> {
+        val raw = mutableListOf<Triple<String, Double, Double?>>()
+        for (meta in metadataList) {
+            for (i in 0 until meta.length()) {
+                when (val entry = meta.get(i)) {
+                    is Chapter -> {
+                        if (entry.isHidden) continue
+                        val startMs = entry.startTimeMs
+                        if (startMs < 0L) continue
+                        val endMs = entry.endTimeMs.takeIf { it > startMs && it != C.TIME_UNSET }
+                        val title = entry.title?.value?.trim().orEmpty()
+                        raw.add(Triple(title, startMs / 1000.0, endMs?.div(1000.0)))
+                    }
+                    is ChapterFrame -> {
+                        val startMs = entry.startTimeMs.toLong()
+                        if (startMs < 0L) continue
+                        val endMs = entry.endTimeMs.toLong().takeIf { it > startMs }
+                        val title = entry.chapterId.trim()
+                        raw.add(Triple(title, startMs / 1000.0, endMs?.div(1000.0)))
+                    }
+                }
+            }
+        }
+        if (raw.isEmpty()) return emptyList()
+        val sorted = raw.sortedBy { it.second }.distinctBy { (it.second * 10.0).toLong() }
+        val durSec = durationMs.takeIf { it > 0L }?.div(1000.0)
+        return sorted.mapIndexed { idx, (rawTitle, startSec, explicitEnd) ->
+            val fallbackTitle = page.kelp.core.i18n.KelpI18n.current.playerChapterNumber(idx + 1)
+            val resolvedEnd = explicitEnd ?: sorted.getOrNull(idx + 1)?.second ?: durSec
+            VideoChapter(
+                title = rawTitle.ifBlank { fallbackTitle },
+                startSeconds = startSec,
+                endSeconds = resolvedEnd
+            )
+        }
+    }
+
     private fun syncPlayerState(player: ExoPlayer) {
         val cur = _state.value
         val pos = player.currentPosition.coerceAtLeast(0L)
         val dur = player.duration.takeIf { it > 0L } ?: cur.durationMs
+        val videoFps = player.videoFormat?.frameRate ?: 0f
+        if (videoFps > 1f && abs(videoFps - detectedVideoFrameRate) >= 0.05f) {
+            detectedVideoFrameRate = videoFps
+        }
         val isCompleted = player.playbackState == Player.STATE_ENDED
         val sec = pos / 1000.0
         val durSec = dur / 1000.0
-        val intro = ChapterDetector.findActiveIntroChapter(cur.chapters, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(cur.chapters, durSec, isTvEpisodeMode)
+        val effectiveChapters = resolveChaptersIfNeeded(cur.chapters, durSec)
+        val intro = ChapterDetector.findActiveIntroChapter(effectiveChapters, sec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
         val showUpNext = isTvEpisodeMode && (isCompleted || (outroStart != null && sec >= outroStart))
         val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
             SubtitleParser.findActiveSubtitleText(loadedCues, pos)
@@ -613,6 +718,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             isCompleted = isCompleted,
             positionMs = pos,
             durationMs = dur,
+            chapters = effectiveChapters,
             activeIntroChapter = intro,
             showUpNextPrompt = showUpNext,
             activeSubtitleText = activeCue
@@ -623,8 +729,9 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         val cur = _state.value
         val sec = positionMs / 1000.0
         val durSec = cur.durationMs / 1000.0
-        val intro = ChapterDetector.findActiveIntroChapter(cur.chapters, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(cur.chapters, durSec, isTvEpisodeMode)
+        val effectiveChapters = resolveChaptersIfNeeded(cur.chapters, durSec)
+        val intro = ChapterDetector.findActiveIntroChapter(effectiveChapters, sec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
         val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
         val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
             SubtitleParser.findActiveSubtitleText(loadedCues, positionMs)
@@ -633,6 +740,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         }
         _state.value = cur.copy(
             positionMs = positionMs,
+            chapters = effectiveChapters,
             activeIntroChapter = intro,
             showUpNextPrompt = showUpNext,
             activeSubtitleText = activeCue
@@ -642,16 +750,21 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     private fun updateTrackLists(player: ExoPlayer, tracks: Tracks) {
         val audios = mutableListOf<AudioTrackInfo>()
         val subs = mutableListOf<SubtitleTrackInfo>()
+        val collectedMeta = mutableListOf<Metadata>()
         var selectedAudio = _state.value.selectedAudioIndex
         var selectedSub = _state.value.selectedSubtitleIndex
 
         for (trackGroup in tracks.groups) {
             val group = trackGroup.mediaTrackGroup
+            for (i in 0 until group.length) {
+                group.getFormat(i).metadata?.let { collectedMeta.add(it) }
+            }
             when (trackGroup.type) {
                 C.TRACK_TYPE_VIDEO -> {
                     if (group.length > 0) {
                         val fmt = group.getFormat(0)
-                        if (fmt.frameRate > 0f) {
+                        if (fmt.frameRate > 1f) {
+                            detectedVideoFrameRate = fmt.frameRate
                             applySurfaceFrameRate(fmt.frameRate)
                         }
                     }
@@ -701,12 +814,32 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             }
         }
 
-        _state.value = _state.value.copy(
+        val durMs = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+        if (collectedMeta.isNotEmpty()) {
+            val extracted = extractChaptersFromMetadata(collectedMeta, durMs)
+            if (extracted.isNotEmpty() && extracted != containerChapters) {
+                containerChapters = extracted
+                chaptersDirty = true
+            }
+        }
+
+        val cur = _state.value
+        val durSec = durMs / 1000.0
+        val posSec = player.currentPosition.coerceAtLeast(0L) / 1000.0
+        val effectiveChapters = resolveChaptersIfNeeded(cur.chapters, durSec)
+        val intro = ChapterDetector.findActiveIntroChapter(effectiveChapters, posSec, isTvEpisodeMode)
+        val outroStart = ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
+        val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && posSec >= outroStart))
+
+        _state.value = cur.copy(
             audioTracks = audios,
-            subtitleTracks = if (subs.isNotEmpty()) subs else _state.value.subtitleTracks,
+            subtitleTracks = if (subs.isNotEmpty()) subs else cur.subtitleTracks,
             selectedAudioIndex = selectedAudio.coerceAtLeast(0),
             selectedSubtitleIndex = selectedSub,
-            durationMs = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+            durationMs = durMs,
+            chapters = effectiveChapters,
+            activeIntroChapter = intro,
+            showUpNextPrompt = showUpNext
         )
     }
 }

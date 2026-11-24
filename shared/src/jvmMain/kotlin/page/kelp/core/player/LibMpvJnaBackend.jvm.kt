@@ -25,6 +25,7 @@ import com.sun.jna.StringArray
 import com.sun.jna.ptr.PointerByReference
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -292,10 +293,18 @@ class LibMpvJnaBackend(
     private var composeFrameBitmaps: Array<ImageBitmap>? = null
     private var activeFrameBufferIndex: Int = 0
 
+    private val chapterStateLock = Any()
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var externalSubTracks: List<SubtitleTrackInfo> = emptyList()
     private var externalChapters: List<VideoChapter> = emptyList()
     private var containerChapters: List<VideoChapter> = emptyList()
+    @Volatile
+    private var detectedVideoFrameRate: Float = 0f
+    @Volatile
+    private var hasRealDuration: Boolean = false
+    private var lastResolvedDurationSec: Double = -1.0
+    private var lastResolvedFps: Float = -1f
+    private var chaptersDirty: Boolean = false
     private var mpvAudioTrackIds: List<Int> = emptyList()
     private var mpvSubtitleTrackIds: List<Int> = emptyList()
     private var lastLoadedTrackCount: Int = -1
@@ -547,6 +556,10 @@ class LibMpvJnaBackend(
                 LibMpvNative.MPV_EVENT_FILE_LOADED -> {
                     lastLoadedTrackCount = -1
                     lastLoadedChapterCount = -1
+                    synchronized(chapterStateLock) {
+                        detectedVideoFrameRate = 0f
+                        chaptersDirty = true
+                    }
                     frameUpdatePending.set(true)
                 }
                 LibMpvNative.MPV_EVENT_END_FILE -> {
@@ -663,6 +676,29 @@ class LibMpvJnaBackend(
         }
     }
 
+    private fun resolveChaptersIfNeeded(currentChapters: List<VideoChapter>, durationSec: Double): List<VideoChapter> =
+        synchronized(chapterStateLock) {
+            val effectiveDur = if (hasRealDuration) durationSec else 0.0
+            val durChanged = effectiveDur > 0.0 && abs(effectiveDur - lastResolvedDurationSec) >= 0.5
+            val fpsChanged = detectedVideoFrameRate > 0f && abs(detectedVideoFrameRate - lastResolvedFps) >= 0.05f
+            if (!chaptersDirty && !durChanged && !fpsChanged) {
+                return@synchronized currentChapters
+            }
+            chaptersDirty = false
+            if (effectiveDur > 0.0) {
+                lastResolvedDurationSec = effectiveDur
+            }
+            if (detectedVideoFrameRate > 0f) {
+                lastResolvedFps = detectedVideoFrameRate
+            }
+            ChapterDetector.resolveEffectiveChapters(
+                onlineChapters = externalChapters,
+                containerChapters = containerChapters,
+                totalDurationSeconds = effectiveDur,
+                videoFrameRate = detectedVideoFrameRate
+            )
+        }
+
     private fun refreshMpvChaptersIfNeeded(handle: Pointer, durationSec: Double?) {
         if (lastLoadedChapterCount >= 0) return
         val chapterCount = readPropertyString(handle, "chapter-list/count")?.toIntOrNull() ?: return
@@ -687,22 +723,33 @@ class LibMpvJnaBackend(
                 endSeconds = nextStart
             )
         }
-        containerChapters = built
-        val merged = ChapterDetector.mergeChapters(externalChapters, containerChapters)
-        _state.value = _state.value.copy(chapters = merged)
+        synchronized(chapterStateLock) {
+            containerChapters = built
+            chaptersDirty = true
+        }
+        val durSec = durationSec?.takeIf { it > 0.0 } ?: (_state.value.durationMs / 1000.0)
+        val resolved = resolveChaptersIfNeeded(_state.value.chapters, durSec)
+        _state.value = _state.value.copy(chapters = resolved)
     }
 
     override fun setExternalChapters(chapters: List<VideoChapter>) {
-        externalChapters = chapters
-        val merged = ChapterDetector.mergeChapters(externalChapters, containerChapters)
+        synchronized(chapterStateLock) {
+            externalChapters = chapters
+            chaptersDirty = true
+        }
         val cur = _state.value
         val posSec = cur.positionMs / 1000.0
         val durSec = cur.durationMs / 1000.0
-        val activeIntro = ChapterDetector.findActiveIntroChapter(merged, posSec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(merged, durSec, isTvEpisodeMode)
+        val resolved = resolveChaptersIfNeeded(cur.chapters, durSec)
+        val activeIntro = ChapterDetector.findActiveIntroChapter(resolved, posSec, isTvEpisodeMode)
+        val outroStart = if (hasRealDuration) {
+            ChapterDetector.findOutroStartSeconds(resolved, durSec, isTvEpisodeMode)
+        } else {
+            null
+        }
         val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && posSec >= outroStart))
         _state.value = cur.copy(
-            chapters = merged,
+            chapters = resolved,
             activeIntroChapter = activeIntro,
             showUpNextPrompt = showUpNext
         )
@@ -717,6 +764,7 @@ class LibMpvJnaBackend(
 
             var timePosSec: Double? = null
             var durationSec: Double? = null
+            var videoFps: Double? = null
             var pausedForCache = false
             var eofReached = false
             var subText: String? = null
@@ -725,6 +773,10 @@ class LibMpvJnaBackend(
             synchronized(mpvCoreLock) {
                 timePosSec = readPropertyStringUnlocked(lib, handle, "time-pos")?.toDoubleOrNull()
                 durationSec = readPropertyStringUnlocked(lib, handle, "duration")?.toDoubleOrNull()
+                if (detectedVideoFrameRate <= 1f) {
+                    videoFps = readPropertyStringUnlocked(lib, handle, "container-fps")?.toDoubleOrNull()
+                        ?: readPropertyStringUnlocked(lib, handle, "estimated-vf-fps")?.toDoubleOrNull()
+                }
                 pausedForCache = readPropertyStringUnlocked(lib, handle, "paused-for-cache") == "yes"
                 eofReached = readPropertyStringUnlocked(lib, handle, "eof-reached") == "yes"
                 if (needMpvSubText) {
@@ -732,30 +784,41 @@ class LibMpvJnaBackend(
                 }
             }
 
+            val fpsFloat = videoFps?.toFloat() ?: 0f
+            if (fpsFloat > 1f && abs(fpsFloat - detectedVideoFrameRate) >= 0.05f) {
+                detectedVideoFrameRate = fpsFloat
+            }
+
             if (timePosSec != null) {
                 refreshMpvTracksIfNeeded(handle)
                 refreshMpvChaptersIfNeeded(handle, durationSec)
 
-                val posSecVal = timePosSec!!
+                val posSecVal = timePosSec
                 val durSecVal = durationSec
                 val posMs = (posSecVal * 1000.0).toLong().coerceAtLeast(0L)
                 val durMs = if (durSecVal != null && durSecVal > 0.0) {
+                    hasRealDuration = true
                     (durSecVal * 1000.0).toLong()
                 } else {
                     current.durationMs
                 }
-                val latestChapters = _state.value.chapters
+                val durSecForEval = durMs / 1000.0
+                val latestChapters = resolveChaptersIfNeeded(_state.value.chapters, durSecForEval)
 
                 val activeIntro = ChapterDetector.findActiveIntroChapter(
                     chapters = latestChapters,
                     currentPositionSeconds = posSecVal,
                     isTvEpisode = isTvEpisodeMode
                 )
-                val outroStart = ChapterDetector.findOutroStartSeconds(
-                    chapters = latestChapters,
-                    totalDurationSeconds = durMs / 1000.0,
-                    isTvEpisode = isTvEpisodeMode
-                )
+                val outroStart = if (hasRealDuration) {
+                    ChapterDetector.findOutroStartSeconds(
+                        chapters = latestChapters,
+                        totalDurationSeconds = durSecForEval,
+                        isTvEpisode = isTvEpisodeMode
+                    )
+                } else {
+                    null
+                }
                 val showUpNext = isTvEpisodeMode && (eofReached || (outroStart != null && posSecVal >= outroStart))
                 val parsedCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
                     SubtitleParser.findActiveSubtitleText(loadedCues, posMs)
@@ -768,6 +831,7 @@ class LibMpvJnaBackend(
                     durationMs = durMs,
                     isBuffering = pausedForCache,
                     isCompleted = eofReached,
+                    chapters = latestChapters,
                     activeIntroChapter = activeIntro,
                     showUpNextPrompt = showUpNext,
                     activeSubtitleText = parsedCue ?: if (_state.value.selectedSubtitleIndex >= 0) subText else null
@@ -791,8 +855,15 @@ class LibMpvJnaBackend(
     ) {
         isTvEpisodeMode = isTvEpisode
         loadedCues = emptyList()
-        externalChapters = chapters
-        containerChapters = emptyList()
+        synchronized(chapterStateLock) {
+            externalChapters = chapters
+            containerChapters = emptyList()
+            detectedVideoFrameRate = 0f
+            hasRealDuration = (mpvHandle == null || nativeLib == null)
+            lastResolvedDurationSec = -1.0
+            lastResolvedFps = -1f
+            chaptersDirty = true
+        }
         mpvAudioTrackIds = emptyList()
         mpvSubtitleTrackIds = emptyList()
         lastLoadedTrackCount = -1
@@ -867,7 +938,7 @@ class LibMpvJnaBackend(
             isBuffering = handle != null,
             isCompleted = false,
             positionMs = startPositionMs,
-            durationMs = 3_600_000L, // Updated dynamically by libmpv time-pos/duration or stream metadata
+            durationMs = if (handle != null && lib != null) 0L else 3_600_000L, // Updated dynamically by libmpv time-pos/duration
             audioTracks = defaultAudio,
             subtitleTracks = mappedSubs,
             selectedAudioIndex = 0,
@@ -915,8 +986,15 @@ class LibMpvJnaBackend(
         }
         loadedCues = emptyList()
         externalSubTracks = emptyList()
-        externalChapters = emptyList()
-        containerChapters = emptyList()
+        synchronized(chapterStateLock) {
+            externalChapters = emptyList()
+            containerChapters = emptyList()
+            detectedVideoFrameRate = 0f
+            hasRealDuration = false
+            lastResolvedDurationSec = -1.0
+            lastResolvedFps = -1f
+            chaptersDirty = false
+        }
         mpvAudioTrackIds = emptyList()
         mpvSubtitleTrackIds = emptyList()
         lastLoadedTrackCount = -1
@@ -935,16 +1013,22 @@ class LibMpvJnaBackend(
         mpvHandle?.let { execMpvCommand(it, "seek", seconds.toString(), "absolute") }
         frameUpdatePending.set(true)
 
+        val durSec = _state.value.durationMs / 1000.0
+        val effectiveChapters = resolveChaptersIfNeeded(_state.value.chapters, durSec)
         val activeIntro = ChapterDetector.findActiveIntroChapter(
-            chapters = _state.value.chapters,
+            chapters = effectiveChapters,
             currentPositionSeconds = seconds,
             isTvEpisode = isTvEpisodeMode
         )
-        val outroStart = ChapterDetector.findOutroStartSeconds(
-            chapters = _state.value.chapters,
-            totalDurationSeconds = _state.value.durationMs / 1000.0,
-            isTvEpisode = isTvEpisodeMode
-        )
+        val outroStart = if (hasRealDuration) {
+            ChapterDetector.findOutroStartSeconds(
+                chapters = effectiveChapters,
+                totalDurationSeconds = durSec,
+                isTvEpisode = isTvEpisodeMode
+            )
+        } else {
+            null
+        }
         val showUpNext = isTvEpisodeMode && outroStart != null && seconds >= outroStart
         val activeCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
             SubtitleParser.findActiveSubtitleText(loadedCues, clamped)
@@ -954,6 +1038,7 @@ class LibMpvJnaBackend(
 
         _state.value = _state.value.copy(
             positionMs = clamped,
+            chapters = effectiveChapters,
             activeIntroChapter = activeIntro,
             showUpNextPrompt = showUpNext,
             activeSubtitleText = activeCue

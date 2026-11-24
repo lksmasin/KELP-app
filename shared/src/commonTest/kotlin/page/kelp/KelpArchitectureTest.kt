@@ -1150,4 +1150,193 @@ class KelpArchitectureTest {
         assertEquals(960, brokenBoxTv.logicalWidthDp)
         assertEquals(540, brokenBoxTv.logicalHeightDp)
     }
+
+    @Test
+    fun testIntroAndOutroAlignmentForPalFpsMissingRecapAndOutOfBounds() {
+        // 1. Classic PAL 25 fps speedup of a 23.976 fps episode (e.g. cold open + 8s intro at 332..340s, outro 2572..2600s)
+        //    In a 25 fps stream (2493.5s total), raw timestamps would show Skip Intro AFTER the intro ends
+        //    and push Outro past EOF so Up Next never appears until playback completes.
+        val rawNtscSegments = listOf(
+            VideoChapter("Intro", 332.0, 340.0, referenceDurationSeconds = 2600.0),
+            VideoChapter("Outro", 2572.0, 2600.0, referenceDurationSeconds = 2600.0)
+        )
+        val palAligned = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = rawNtscSegments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 2493.5,
+            videoFrameRate = 25.0f
+        )
+        val palIntro = ChapterDetector.findActiveIntroChapter(palAligned, 320.0, isTvEpisode = true)
+        assertNotNull(palIntro, "Skip Intro must be active during the 25 fps intro (~318.4..326.1s)")
+        assertTrue(palIntro.startSeconds in 317.5..319.5)
+        assertTrue((palIntro.endSeconds ?: 0.0) in 325.5..326.8)
+        // Must NOT trigger after the real intro ended at the unscaled 334s mark
+        assertNull(ChapterDetector.findActiveIntroChapter(palAligned, 334.0, isTvEpisode = true))
+
+        val palOutroStart = ChapterDetector.findOutroStartSeconds(palAligned, 2493.5, isTvEpisode = true)
+        assertNotNull(palOutroStart)
+        assertTrue(palOutroStart in 2465.5..2468.0, "Expected PAL outro ~2466.7s, got $palOutroStart")
+
+        // 2. Same PAL 25 fps case when container did NOT report videoFrameRate (0f) — tight ratio check still catches 0.959x
+        val unknownFpsPal = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = rawNtscSegments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 2493.5,
+            videoFrameRate = 0f
+        )
+        assertNotNull(ChapterDetector.findActiveIntroChapter(unknownFpsPal, 320.0, isTvEpisode = true))
+        val unknownFpsOutro = ChapterDetector.findOutroStartSeconds(unknownFpsPal, 2493.5, isTvEpisode = true)
+        assertNotNull(unknownFpsOutro)
+        assertTrue(unknownFpsOutro in 2465.5..2468.0)
+
+        // 3. Native 25 fps UK/European show matching 25 fps DB MUST NOT be scaled down!
+        val native25Segments = listOf(
+            VideoChapter("Intro", 124.0, 158.0, referenceDurationSeconds = 5267.0),
+            VideoChapter("Outro", 5245.0, 5267.0, referenceDurationSeconds = 5267.0)
+        )
+        val native25Resolved = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = native25Segments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 5268.0,
+            videoFrameRate = 25.0f
+        )
+        val native25Intro = ChapterDetector.findActiveIntroChapter(native25Resolved, 130.0, isTvEpisode = true)
+        assertNotNull(native25Intro)
+        assertEquals(124.0, native25Intro.startSeconds)
+        assertEquals(5245.0, ChapterDetector.findOutroStartSeconds(native25Resolved, 5268.0, isTvEpisode = true))
+
+        // 4. Reverse case: 23.976 fps stream against a 25 fps DB entry -> scaled up by ~1.0427x
+        val ntscFromPalResolved = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = native25Segments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 5492.0,
+            videoFrameRate = 23.976f
+        )
+        val ntscOutro = ChapterDetector.findOutroStartSeconds(ntscFromPalResolved, 5492.0, isTvEpisode = true)
+        assertNotNull(ntscOutro)
+        assertTrue(ntscOutro in 5467.0..5471.0, "Expected NTSC-scaled outro ~5469s, got $ntscOutro")
+
+        // 5. Missing opening recap at same FPS (23.976 fps stream without the 50s "Previously on...")
+        val recapSegments = listOf(
+            VideoChapter("Recap", 0.0, 50.0, referenceDurationSeconds = 2582.0),
+            VideoChapter("Intro", 296.0, 304.0, referenceDurationSeconds = 2582.0),
+            VideoChapter("Outro", 2555.0, 2582.0, referenceDurationSeconds = 2582.0)
+        )
+        val noRecapResolved = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = recapSegments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 2532.0,
+            videoFrameRate = 23.976f
+        )
+        assertNull(ChapterDetector.findActiveIntroChapter(noRecapResolved, 10.0, isTvEpisode = true))
+        val shiftedIntro = ChapterDetector.findActiveIntroChapter(noRecapResolved, 248.0, isTvEpisode = true)
+        assertNotNull(shiftedIntro)
+        assertEquals(246.0, shiftedIntro.startSeconds)
+        assertEquals(2505.0, ChapterDetector.findOutroStartSeconds(noRecapResolved, 2532.0, isTvEpisode = true))
+
+        // 6. Combined missing opening recap + PAL 25 fps speedup
+        val noRecapPalResolved = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = recapSegments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 2428.3,
+            videoFrameRate = 25.0f
+        )
+        assertNull(ChapterDetector.findActiveIntroChapter(noRecapPalResolved, 10.0, isTvEpisode = true))
+        val noRecapPalIntro = ChapterDetector.findActiveIntroChapter(noRecapPalResolved, 238.0, isTvEpisode = true)
+        assertNotNull(noRecapPalIntro)
+        assertTrue(noRecapPalIntro.startSeconds in 235.0..237.0)
+        val noRecapPalOutro = ChapterDetector.findOutroStartSeconds(noRecapPalResolved, 2428.3, isTvEpisode = true)
+        assertNotNull(noRecapPalOutro)
+        assertTrue(noRecapPalOutro in 2401.0..2404.0)
+
+        // 7. Out-of-bounds Outro on shorter same-FPS cut MUST anchor before EOF (never wait until video completes)
+        val shorterCutResolved = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = rawNtscSegments,
+            containerChapters = emptyList(),
+            totalDurationSeconds = 2550.0,
+            videoFrameRate = 23.976f
+        )
+        val anchoredOutro = ChapterDetector.findOutroStartSeconds(shorterCutResolved, 2550.0, isTvEpisode = true)
+        assertNotNull(anchoredOutro)
+        assertEquals(2522.0, anchoredOutro)
+
+        // 8. Even if raw findOutroStartSeconds is called directly with out-of-bounds outro, never return >= duration - 3s
+        val directFallbackOutro = ChapterDetector.findOutroStartSeconds(
+            chapters = listOf(VideoChapter("Outro", 2572.0, null)),
+            totalDurationSeconds = 2493.5,
+            isTvEpisode = true
+        )
+        assertNotNull(directFallbackOutro)
+        assertTrue(directFallbackOutro < 2490.0, "Outro start must always precede EOF, got $directFallbackOutro")
+
+        // 9. Named MKV container Intro/Outro takes precedence over drifted online segments, and unnamed cold-open
+        //    Chapter 01 MUST NOT falsely trigger Skip Intro when an explicit Intro exists!
+        val mkvNamedChapters = listOf(
+            VideoChapter("Cold Open", 0.0, 210.0),
+            VideoChapter("Intro", 210.0, 225.0),
+            VideoChapter("Act 1", 225.0, 2460.0),
+            VideoChapter("End Credits", 2460.0, 2493.0)
+        )
+        val mergedWithNamedMkv = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = rawNtscSegments,
+            containerChapters = mkvNamedChapters,
+            totalDurationSeconds = 2493.0,
+            videoFrameRate = 23.976f
+        )
+        assertNull(ChapterDetector.findActiveIntroChapter(mergedWithNamedMkv, 60.0, isTvEpisode = true))
+        val mkvIntro = ChapterDetector.findActiveIntroChapter(mergedWithNamedMkv, 215.0, isTvEpisode = true)
+        assertNotNull(mkvIntro)
+        assertEquals(210.0, mkvIntro.startSeconds)
+        assertEquals(2460.0, ChapterDetector.findOutroStartSeconds(mergedWithNamedMkv, 2493.0, isTvEpisode = true))
+
+        val unnamedMkvWithOnlineIntro = ChapterDetector.resolveEffectiveChapters(
+            onlineChapters = listOf(VideoChapter("Intro", 318.0, 326.0)),
+            containerChapters = listOf(
+                VideoChapter("Chapter 01", 0.0, 180.0),
+                VideoChapter("Chapter 02", 180.0, 2500.0)
+            ),
+            totalDurationSeconds = 2500.0,
+            videoFrameRate = 23.976f
+        )
+        assertNull(
+            ChapterDetector.findActiveIntroChapter(unnamedMkvWithOnlineIntro, 45.0, isTvEpisode = true),
+            "Unnamed Chapter 01 cold open must not trigger Skip Intro when explicit Intro exists"
+        )
+        assertNotNull(ChapterDetector.findActiveIntroChapter(unnamedMkvWithOnlineIntro, 320.0, isTvEpisode = true))
+
+        // 10. TheIntroDB v4 JSON parsing (group_duration_ms, start_ms: null, end_ms: null, arrays) + deduplication
+        val theIntroDbV4Json = """
+            {
+              "kind": "media",
+              "tvdb_id": 82459,
+              "type": "tv",
+              "group_duration_ms": 2600000,
+              "recap": [{"start_ms": null, "end_ms": 45000}],
+              "intro": [{"start_ms": 332000, "end_ms": 340000}],
+              "credits": [{"start_ms": 2572000, "end_ms": null}]
+            }
+        """.trimIndent()
+        val parsedV4 = IntroSkipClient.parseSegmentsJson(theIntroDbV4Json)
+        assertEquals(3, parsedV4.size)
+        assertEquals(0.0, parsedV4[0].startSeconds)
+        assertEquals(45.0, parsedV4[0].endSeconds)
+        assertEquals(2600.0, parsedV4[0].referenceDurationSeconds)
+        assertEquals(332.0, parsedV4[1].startSeconds)
+        assertEquals(340.0, parsedV4[1].endSeconds)
+        assertEquals(2572.0, parsedV4[2].startSeconds)
+        assertNull(parsedV4[2].endSeconds)
+
+        // Deduplicating overlapping segments from TheIntroDB v4 + IntroDB preserves single Intro/Outro and enriches endSeconds
+        val introDbJson = """
+            {
+              "intro": {"start_sec": 333, "end_sec": 341, "start_ms": 333000, "end_ms": 341000},
+              "outro": {"start_sec": 2573, "end_sec": 2600, "start_ms": 2573000, "end_ms": 2600000}
+            }
+        """.trimIndent()
+        val deduped = IntroSkipClient.deduplicateOnlineSegments(parsedV4 + IntroSkipClient.parseSegmentsJson(introDbJson))
+        assertEquals(3, deduped.size)
+        val mergedOutro = deduped.first { ChapterDetector.isOutroTitle(it.title) }
+        assertEquals(2572.0, mergedOutro.startSeconds)
+        assertEquals(2600.0, mergedOutro.endSeconds)
+    }
 }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,7 @@ fun MobilePlayerScreen(
     var osdVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(MobilePlayerModal.NONE) }
+    var dismissedIntroStartSec by remember(stream.id) { mutableStateOf<Double?>(null) }
     var upNextDismissed by remember(stream.id) { mutableStateOf(false) }
     var upNextCountdown by remember(stream.id) { mutableIntStateOf(12) }
     var resizeMode by remember { mutableIntStateOf(exoBackend?.videoResizeMode ?: AspectRatioFrameLayout.RESIZE_MODE_FIT) }
@@ -154,19 +156,26 @@ fun MobilePlayerScreen(
 
     // Up Next 12s auto-play countdown
     val shouldShowUpNext = settings.upNextPopupEnabled &&
-        playerState.showUpNextPrompt &&
+        selectedMedia?.type == MediaType.SERIES &&
+        (playerState.showUpNextPrompt || playerState.isCompleted) &&
         nextEpisode != null &&
         !upNextDismissed &&
         !isInPip
-    LaunchedEffect(shouldShowUpNext, settings.autoPlayNextEpisodeEnabled) {
+    val latestIsPlaying by rememberUpdatedState(playerState.isPlaying)
+    val latestIsCompleted by rememberUpdatedState(playerState.isCompleted)
+    LaunchedEffect(stream.id, shouldShowUpNext, settings.autoPlayNextEpisodeEnabled) {
         if (shouldShowUpNext) {
             upNextCountdown = 12
             if (settings.autoPlayNextEpisodeEnabled) {
-                while (upNextCountdown > 0) {
+                while (upNextCountdown > 0 && !upNextDismissed) {
                     delay(1_000L)
-                    upNextCountdown--
+                    if (latestIsPlaying || latestIsCompleted) {
+                        upNextCountdown--
+                    }
                 }
-                controller.playNextEpisodeImmediate(currentSeason, currentEpisode)
+                if (upNextCountdown <= 0 && !upNextDismissed && settings.autoPlayNextEpisodeEnabled) {
+                    controller.playNextEpisodeImmediate(currentSeason, currentEpisode)
+                }
             }
         }
     }
@@ -379,13 +388,21 @@ fun MobilePlayerScreen(
 
         // 6. Skip Intro / Recap Floating Pill
         val activeIntro = playerState.activeIntroChapter
-        if (!isInPip && !isLocked && settings.skipIntroEnabled && activeIntro != null) {
+        val isCurrentIntroDismissed = activeIntro != null &&
+            dismissedIntroStartSec?.let { abs(it - activeIntro.startSeconds) < 3.0 } == true
+        if (!isInPip && !isLocked && settings.skipIntroEnabled && activeIntro != null &&
+            activeIntro.endSeconds != null && !isCurrentIntroDismissed && !shouldShowUpNext
+        ) {
             val isRecap = activeIntro.title.contains("recap", ignoreCase = true) ||
-                activeIntro.title.contains("shrnut", ignoreCase = true)
+                activeIntro.title.contains("shrnut", ignoreCase = true) ||
+                activeIntro.title.contains("rekapitul", ignoreCase = true)
             MobilePrimaryButton(
                 text = if (isRecap) s.playerSkipRecap else s.playerSkipIntro,
                 icon = KelpIconType.SKIP_NEXT,
-                onClick = { controller.playerBackend.skipIntro() },
+                onClick = {
+                    dismissedIntroStartSec = activeIntro.startSeconds
+                    controller.playerBackend.skipIntro()
+                },
                 height = 40.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

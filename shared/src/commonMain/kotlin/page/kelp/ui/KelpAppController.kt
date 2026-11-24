@@ -1814,17 +1814,35 @@ class KelpAppController(
 
             // Fetch online Intro/Outro segments & prepare Next Episode in the background for series
             if (summary.type == MediaType.SERIES) {
-                val imdbId = summary.imdbId
-                    ?: _detailState.value?.tvDetail?.externalIds?.imdbId
+                val matchingTvDetail = _detailState.value?.tvDetail?.takeIf {
+                    summary.tmdbId != null && it.id == summary.tmdbId
+                }
+                val initialImdbId = summary.imdbId
+                    ?: matchingTvDetail?.externalIds?.imdbId
                     ?: offlineRecord?.imdbId
+                val initialTvdbId = matchingTvDetail?.externalIds?.tvdbId
                 if (cachedChapters.isEmpty()) {
                     launch {
+                        var resolvedImdbId = initialImdbId
+                        var resolvedTvdbId = initialTvdbId
+                        if ((resolvedImdbId.isNullOrBlank() || resolvedTvdbId == null) && summary.tmdbId != null) {
+                            val fetchedShow = runCatching { tmdbClient.fetchTvDetails(summary.tmdbId) }.getOrNull()
+                            if (resolvedImdbId.isNullOrBlank()) {
+                                resolvedImdbId = fetchedShow?.externalIds?.imdbId
+                            }
+                            if (resolvedTvdbId == null) {
+                                resolvedTvdbId = fetchedShow?.externalIds?.tvdbId
+                            }
+                        }
+                        val knownDurationMs = playerBackend.state.value.durationMs.takeIf { it > 120_000L }
                         val fetchedSegments = IntroSkipClient.fetchEpisodeSegments(
                             httpClient = httpClient,
                             tmdbId = summary.tmdbId,
-                            imdbId = imdbId,
+                            imdbId = resolvedImdbId,
                             seasonNumber = season,
-                            episodeNumber = episode
+                            episodeNumber = episode,
+                            tvdbId = resolvedTvdbId,
+                            durationMs = knownDurationMs
                         )
                         if (fetchedSegments.isNotEmpty() && _activeStream.value?.id == stream.id) {
                             playerBackend.setExternalChapters(fetchedSegments)
@@ -1843,7 +1861,10 @@ class KelpAppController(
                 }
 
                 nextEpisodeJob = scope.launch {
-                    prepareNextEpisodeTarget(summary, stream, season, episode, imdbId)
+                    val nextImdbId = initialImdbId ?: summary.tmdbId?.let { tid ->
+                        runCatching { tmdbClient.fetchTvDetails(tid)?.externalIds?.imdbId }.getOrNull()
+                    }
+                    prepareNextEpisodeTarget(summary, stream, season, episode, nextImdbId)
                 }
             }
 

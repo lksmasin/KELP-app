@@ -4,7 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlin.math.abs
 import kotlin.math.max
@@ -76,7 +78,8 @@ data class SubtitleCue(
 data class VideoChapter(
     val title: String,
     val startSeconds: Double,
-    val endSeconds: Double? = null
+    val endSeconds: Double? = null,
+    val referenceDurationSeconds: Double? = null
 )
 
 @Serializable
@@ -110,13 +113,23 @@ data class PlayerState(
 
 /**
  * Detects Intro ("Skip Intro"), Recap, and Outro ("Auto-Play Next Episode") chapters
- * from both online segment APIs and embedded MKV/MP4 container chapters.
+ * from both online segment APIs and embedded MKV/MP4 container chapters, and aligns
+ * online timestamps to the currently playing file's frame rate (e.g. PAL 25 fps vs
+ * NTSC 23.976 fps speedup), cut duration, and embedded chapters.
  */
 object ChapterDetector {
+    const val NTSC_FILM_FPS: Double = 24000.0 / 1001.0 // ~23.976024 fps
+    const val PAL_FPS: Double = 25.0
+    const val PAL_FROM_NTSC_SCALE: Double = NTSC_FILM_FPS / PAL_FPS // ~0.959041 (-4.096%)
+    const val NTSC_FROM_PAL_SCALE: Double = PAL_FPS / NTSC_FILM_FPS // ~1.042708 (+4.271%)
+
+    private val RECAP_KEYWORDS = listOf(
+        "recap", "previously", "minule", "shrnutí", "shrnuti", "rekapitul"
+    )
     private val INTRO_KEYWORDS = listOf(
         "intro", "opening", "znělka", "znelka", "op1", "op2", "úvod", "uvod",
         "předehra", "predehra", "theme", "title sequence", "main titles",
-        "recap", "previously", "minule", "shrnutí", "shrnuti"
+        "recap", "previously", "minule", "shrnutí", "shrnuti", "rekapitul"
     )
     private val OUTRO_KEYWORDS = listOf(
         "credits", "ending", "outro", "titulky", "závěr", "zaver", "ed1", "ed2",
@@ -126,6 +139,17 @@ object ChapterDetector {
         """^(?:kapitola|chapter|part|část|cast|scene|scéna|\d+|\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)[\s.\-_:\d]*$""",
         RegexOption.IGNORE_CASE
     )
+
+    fun isPalFrameRate(fps: Float): Boolean =
+        fps in 24.75f..25.25f || fps in 49.5f..50.5f
+
+    fun isNtscFilmFrameRate(fps: Float): Boolean =
+        fps in 23.75f..24.25f || fps in 29.75f..30.25f || fps in 59.5f..60.5f
+
+    fun isRecapTitle(title: String): Boolean {
+        val lower = title.trim().lowercase()
+        return RECAP_KEYWORDS.any { lower.contains(it) }
+    }
 
     fun isIntroTitle(title: String): Boolean {
         val lower = title.trim().lowercase()
@@ -144,33 +168,42 @@ object ChapterDetector {
     ): VideoChapter? {
         if (chapters.isEmpty()) return null
         val sorted = chapters.sortedBy { it.startSeconds }
+        val hasExplicitIntro = sorted.any { isIntroTitle(it.title) }
 
         for (i in sorted.indices) {
             val chapter = sorted[i]
             val nextStart = chapter.endSeconds ?: sorted.getOrNull(i + 1)?.startSeconds ?: continue
+            val titleLower = chapter.title.trim().lowercase()
+
+            if (isIntroTitle(titleLower)) {
+                val effectiveStart = (chapter.startSeconds - 0.5).coerceAtLeast(0.0)
+                val effectiveEnd = (nextStart - 0.75).coerceAtLeast(effectiveStart + 0.5)
+                if (currentPositionSeconds >= effectiveStart && currentPositionSeconds < effectiveEnd) {
+                    return chapter.copy(endSeconds = nextStart)
+                }
+                continue
+            }
+
+            if (hasExplicitIntro) continue
+
             if (currentPositionSeconds < chapter.startSeconds || currentPositionSeconds >= nextStart - 1.0) {
                 continue
             }
 
-            val titleLower = chapter.title.trim().lowercase()
-            if (isIntroTitle(titleLower)) {
-                return chapter.copy(endSeconds = nextStart)
-            }
-
             if (isTvEpisode && (titleLower.isBlank() || GENERIC_CHAPTER_REGEX.matches(titleLower))) {
                 val lengthSec = nextStart - chapter.startSeconds
-                // Heuristic 1: First chapter at 0:00 lasting 35s..300s (direct opening credits)
-                if (i == 0 && chapter.startSeconds <= 8.0 && lengthSec in 35.0..300.0) {
+                // Heuristic 1: First chapter at 0:00 lasting 15s..130s (direct opening credits, never a long cold open)
+                if (i == 0 && chapter.startSeconds <= 8.0 && lengthSec in 15.0..130.0) {
                     return chapter.copy(
                         title = "Intro",
                         endSeconds = nextStart
                     )
                 }
-                // Heuristic 2: Second chapter after a 25s..420s cold open, lasting 35s..135s
+                // Heuristic 2: Second chapter after a 25s..420s cold open, lasting 10s..135s
                 if (i == 1 && sorted.size >= 3) {
                     val prev = sorted[0]
                     val coldOpenLen = chapter.startSeconds - prev.startSeconds
-                    if (prev.startSeconds <= 8.0 && coldOpenLen in 25.0..420.0 && lengthSec in 35.0..135.0) {
+                    if (prev.startSeconds <= 8.0 && coldOpenLen in 25.0..420.0 && lengthSec in 10.0..135.0) {
                         return chapter.copy(
                             title = "Intro",
                             endSeconds = nextStart
@@ -189,22 +222,27 @@ object ChapterDetector {
     ): Double? {
         if (totalDurationSeconds <= 120.0) return null
         val sorted = chapters.sortedBy { it.startSeconds }
+        val maxPlausibleStart = totalDurationSeconds - 3.0
 
         for (chapter in sorted) {
-            if (isOutroTitle(chapter.title) && chapter.startSeconds > totalDurationSeconds * 0.65) {
+            if (isOutroTitle(chapter.title) &&
+                chapter.startSeconds > totalDurationSeconds * 0.65 &&
+                chapter.startSeconds < maxPlausibleStart
+            ) {
                 return chapter.startSeconds
             }
         }
 
         // Structural heuristic for unnamed MKV chapters: check last (or second-to-last before a short preview)
-        if (sorted.size >= 3) {
-            val last = sorted.last()
+        val nonIntroChapters = sorted.filterNot { isIntroTitle(it.title) }
+        if (nonIntroChapters.size >= 3) {
+            val last = nonIntroChapters.last()
             val remainingLast = totalDurationSeconds - last.startSeconds
-            if (remainingLast in 15.0..190.0) {
-                val secondLast = sorted.getOrNull(sorted.size - 2)
+            if (last.startSeconds > totalDurationSeconds * 0.70 && remainingLast in 15.0..190.0) {
+                val secondLast = nonIntroChapters.getOrNull(nonIntroChapters.size - 2)
                 if (secondLast != null && remainingLast <= 35.0) {
                     val remainingSecondLast = totalDurationSeconds - secondLast.startSeconds
-                    if (remainingSecondLast in 45.0..210.0) {
+                    if (secondLast.startSeconds > totalDurationSeconds * 0.70 && remainingSecondLast in 45.0..210.0) {
                         return secondLast.startSeconds
                     }
                 }
@@ -225,23 +263,236 @@ object ChapterDetector {
     }
 
     /**
+     * Aligns online community segments (IntroDB / TheIntroDB) to the actual playing video's
+     * duration, frame rate (PAL 25/50 fps speedup vs NTSC 23.976 fps), missing opening recap,
+     * and embedded container chapter boundaries.
+     */
+    fun alignOnlineChapters(
+        onlineChapters: List<VideoChapter>,
+        totalDurationSeconds: Double,
+        videoFrameRate: Float = 0f,
+        containerChapters: List<VideoChapter> = emptyList()
+    ): List<VideoChapter> {
+        if (onlineChapters.isEmpty()) return emptyList()
+        if (totalDurationSeconds <= 120.0) return onlineChapters.sortedBy { it.startSeconds }
+
+        val explicitRefDur = onlineChapters
+            .mapNotNull { it.referenceDurationSeconds }
+            .filter { it > 120.0 }
+            .maxOrNull()
+        val primaryOutro = onlineChapters
+            .filter { isOutroTitle(it.title) }
+            .maxByOrNull { it.startSeconds }
+        val outroEndDur = primaryOutro?.endSeconds?.takeIf { it > 120.0 }
+        val refDuration = explicitRefDur ?: outroEndDur
+
+        val openingRecap = onlineChapters.firstOrNull {
+            isRecapTitle(it.title) && it.startSeconds <= 15.0 && it.endSeconds != null
+        }
+        val recapDuration = openingRecap
+            ?.let { it.endSeconds!! - it.startSeconds }
+            ?.takeIf { it in 10.0..180.0 }
+        val primaryIntro = onlineChapters.firstOrNull {
+            isIntroTitle(it.title) && !isRecapTitle(it.title)
+        }
+
+        fun matchesContainerBoundary(timeSec: Double, toleranceSec: Double = 3.5): Boolean =
+            containerChapters.any { abs(it.startSeconds - timeSec) <= toleranceSec }
+
+        val palFps = isPalFrameRate(videoFrameRate)
+        val ntscFps = isNtscFilmFrameRate(videoFrameRate)
+        val unknownFps = videoFrameRate <= 0f
+
+        var dropRecap = false
+        var shiftBeforeScale = 0.0
+        var scaleFactor = 1.0
+
+        if (refDuration != null) {
+            val ratio = totalDurationSeconds / refDuration
+            val delta = totalDurationSeconds - refDuration
+
+            // 1. Combined missing opening recap + PAL 25 fps speedup (e.g. 25 fps cut without "Previously on...")
+            if (recapDuration != null && (refDuration - recapDuration) > 120.0) {
+                val ratioNoRecap = totalDurationSeconds / (refDuration - recapDuration)
+                val palNoRecapMatch = (palFps && ratioNoRecap in 0.940..0.976) ||
+                    (unknownFps && ratioNoRecap in 0.950..0.967)
+                if (palNoRecapMatch &&
+                    abs(ratioNoRecap - PAL_FROM_NTSC_SCALE) < abs(ratio - PAL_FROM_NTSC_SCALE) - 0.008
+                ) {
+                    dropRecap = true
+                    shiftBeforeScale = -recapDuration
+                    scaleFactor = PAL_FROM_NTSC_SCALE
+                }
+            }
+
+            if (scaleFactor == 1.0 && !dropRecap) {
+                // 2. Direct PAL 25/50 fps speedup vs 23.976 fps reference (~0.95904x duration)
+                val palMatch = (palFps && ratio in 0.935..0.978) ||
+                    (unknownFps && ratio in 0.948..0.968 &&
+                        (recapDuration == null || abs(delta + recapDuration) > 12.0))
+
+                // 3. Reverse NTSC 23.976/24 fps slowdown vs 25 fps PAL reference (~1.04271x duration)
+                val ntscMatch = (ntscFps && ratio in 1.024..1.062) ||
+                    (unknownFps && ratio in 1.033..1.052)
+
+                when {
+                    palMatch -> {
+                        scaleFactor = PAL_FROM_NTSC_SCALE
+                    }
+                    ntscMatch -> {
+                        scaleFactor = NTSC_FROM_PAL_SCALE
+                    }
+                    // 4. Same FPS, missing opening recap (actualDuration ≈ refDuration - recapDuration)
+                    recapDuration != null && delta < -10.0 && abs(delta + recapDuration) <= 10.0 -> {
+                        dropRecap = true
+                        shiftBeforeScale = delta
+                    }
+                    // 5. Same FPS, different cut confirmed by embedded MKV/MP4 chapter boundary
+                    abs(delta) in 8.0..180.0 &&
+                        primaryIntro != null &&
+                        primaryIntro.startSeconds >= 20.0 &&
+                        containerChapters.size >= 2 -> {
+                        val shiftedIntro = primaryIntro.startSeconds + delta
+                        if (shiftedIntro >= 0.0 &&
+                            !matchesContainerBoundary(primaryIntro.startSeconds, 4.0) &&
+                            matchesContainerBoundary(shiftedIntro, 3.5)
+                        ) {
+                            shiftBeforeScale = delta
+                        }
+                    }
+                }
+            }
+        } else if (palFps) {
+            // Fallback when API omitted outro end time / group_duration_ms (e.g. open-ended credits):
+            // detect PAL speedup via out-of-bounds outro or container chapter alignment.
+            val outroPastEnd = primaryOutro != null &&
+                primaryOutro.startSeconds >= totalDurationSeconds - 8.0 &&
+                (primaryOutro.startSeconds * PAL_FROM_NTSC_SCALE) in (totalDurationSeconds * 0.78)..(totalDurationSeconds - 8.0)
+            val introMatchesPalChapter = primaryIntro != null &&
+                primaryIntro.startSeconds >= 60.0 &&
+                containerChapters.size >= 2 &&
+                !matchesContainerBoundary(primaryIntro.startSeconds, 5.0) &&
+                matchesContainerBoundary(primaryIntro.startSeconds * PAL_FROM_NTSC_SCALE, 3.5)
+            if (outroPastEnd || introMatchesPalChapter) {
+                scaleFactor = PAL_FROM_NTSC_SCALE
+            }
+        }
+
+        val aligned = mutableListOf<VideoChapter>()
+        for (ch in onlineChapters) {
+            if (dropRecap && openingRecap != null && ch == openingRecap) continue
+
+            val newStart = ((ch.startSeconds + shiftBeforeScale) * scaleFactor).coerceAtLeast(0.0)
+            val newEnd = ch.endSeconds?.let { ((it + shiftBeforeScale) * scaleFactor).coerceAtLeast(0.0) }
+
+            if (isOutroTitle(ch.title)) {
+                val outOfBounds = newStart >= totalDurationSeconds - 3.0 ||
+                    (newEnd != null && newEnd > totalDurationSeconds + 10.0 && (totalDurationSeconds - newStart) < 12.0)
+                if (outOfBounds) {
+                    val creditsLen = newEnd?.let { (it - newStart).coerceIn(15.0, 150.0) }
+                    if (creditsLen != null) {
+                        val anchoredStart = (totalDurationSeconds - creditsLen)
+                            .coerceAtLeast(totalDurationSeconds * 0.75)
+                        aligned.add(
+                            ch.copy(
+                                startSeconds = anchoredStart,
+                                endSeconds = totalDurationSeconds,
+                                referenceDurationSeconds = totalDurationSeconds
+                            )
+                        )
+                    }
+                    // If endSeconds is null and startSeconds is past EOF, drop it so findOutroStartSeconds falls back safely.
+                } else {
+                    val clampedEnd = newEnd?.coerceAtMost(totalDurationSeconds)
+                    aligned.add(
+                        ch.copy(
+                            startSeconds = newStart,
+                            endSeconds = clampedEnd,
+                            referenceDurationSeconds = totalDurationSeconds
+                        )
+                    )
+                }
+            } else {
+                if (newStart >= totalDurationSeconds - 3.0) continue
+                val clampedEnd = newEnd?.coerceAtMost(totalDurationSeconds)
+                if (clampedEnd != null && clampedEnd <= newStart + 3.0) continue
+                aligned.add(
+                    ch.copy(
+                        startSeconds = newStart,
+                        endSeconds = clampedEnd,
+                        referenceDurationSeconds = totalDurationSeconds
+                    )
+                )
+            }
+        }
+
+        return aligned.sortedBy { it.startSeconds }
+    }
+
+    /**
+     * Aligns online segments to the active video stream and merges them with embedded container chapters.
+     */
+    fun resolveEffectiveChapters(
+        onlineChapters: List<VideoChapter>,
+        containerChapters: List<VideoChapter>,
+        totalDurationSeconds: Double,
+        videoFrameRate: Float = 0f
+    ): List<VideoChapter> {
+        val alignedOnline = alignOnlineChapters(
+            onlineChapters = onlineChapters,
+            totalDurationSeconds = totalDurationSeconds,
+            videoFrameRate = videoFrameRate,
+            containerChapters = containerChapters
+        )
+        return mergeChapters(
+            onlineChapters = alignedOnline,
+            containerChapters = containerChapters,
+            totalDurationSeconds = totalDurationSeconds
+        )
+    }
+
+    /**
      * Merges online API segments (`Intro`, `Recap`, `Outro`) with embedded container chapters.
+     * Explicitly named Intro/Outro chapters embedded in the container file take precedence over
+     * online segments of the same category because container chapters are native to that exact encode.
      */
     fun mergeChapters(
         onlineChapters: List<VideoChapter>,
-        containerChapters: List<VideoChapter>
+        containerChapters: List<VideoChapter>,
+        totalDurationSeconds: Double = 0.0
     ): List<VideoChapter> {
         if (onlineChapters.isEmpty()) return containerChapters.sortedBy { it.startSeconds }
         if (containerChapters.isEmpty()) return onlineChapters.sortedBy { it.startSeconds }
 
+        val containerHasExplicitIntro = containerChapters.any { ch ->
+            if (!isIntroTitle(ch.title) || isRecapTitle(ch.title)) return@any false
+            val end = ch.endSeconds ?: return@any false
+            (end - ch.startSeconds) in 4.0..240.0
+        }
+        val containerHasExplicitOutro = containerChapters.any { ch ->
+            if (!isOutroTitle(ch.title)) return@any false
+            totalDurationSeconds <= 120.0 ||
+                (ch.startSeconds > totalDurationSeconds * 0.65 && ch.startSeconds < totalDurationSeconds - 3.0)
+        }
+
+        val filteredOnline = onlineChapters.filter { ch ->
+            when {
+                containerHasExplicitIntro && isIntroTitle(ch.title) && !isRecapTitle(ch.title) -> false
+                containerHasExplicitOutro && isOutroTitle(ch.title) -> false
+                else -> true
+            }
+        }
+
         val merged = mutableListOf<VideoChapter>()
-        merged.addAll(onlineChapters)
+        merged.addAll(filteredOnline)
 
         for (cont in containerChapters) {
-            val overlapsOnline = onlineChapters.any { online ->
+            val isExplicitContainerSpecial = (containerHasExplicitIntro && isIntroTitle(cont.title) && !isRecapTitle(cont.title)) ||
+                (containerHasExplicitOutro && isOutroTitle(cont.title))
+            val overlapsOnline = filteredOnline.any { online ->
                 abs(online.startSeconds - cont.startSeconds) < 12.0
             }
-            if (!overlapsOnline) {
+            if (isExplicitContainerSpecial || !overlapsOnline) {
                 merged.add(cont)
             }
         }
@@ -251,7 +502,7 @@ object ChapterDetector {
 
 /**
  * Online Intro / Recap / Outro timestamp resolver querying community segment APIs
- * (`TheIntroDB` / `IntroDB`) by TMDb ID / IMDb ID, season, and episode number.
+ * (`TheIntroDB v4` / `IntroDB`) by TVDB ID / IMDb ID / TMDb ID, season, episode, and optional duration.
  */
 object IntroSkipClient {
     private val lenientJson = Json {
@@ -265,49 +516,94 @@ object IntroSkipClient {
         tmdbId: Int?,
         imdbId: String?,
         seasonNumber: Int,
-        episodeNumber: Int
-    ): List<VideoChapter> = withTimeoutOrNull(3500L) {
+        episodeNumber: Int,
+        tvdbId: Int? = null,
+        durationMs: Long? = null
+    ): List<VideoChapter> = withTimeoutOrNull(5000L) {
         coroutineScope {
-            val jobs = buildList {
-                if (tmdbId != null && tmdbId > 0) {
-                    add(
-                        async {
-                            fetchFromUrl(
-                                httpClient,
-                                "https://api.theintrodb.org/v1/media?tmdb_id=$tmdbId&season=$seasonNumber&episode=$episodeNumber"
-                            )
-                        }
-                    )
-                }
-                if (!imdbId.isNullOrBlank()) {
-                    add(
-                        async {
-                            fetchFromUrl(
-                                httpClient,
-                                "https://api.introdb.app/segments?imdb_id=${imdbId.trim()}&season=$seasonNumber&episode=$episodeNumber"
-                            )
-                        }
-                    )
-                    add(
-                        async {
-                            fetchFromUrl(
-                                httpClient,
-                                "https://api.theintrodb.org/v1/media?imdb_id=${imdbId.trim()}&season=$seasonNumber&episode=$episodeNumber"
-                            )
-                        }
-                    )
-                }
+            val durationParam = durationMs?.takeIf { it > 60_000L }?.let { "&duration_ms=$it" }.orEmpty()
+            val theIntroDbUrl = when {
+                tvdbId != null && tvdbId > 0 ->
+                    "https://api.theintrodb.org/v4/media?tvdb_id=$tvdbId&season=$seasonNumber&episode=$episodeNumber$durationParam"
+                !imdbId.isNullOrBlank() ->
+                    "https://api.theintrodb.org/v4/media?imdb_id=${imdbId.trim()}&season=$seasonNumber&episode=$episodeNumber$durationParam"
+                tmdbId != null && tmdbId > 0 ->
+                    "https://api.theintrodb.org/v4/media?tmdb_id=$tmdbId&season=$seasonNumber&episode=$episodeNumber$durationParam"
+                else -> null
             }
-            val allFound = jobs.flatMap { runCatching { it.await() }.getOrDefault(emptyList()) }
-            allFound
-                .filter { it.startSeconds >= 0.0 && (it.endSeconds == null || it.endSeconds > it.startSeconds + 5.0) }
-                .distinctBy { "${it.title}_${it.startSeconds.roundToInt()}" }
-                .sortedBy { it.startSeconds }
+
+            val theIntroDbJob = theIntroDbUrl?.let { url ->
+                async { fetchFromUrl(httpClient, url) }
+            }
+            val introDbJob = if (!imdbId.isNullOrBlank()) {
+                async {
+                    fetchFromUrl(
+                        httpClient,
+                        "https://api.introdb.app/segments?imdb_id=${imdbId.trim()}&season=$seasonNumber&episode=$episodeNumber"
+                    )
+                }
+            } else {
+                null
+            }
+
+            // Prefer TheIntroDB v4 segments first when available (supports duration_ms version matching),
+            // then fill any missing categories from IntroDB without creating duplicate overlapping segments.
+            val fromTheIntroDb = theIntroDbJob?.let { runCatching { it.await() }.getOrDefault(emptyList()) }.orEmpty()
+            val fromIntroDb = introDbJob?.let { runCatching { it.await() }.getOrDefault(emptyList()) }.orEmpty()
+
+            deduplicateOnlineSegments(fromTheIntroDb + fromIntroDb)
         }
     } ?: emptyList()
 
+    internal fun deduplicateOnlineSegments(segments: List<VideoChapter>): List<VideoChapter> {
+        val valid = segments.filter {
+            it.startSeconds >= 0.0 && (it.endSeconds == null || it.endSeconds > it.startSeconds + 4.0)
+        }
+        val kept = mutableListOf<VideoChapter>()
+        for (cand in valid) {
+            val candCategory = segmentCategory(cand.title)
+            val existingIdx = kept.indexOfFirst { existing ->
+                segmentCategory(existing.title) == candCategory &&
+                    (candCategory == "Outro" ||
+                        abs(existing.startSeconds - cand.startSeconds) < 30.0 ||
+                        rangesOverlap(existing, cand))
+            }
+            if (existingIdx < 0) {
+                kept.add(cand)
+            } else {
+                val existing = kept[existingIdx]
+                // Upgrade existing entry if the new candidate provides endSeconds or referenceDurationSeconds that were missing.
+                val enrichedEnd = existing.endSeconds ?: cand.endSeconds
+                val enrichedRef = existing.referenceDurationSeconds ?: cand.referenceDurationSeconds
+                if (enrichedEnd != existing.endSeconds || enrichedRef != existing.referenceDurationSeconds) {
+                    kept[existingIdx] = existing.copy(
+                        endSeconds = enrichedEnd,
+                        referenceDurationSeconds = enrichedRef
+                    )
+                }
+            }
+        }
+        return kept.sortedBy { it.startSeconds }
+    }
+
+    private fun segmentCategory(title: String): String = when {
+        ChapterDetector.isRecapTitle(title) -> "Recap"
+        ChapterDetector.isOutroTitle(title) -> "Outro"
+        else -> "Intro"
+    }
+
+    private fun rangesOverlap(a: VideoChapter, b: VideoChapter): Boolean {
+        val aEnd = a.endSeconds ?: (a.startSeconds + 30.0)
+        val bEnd = b.endSeconds ?: (b.startSeconds + 30.0)
+        return a.startSeconds <= bEnd && b.startSeconds <= aEnd
+    }
+
     private suspend fun fetchFromUrl(httpClient: HttpClient, url: String): List<VideoChapter> {
-        val response = runCatching { httpClient.get(url) }.getOrNull() ?: return emptyList()
+        val response = runCatching {
+            httpClient.get(url) {
+                header(HttpHeaders.UserAgent, "KELP/2.0 (MediaCenter)")
+            }
+        }.getOrNull() ?: return emptyList()
         if (!response.status.isSuccess()) return emptyList()
         val body = runCatching { response.bodyAsText() }.getOrNull().orEmpty()
         if (body.isBlank()) return emptyList()
@@ -317,26 +613,51 @@ object IntroSkipClient {
     internal fun parseSegmentsJson(rawJson: String): List<VideoChapter> {
         val root = runCatching { lenientJson.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
         val chapters = mutableListOf<VideoChapter>()
+        var explicitRefDurationSec: Double? = null
+        var postCreditsEndSec: Double? = null
+
+        fun readTimestampSec(obj: JsonObject, msKeys: List<String>, secKeys: List<String>, genericKeys: List<String>): Double? {
+            for (k in msKeys) {
+                val v = (obj[k] as? JsonPrimitive)?.doubleOrNull
+                if (v != null) return v / 1000.0
+            }
+            for (k in secKeys) {
+                val v = (obj[k] as? JsonPrimitive)?.doubleOrNull
+                if (v != null) return v
+            }
+            for (k in genericKeys) {
+                val v = (obj[k] as? JsonPrimitive)?.doubleOrNull
+                if (v != null) return if (v > 15_000.0) v / 1000.0 else v
+            }
+            return null
+        }
 
         fun extractTimePair(obj: JsonObject, defaultTitle: String): VideoChapter? {
-            val startRaw = obj["start_ms"]?.let { (it as? JsonPrimitive)?.doubleOrNull?.div(1000.0) }
-                ?: obj["startMs"]?.let { (it as? JsonPrimitive)?.doubleOrNull?.div(1000.0) }
-                ?: obj["start_sec"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
-                ?: obj["start"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
-                ?: obj["startTime"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
-                ?: return null
+            val startParsed = readTimestampSec(
+                obj,
+                msKeys = listOf("start_ms", "startMs"),
+                secKeys = listOf("start_sec", "startSec"),
+                genericKeys = listOf("start", "startTime")
+            )
+            val endSec = readTimestampSec(
+                obj,
+                msKeys = listOf("end_ms", "endMs"),
+                secKeys = listOf("end_sec", "endSec"),
+                genericKeys = listOf("end", "endTime")
+            )
 
-            val endRaw = obj["end_ms"]?.let { (it as? JsonPrimitive)?.doubleOrNull?.div(1000.0) }
-                ?: obj["endMs"]?.let { (it as? JsonPrimitive)?.doubleOrNull?.div(1000.0) }
-                ?: obj["end_sec"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
-                ?: obj["end"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
-                ?: obj["endTime"]?.let { (it as? JsonPrimitive)?.doubleOrNull }
+            // In TheIntroDB v4, start_ms: null indicates the segment starts at 0:00 (beginning of file).
+            val startSec = startParsed ?: if (endSec != null && !ChapterDetector.isOutroTitle(defaultTitle)) {
+                0.0
+            } else {
+                return null
+            }
 
-            // Handle millisecond values passed in generic start/end fields
-            val startSec = if (startRaw > 15_000.0) startRaw / 1000.0 else startRaw
-            val endSec = endRaw?.let { if (it > 15_000.0) it / 1000.0 else it }
-
+            if (startSec < 0.0) return null
             if (endSec != null && endSec <= startSec + 3.0) return null
+            // Intro/Recap segments require an end timestamp so Skip knows where to seek.
+            if (endSec == null && !ChapterDetector.isOutroTitle(defaultTitle)) return null
+
             return VideoChapter(
                 title = defaultTitle,
                 startSeconds = startSec,
@@ -347,6 +668,30 @@ object IntroSkipClient {
         fun inspectElement(el: JsonElement) {
             when (el) {
                 is JsonObject -> {
+                    val rootDurSec = readTimestampSec(
+                        el,
+                        msKeys = listOf("group_duration_ms", "duration_ms", "durationMs"),
+                        secKeys = listOf("group_duration_sec", "duration_sec", "durationSec"),
+                        genericKeys = emptyList()
+                    )
+                    if (rootDurSec != null && rootDurSec > 120.0) {
+                        explicitRefDurationSec = max(explicitRefDurationSec ?: 0.0, rootDurSec)
+                    }
+
+                    // Track post_credits end timestamp as a reference duration hint without treating it as Outro start.
+                    val postCredits = el["post_credits"]
+                    if (postCredits is JsonObject) {
+                        val pcEnd = readTimestampSec(
+                            postCredits,
+                            msKeys = listOf("end_ms", "endMs"),
+                            secKeys = listOf("end_sec", "endSec"),
+                            genericKeys = listOf("end", "endTime")
+                        )
+                        if (pcEnd != null && pcEnd > 120.0) {
+                            postCreditsEndSec = max(postCreditsEndSec ?: 0.0, pcEnd)
+                        }
+                    }
+
                     // Direct keys: "intro", "recap", "outro", "credits", "ending"
                     val keyMapping = listOf(
                         "intro" to "Intro",
@@ -361,9 +706,9 @@ object IntroSkipClient {
                         if (sub is JsonObject) {
                             extractTimePair(sub, title)?.let { chapters.add(it) }
                         } else if (sub is JsonArray) {
-                            sub.firstOrNull()?.let { first ->
-                                if (first is JsonObject) {
-                                    extractTimePair(first, title)?.let { chapters.add(it) }
+                            for (entry in sub) {
+                                if (entry is JsonObject) {
+                                    extractTimePair(entry, title)?.let { chapters.add(it) }
                                 }
                             }
                         }
@@ -398,7 +743,20 @@ object IntroSkipClient {
         }
 
         inspectElement(root)
-        return chapters
+        val inferredRefDuration = explicitRefDurationSec
+            ?: max(
+                postCreditsEndSec ?: 0.0,
+                chapters.filter { ChapterDetector.isOutroTitle(it.title) }
+                    .mapNotNull { it.endSeconds }
+                    .maxOrNull() ?: 0.0
+            ).takeIf { it > 120.0 }
+
+        val result = if (inferredRefDuration != null) {
+            chapters.map { it.copy(referenceDurationSeconds = inferredRefDuration) }
+        } else {
+            chapters
+        }
+        return result.sortedBy { it.startSeconds }
     }
 }
 

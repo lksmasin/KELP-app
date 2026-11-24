@@ -38,7 +38,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -184,10 +186,12 @@ fun TvPlayerScreen(
     var upNextAutoPlayCancelled by remember(stream.id) { mutableStateOf(false) }
 
     val activeIntro = playerState.activeIntroChapter
+    val isCurrentIntroDismissed = activeIntro != null &&
+        dismissedIntroStartSec?.let { abs(it - activeIntro.startSeconds) < 3.0 } == true
     val showSkipIntroButton = settings.skipIntroEnabled &&
         activeIntro != null &&
         activeIntro.endSeconds != null &&
-        dismissedIntroStartSec != activeIntro.startSeconds &&
+        !isCurrentIntroDismissed &&
         playerState.errorMessage == null &&
         activeModal == TvPlayerModal.NONE
 
@@ -203,13 +207,15 @@ fun TvPlayerScreen(
         !upNextAutoPlayCancelled
 
     var upNextCountdownSec by remember(stream.id, showUpNextCard) { mutableIntStateOf(12) }
+    val latestIsPlaying by rememberUpdatedState(playerState.isPlaying)
+    val latestIsCompleted by rememberUpdatedState(playerState.isCompleted)
 
-    LaunchedEffect(isUpNextCountdownActive, playerState.isPlaying, playerState.isCompleted) {
+    LaunchedEffect(stream.id, isUpNextCountdownActive) {
         if (isUpNextCountdownActive) {
             upNextCountdownSec = 12
             while (upNextCountdownSec > 0 && !upNextAutoPlayCancelled) {
                 delay(1000L)
-                if (playerState.isPlaying || playerState.isCompleted) {
+                if (latestIsPlaying || latestIsCompleted) {
                     upNextCountdownSec--
                 }
             }
