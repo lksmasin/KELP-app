@@ -82,7 +82,10 @@ data class StreamFilterPreferences(
     val maxSizeMb: Int? = null,
     val minResolution: String? = null,
     val preferredAudioLanguages: List<String> = listOf("CZ", "SK", "EN"),
-    val hdrMode: HdrFilterMode = HdrFilterMode.ALL
+    val hdrMode: HdrFilterMode = HdrFilterMode.ALL,
+    val excludeCam: Boolean = false,
+    val exclude3D: Boolean = false,
+    val requiredLanguages: Set<String> = emptySet()
 )
 
 @Serializable

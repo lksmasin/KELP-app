@@ -71,7 +71,11 @@ data class RawStreamCandidate(
     val headers: Map<String, String> = emptyMap(),
     val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
     val bingeGroup: String? = null,
-    val extraMetadata: String = ""
+    val extraMetadata: String = "",
+    val positiveVotes: Int = 0,
+    val negativeVotes: Int = 0,
+    val isProtected: Boolean = false,
+    val trustedById: Boolean = false
 )
 
 @Serializable

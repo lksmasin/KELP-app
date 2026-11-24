@@ -3,6 +3,8 @@ package page.kelp.core.addon
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.decodeURLPart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,24 +47,51 @@ class AddonRegistryManager(
     val installedAddons: StateFlow<List<InstalledAddonEntry>> = _installedAddons.asStateFlow()
 
     /**
-     * Auto-detects whether a remote URL points to an Original KELP Declarative JSON Addon
-     * (`manifest` + `search`/`streamUrl`) or a Stremio v3 `manifest.json` (`id`, `name`, `resources`/`catalogs`),
+     * Auto-detects whether the input is:
+     * - Raw pasted KELP Declarative JSON (`{ "manifest": ... }`)
+     * - A local `.json` file path (`/path/to/addon.json`, `file:///...`, or `C:\...`)
+     * - A remote URL pointing to a KELP Declarative JSON Addon (`manifest` + `search`/`streamUrl`)
+     * - A Stremio v3 `manifest.json` URL (or base URL / `stremio://` link)
      * and installs the appropriate resolver.
      */
     suspend fun installAddonAutoDetectFromUrl(
         url: String,
         priority: Int = 95
     ): InstalledAddonEntry {
-        val cleanUrl = url.trim().let {
-            if (it.startsWith("stremio://", ignoreCase = true)) {
-                "https://" + it.substring("stremio://".length)
-            } else {
-                it
-            }
+        val trimmed = url.trim()
+        // 1. Pasted raw KELP JSON definition
+        if (trimmed.startsWith("{")) {
+            return installDeclarativeJsonAddon(
+                rawDefinitionJson = trimmed,
+                priority = priority
+            )
+        }
+        // 2. Local JSON file path (supports POSIX paths, Windows paths, and percent-encoded file:// URIs)
+        val isLocalPath = trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("/") ||
+            (trimmed.length >= 3 && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/'))
+        if (isLocalPath) {
+            val cleanPath = normalizeLocalFilePath(trimmed)
+            return installKelpJsonAddonFromFile(filePath = cleanPath, priority = priority)
+        }
+
+        val cleanUrl = if (trimmed.startsWith("stremio://", ignoreCase = true)) {
+            "https://" + trimmed.substring("stremio://".length)
+        } else {
+            trimmed
         }
         val response = httpClient.get(cleanUrl)
+        if (response.status.value !in 200..299) {
+            // Base Stremio URLs (without /manifest.json) may return 404 on root; let Stremio client try /manifest.json
+            if (!cleanUrl.endsWith(".json", ignoreCase = true)) {
+                return installStremioAddonFromUrl(manifestOrBaseUrl = trimmed, priority = priority)
+            }
+            throw IllegalArgumentException(
+                page.kelp.core.i18n.KelpI18n.current.errServerHttp(response.status.value)
+            )
+        }
         val rawText = response.bodyAsText()
-        val rootObj = json.parseToJsonElement(rawText) as? JsonObject
+        val rootObj = runCatching { json.parseToJsonElement(rawText) as? JsonObject }.getOrNull()
 
         return if (rootObj != null && rootObj.containsKey("manifest") &&
             (rootObj.containsKey("search") || rootObj.containsKey("streamUrl"))
@@ -73,7 +102,7 @@ class AddonRegistryManager(
                 sourceUrl = cleanUrl
             )
         } else {
-            installStremioAddonFromUrl(manifestOrBaseUrl = url, priority = priority)
+            installStremioAddonFromUrl(manifestOrBaseUrl = trimmed, priority = priority)
         }
     }
 
@@ -231,6 +260,10 @@ class AddonRegistryManager(
         sourceUrl: String? = null
     ): InstalledAddonEntry {
         val def = json.decodeFromString<DeclarativeAddonDefinition>(rawDefinitionJson)
+        val validationErrors = DeclarativeJsonAddonResolver.validateDefinition(def)
+        require(validationErrors.isEmpty()) {
+            page.kelp.core.i18n.KelpI18n.current.errInvalidAddonDefinition(validationErrors.joinToString("; "))
+        }
         val resolver = DeclarativeJsonAddonResolver(
             httpClient = httpClient,
             definition = def,
@@ -384,7 +417,7 @@ class AddonRegistryManager(
         for (entry in entries) {
             val raw = entry.rawConfigJson
             if (raw.isNullOrBlank()) continue
-            runCatching {
+            try {
                 val rootObj = json.parseToJsonElement(raw) as? JsonObject
                 if (rootObj != null && rootObj.containsKey("manifest") &&
                     (rootObj.containsKey("search") || rootObj.containsKey("streamUrl"))
@@ -398,7 +431,16 @@ class AddonRegistryManager(
                         json = json
                     )
                     val authed = if (entry.credentials.isNotEmpty()) {
-                        runCatching { resolver.authenticate(entry.credentials) }.getOrDefault(entry.isAuthenticated)
+                        resolver.updateCredentials(entry.credentials)
+                        kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                            try {
+                                resolver.authenticate(entry.credentials)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        } ?: entry.isAuthenticated
                     } else {
                         resolver.isAuthenticated()
                     }
@@ -432,6 +474,10 @@ class AddonRegistryManager(
                         persist = false
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Skip malformed persisted addon entry without blocking other entries
             }
         }
     }
@@ -447,4 +493,22 @@ class AddonRegistryManager(
     }
 
     fun getResolverById(addonId: String): MediaSourceResolver? = resolversById[addonId]
+
+    companion object {
+        internal fun normalizeLocalFilePath(rawInput: String): String {
+            val trimmed = rawInput.trim()
+            if (!trimmed.startsWith("file://", ignoreCase = true)) return trimmed
+            var stripped = trimmed.substring("file://".length)
+            if (stripped.startsWith("localhost/", ignoreCase = true)) {
+                stripped = stripped.substring("localhost".length)
+            }
+            val decoded = runCatching { stripped.decodeURLPart() }.getOrDefault(stripped)
+            // Handle Windows file:///C:/path -> C:/path
+            return if (decoded.length >= 4 && decoded[0] == '/' && decoded[2] == ':' && (decoded[3] == '/' || decoded[3] == '\\')) {
+                decoded.substring(1)
+            } else {
+                decoded
+            }
+        }
+    }
 }

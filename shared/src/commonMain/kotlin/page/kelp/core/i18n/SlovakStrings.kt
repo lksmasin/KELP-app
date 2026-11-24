@@ -1267,6 +1267,7 @@ object SlovakStrings : KelpStrings {
     override val errInvalidUrlScheme = "Neplatná URL – musí začínať http:// alebo https://"
     override fun errServerHttp(statusCode: Int) = "Server vrátil chybu HTTP $statusCode"
     override fun errFileUnreadable(filePath: String) = "Súbor sa nedá prečítať alebo neexistuje: $filePath"
+    override fun errInvalidAddonDefinition(details: String) = "Neplatná definícia KELP doplnku: $details"
     override fun errInvalidRedirect(code: Int) = "Neplatné presmerovanie ($code)"
     override val errCancelled = "Ukončené"
     override val errDownloadGeneric = "Chyba sťahovania"

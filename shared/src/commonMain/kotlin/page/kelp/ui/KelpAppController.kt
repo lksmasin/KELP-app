@@ -1349,18 +1349,15 @@ class KelpAppController(
             val imdbId = summary.imdbId
                 ?: detail?.movieDetail?.imdbId
                 ?: detail?.tvDetail?.externalIds?.imdbId
+            val episodeObj = if (summary.type == MediaType.SERIES) {
+                detail?.episodes?.firstOrNull { it.episodeNumber == episode }
+            } else null
             val runtimeMinutes = if (summary.type == MediaType.SERIES) {
-                detail?.episodes?.firstOrNull { it.episodeNumber == episode }?.runtime
+                episodeObj?.runtime
             } else {
                 detail?.movieDetail?.runtime
             }
-            val appLangLower = _appSettings.value.language.lowercase()
-            val preferredAudioLangs = when {
-                appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
-                appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
-                else -> listOf("CZ", "SK", "EN")
-            }
-            val filterPrefs = StreamFilterPreferences(preferredAudioLanguages = preferredAudioLangs)
+            val filterPrefs = buildDefaultStreamFilterPreferences()
             val req = StreamResolveRequest(
                 mediaType = summary.type,
                 title = summary.title,
@@ -1370,12 +1367,23 @@ class KelpAppController(
                 imdbId = imdbId,
                 seasonNumber = if (summary.type == MediaType.SERIES) season else null,
                 episodeNumber = if (summary.type == MediaType.SERIES) episode else null,
+                episodeTitle = episodeObj?.name?.takeIf { it.isNotBlank() },
                 runtimeMinutes = runtimeMinutes
             )
             searchOrchestrator.searchStreamsFlow(req, filterPreferences = filterPrefs).collect { update ->
                 _streamSearchState.value = update
             }
         }
+    }
+
+    private fun buildDefaultStreamFilterPreferences(): StreamFilterPreferences {
+        val appLangLower = _appSettings.value.language.lowercase()
+        val preferredAudioLangs = when {
+            appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
+            appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
+            else -> listOf("CZ", "SK", "EN")
+        }
+        return StreamFilterPreferences(preferredAudioLanguages = preferredAudioLangs)
     }
 
     fun executeSearch(
@@ -1425,12 +1433,10 @@ class KelpAppController(
                     mediaResults = merged
                 )
             } else {
-                val req = StreamResolveRequest(
-                    mediaType = MediaType.MOVIE,
-                    title = trimmed,
-                    originalTitle = trimmed
-                )
-                searchOrchestrator.searchStreamsFlow(req).collect { update ->
+                searchOrchestrator.searchRawFilesFlow(
+                    query = trimmed,
+                    filterPreferences = buildDefaultStreamFilterPreferences()
+                ).collect { update ->
                     _searchState.value = _searchState.value.copy(
                         isSearching = !update.isFinished,
                         fileResults = update.streams
@@ -1944,10 +1950,15 @@ class KelpAppController(
             tmdbId = tmdbId,
             imdbId = imdbId,
             seasonNumber = targetSeason,
-            episodeNumber = targetEpisode
+            episodeNumber = targetEpisode,
+            episodeTitle = targetEpObj?.name?.takeIf { it.isNotBlank() },
+            runtimeMinutes = targetEpObj?.runtime
         )
 
-        searchOrchestrator.searchStreamsFlow(req).collect { update ->
+        searchOrchestrator.searchStreamsFlow(
+            request = req,
+            filterPreferences = buildDefaultStreamFilterPreferences()
+        ).collect { update ->
             if (_activeStream.value?.id != currentStream.id) return@collect
             val bestMatch = NextEpisodeStreamMatcher.selectBestNextEpisodeStream(
                 currentStream = currentStream,

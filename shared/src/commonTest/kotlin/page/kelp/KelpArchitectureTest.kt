@@ -7,6 +7,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
@@ -211,6 +212,7 @@ class KelpArchitectureTest {
 
         val mockHttp = HttpClient(MockEngine) {
             engine {
+                dispatcher = Dispatchers.Unconfined
                 addHandler { request ->
                     val path = request.url.encodedPath
                     when {
@@ -553,6 +555,7 @@ class KelpArchitectureTest {
 
         val mockHttp = HttpClient(MockEngine) {
             engine {
+                dispatcher = Dispatchers.Unconfined
                 addHandler { request ->
                     val path = request.url.encodedPath
                     when {

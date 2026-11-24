@@ -1180,6 +1180,7 @@ interface KelpStrings {
     val errInvalidUrlScheme: String
     fun errServerHttp(statusCode: Int): String
     fun errFileUnreadable(filePath: String): String
+    fun errInvalidAddonDefinition(details: String): String
     fun errInvalidRedirect(code: Int): String
     val errCancelled: String
     val errDownloadGeneric: String

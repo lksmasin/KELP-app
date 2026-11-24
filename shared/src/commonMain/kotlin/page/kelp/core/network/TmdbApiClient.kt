@@ -7,6 +7,7 @@ import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
@@ -65,24 +66,49 @@ class TmdbApiClient(
             aliasCache[cacheKey]?.let { return it }
         }
 
-        val (altTitles, translations) = coroutineScope {
-            val altDef = async { fetchAlternativeTitles(mediaType, tmdbId).map { it.title } }
-            val transDef = async { fetchTranslationTitles(mediaType, tmdbId) }
+        val (altResult, transResult) = coroutineScope {
+            val altDef = async { fetchAlternativeTitlesResult(mediaType, tmdbId) }
+            val transDef = async { fetchTranslationTitlesResult(mediaType, tmdbId) }
             altDef.await() to transDef.await()
         }
-        val merged = (altTitles + translations)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(4)
+        val anySucceeded = altResult.first || transResult.first
+        val altTitles = altResult.second
+        val translations = transResult.second
 
-        synchronized(cacheLock) {
-            if (aliasCache.size > 256) {
-                aliasCache.keys.firstOrNull()?.let { aliasCache.remove(it) }
+        val czSkAlts = altTitles.filter { it.countryCode == "CZ" || it.countryCode == "SK" }.map { it.title }
+        val enAlts = altTitles.filter { it.countryCode == "US" || it.countryCode == "GB" }.map { it.title }
+        val romanizedOtherAlts = altTitles
+            .filter { it.countryCode !in PREFERRED_ALIAS_COUNTRIES && isLatinScriptTitle(it.title) }
+            .map { it.title }
+
+        val seenNorm = mutableSetOf<String>()
+        val merged = (translations + czSkAlts + enAlts + romanizedOtherAlts)
+            .map { it.trim() }
+            .filter { title ->
+                if (title.length < 2) return@filter false
+                val norm = page.kelp.core.search.QueryNormalizer.normalizeText(title)
+                norm.length >= 2 && seenNorm.add(norm)
             }
-            aliasCache[cacheKey] = merged
+            .take(6)
+
+        // Avoid poisoning the cache with empty results when both requests failed (e.g., offline startup)
+        if (anySucceeded) {
+            synchronized(cacheLock) {
+                if (aliasCache.size > 256) {
+                    aliasCache.keys.firstOrNull()?.let { aliasCache.remove(it) }
+                }
+                aliasCache[cacheKey] = merged
+            }
         }
         return merged
+    }
+
+    private fun isLatinScriptTitle(title: String): Boolean {
+        val stripped = page.kelp.core.search.QueryNormalizer.stripDiacritics(title)
+        val letters = stripped.count { it.isLetter() }
+        if (letters < 2) return false
+        val asciiLetters = stripped.count { it in 'a'..'z' || it in 'A'..'Z' }
+        return asciiLetters == letters
     }
 
     suspend fun fetchTrendingAll(page: Int = 1): List<MediaSummary> = coroutineScope {
@@ -230,41 +256,76 @@ class TmdbApiClient(
         }.getOrDefault(emptyList())
 
     suspend fun fetchAlternativeTitles(mediaType: MediaType, tmdbId: Int): List<TmdbAlternativeTitle> =
-        runCatching {
-            val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
-            val response = httpClient.get("$BASE_URL/$segment/$tmdbId/alternative_titles") {
-                header(HttpHeaders.Authorization, "Bearer $bearerToken")
-            }
-            if (!response.status.isSuccess()) return emptyList()
+        fetchAlternativeTitlesResult(mediaType, tmdbId).second
+
+    private suspend fun fetchAlternativeTitlesResult(
+        mediaType: MediaType,
+        tmdbId: Int
+    ): Pair<Boolean, List<TmdbAlternativeTitle>> = try {
+        val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+        val response = httpClient.get("$BASE_URL/$segment/$tmdbId/alternative_titles") {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        if (!response.status.isSuccess()) {
+            false to emptyList()
+        } else {
             val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
-            val array = (obj["titles"] ?: obj["results"]) as? JsonArray ?: return emptyList()
-            array.mapNotNull { el ->
-                val item = el as? JsonObject ?: return@mapNotNull null
-                val country = item["iso_3166_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (title.isBlank() || country !in PREFERRED_ALIAS_COUNTRIES) return@mapNotNull null
-                TmdbAlternativeTitle(countryCode = country, title = title)
+            val array = (obj["titles"] ?: obj["results"]) as? JsonArray
+            if (array == null) {
+                true to emptyList()
+            } else {
+                val items = array.mapNotNull { el ->
+                    val item = el as? JsonObject ?: return@mapNotNull null
+                    val country = item["iso_3166_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val title = item["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (title.isBlank()) return@mapNotNull null
+                    if (country !in PREFERRED_ALIAS_COUNTRIES && country !in EXTENDED_LATIN_ALIAS_COUNTRIES) return@mapNotNull null
+                    TmdbAlternativeTitle(countryCode = country, title = title)
+                }
+                true to items
             }
-        }.getOrDefault(emptyList())
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        false to emptyList()
+    }
 
     suspend fun fetchTranslationTitles(mediaType: MediaType, tmdbId: Int): List<String> =
-        runCatching {
-            val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
-            val response = httpClient.get("$BASE_URL/$segment/$tmdbId/translations") {
-                header(HttpHeaders.Authorization, "Bearer $bearerToken")
-            }
-            if (!response.status.isSuccess()) return emptyList()
+        fetchTranslationTitlesResult(mediaType, tmdbId).second
+
+    private suspend fun fetchTranslationTitlesResult(
+        mediaType: MediaType,
+        tmdbId: Int
+    ): Pair<Boolean, List<String>> = try {
+        val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
+        val response = httpClient.get("$BASE_URL/$segment/$tmdbId/translations") {
+            header(HttpHeaders.Authorization, "Bearer $bearerToken")
+        }
+        if (!response.status.isSuccess()) {
+            false to emptyList()
+        } else {
             val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
-            val translations = obj["translations"] as? JsonArray ?: return emptyList()
-            translations.mapNotNull { el ->
-                val item = el as? JsonObject ?: return@mapNotNull null
-                val langCode = item["iso_639_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (langCode !in PREFERRED_ALIAS_LANGUAGES) return@mapNotNull null
-                val data = item["data"] as? JsonObject ?: return@mapNotNull null
-                (data["title"]?.jsonPrimitive?.contentOrNull ?: data["name"]?.jsonPrimitive?.contentOrNull)
-                    ?.takeIf { it.isNotBlank() }
+            val translations = obj["translations"] as? JsonArray
+            if (translations == null) {
+                true to emptyList()
+            } else {
+                val items = translations.mapNotNull { el ->
+                    val item = el as? JsonObject ?: return@mapNotNull null
+                    val langCode = item["iso_639_1"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (langCode !in PREFERRED_ALIAS_LANGUAGES) return@mapNotNull null
+                    val data = item["data"] as? JsonObject ?: return@mapNotNull null
+                    (data["title"]?.jsonPrimitive?.contentOrNull ?: data["name"]?.jsonPrimitive?.contentOrNull)
+                        ?.takeIf { it.isNotBlank() }
+                }
+                true to items
             }
-        }.getOrDefault(emptyList())
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        false to emptyList()
+    }
 
     private suspend fun fetchMovieList(url: String, params: Map<String, String>): List<Movie> = runCatching {
         val response = httpClient.get(url) {
@@ -386,6 +447,7 @@ class TmdbApiClient(
             "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzMzUxNDI3NDJjNThkODQ5YmE0NGM4YTQyM2QxNGM4YyIsIm5iZiI6MTc0NzUwMDU0Mi43ODQ5OTk4LCJzdWIiOiI2ODI4YmRmZWVmNjg4Mzc3OWJmNTUzOGMiLCJzY29wZXMiOlsiYXBpX3JlYWQiXSwidmVyc2lvbiI6MX0._mK2ZeSJHqJ302yQdKOkNXe7mFdwJjlx3EsiNsb8mRI"
 
         private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB")
+        private val EXTENDED_LATIN_ALIAS_COUNTRIES = setOf("JP", "KR", "FR", "DE", "ES", "IT", "PL", "CA", "AU")
         private val PREFERRED_ALIAS_LANGUAGES = setOf("cs", "sk", "en")
     }
 }

@@ -1221,6 +1221,7 @@ object EnglishStrings : KelpStrings {
     override val errInvalidUrlScheme = "Invalid URL — must start with http:// or https://"
     override fun errServerHttp(statusCode: Int) = "Server returned HTTP error $statusCode"
     override fun errFileUnreadable(filePath: String) = "File cannot be read or does not exist: $filePath"
+    override fun errInvalidAddonDefinition(details: String) = "Invalid KELP add-on definition: $details"
     override fun errInvalidRedirect(code: Int) = "Invalid redirect ($code)"
     override val errCancelled = "Cancelled"
     override val errDownloadGeneric = "Download error"

@@ -18,7 +18,8 @@ Tento modul obsahuje veškerou byznys logiku, modely, síťovou vrstvu, neutrál
 - Podporované protokoly (`AddonProtocolType`): `STREMIO_V3`, `DECLARATIVE_JSON`, `WEBDAV`, `LOCAL_DISK`.
 - **Neporušitelné pravidlo:** Nikdy nepřidávej specifickou logiku, URL, hlavičky ani názvy konkrétních třetistranných hostingových služeb do kódu, komentářů ani testů.
 - `AddonRegistryManager` při instalaci z URL automaticky rozlišuje deklarativní JSON manifest (obsahuje `manifest` + `search`/`streamUrl`) od Stremio v3 (`stremio://` nebo `manifest.json`).
-- `DeclarativeJsonAddonResolver` zpracovává obecné pipeline kroky (`http`, `parallel`, `set`, `clear`, `assert`, `sha1`, `md5`, `md5crypt`, `regex`, XML/JSON path včetně `[?(@.k=='v')]`) a šablonové filtry `{{var|filter}}` s automatickým opakováním přihlášení při vypršení tokenu.
+- `DeclarativeJsonAddonResolver` zpracovává obecné pipeline kroky (`http`, `parallel`, `if`, `set`, `clear`, `assert`, `sha1`, `sha256`, `md5`, `md5crypt`, `base64_encode`/`decode`, `url_encode`/`decode`, `regex`, `replace`), extrakci XML/JSON/HTML-regex seznamů (`listElement`, `listPattern`, `itemFilter`, `excludeWhen`), stránkování (`maxPages`, `offset`, `limit`), řetězené šablonové filtry `{{var|f1|f2}}` a automatické opakování přihlášení při vypršení tokenu jak při resolve URL, tak při vyhledávání (viz [docs/ADDON_FORMAT.md](../docs/ADDON_FORMAT.md)).
+- `AddonRegistryManager` při instalaci validuje deklarativní manifest přes `DeclarativeJsonAddonResolver.validateDefinition(...)`.
 
 ---
 

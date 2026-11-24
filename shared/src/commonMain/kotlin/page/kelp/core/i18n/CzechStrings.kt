@@ -1263,6 +1263,7 @@ object CzechStrings : KelpStrings {
     override val errInvalidUrlScheme = "Neplatná URL – musí začínat http:// nebo https://"
     override fun errServerHttp(statusCode: Int) = "Server vrátil chybu HTTP $statusCode"
     override fun errFileUnreadable(filePath: String) = "Soubor nelze přečíst nebo neexistuje: $filePath"
+    override fun errInvalidAddonDefinition(details: String) = "Neplatná definice KELP doplňku: $details"
     override fun errInvalidRedirect(code: Int) = "Neplatné přesměrování ($code)"
     override val errCancelled = "Ukončeno"
     override val errDownloadGeneric = "Chyba stahování"
