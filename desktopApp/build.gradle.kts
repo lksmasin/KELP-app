@@ -17,6 +17,8 @@ dependencies {
     implementation(libs.jna.platform)
 
     implementation(libs.compose.uiToolingPreview)
+
+    testImplementation(libs.kotlin.testJunit)
 }
 
 compose.desktop {

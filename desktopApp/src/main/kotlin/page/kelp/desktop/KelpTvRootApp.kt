@@ -29,6 +29,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -135,12 +136,20 @@ fun KelpTvRootApp(
                 fontScale = scaleDiag.effectiveFontScale
             )
         }
+        val baseViewConfig = LocalViewConfiguration.current
+        val desktopViewConfig = remember(baseViewConfig, overriddenDensity) {
+            DesktopScaledViewConfiguration(
+                delegate = baseViewConfig,
+                touchSlop = computeDesktopTouchSlopPx(overriddenDensity)
+            )
+        }
 
         CompositionLocalProvider(
             LocalKelpStrings provides currentStrings,
             LocalDesktopBackDispatcher provides backDispatcher,
             LocalUiScaleDiagnostics provides scaleDiag,
-            LocalDensity provides overriddenDensity
+            LocalDensity provides overriddenDensity,
+            LocalViewConfiguration provides desktopViewConfig
         ) {
             BackHandler(
                 enabled = !showOnboarding && (activeStream != null || isStreamDialogOpen || detailState != null || activeTvTab != TvSectionTab.HOME)

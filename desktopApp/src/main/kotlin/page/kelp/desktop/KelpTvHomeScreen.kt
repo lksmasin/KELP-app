@@ -24,8 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -258,7 +256,7 @@ fun TvHomeDiscoveryScreen(
         }
     }
 
-    LazyColumn(
+    DesktopLazyColumn(
         state = columnListState,
         modifier = Modifier
             .fillMaxSize()
@@ -400,7 +398,7 @@ internal fun TvLeftPinnedPosterRow(
         }
 
         // Uniform Horizontal 16:9 Media Cards Row
-        LazyRow(
+        DesktopLazyRow(
             state = rowListState,
             userScrollEnabled = true,
             contentPadding = PaddingValues(start = leftAnchorMargin, end = 48.dp),

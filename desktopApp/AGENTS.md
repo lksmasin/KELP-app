@@ -18,8 +18,12 @@ Desktop sdílí strukturu obrazovek s Android TV přes vlastní shimy v `desktop
    - Každý klikatelný prvek má `PointerIcon.Hand`.
    - Skutečný textový vstup používá `BasicTextField` (`PasswordVisualTransformation` pro hesla) + podporu vkládání ze schránky (`LocalClipboardManager`, `Ctrl+V`).
    - Hover nad epizodou v detailu nebo kanálem v Živé TV živě aktualizuje pravý náhled (`onHoverChanged`).
-   - V přehrávači (`KelpTvPlayerScreen.kt`): pohyb myši zobrazí OSD, kliknutí na video přepne OSD/pauzu, kliknutí do Canvas časové osy provede přímý seek (`detectTapGestures`) a spodní transportní řada zůstává v režimu myši plně rozbalená.
+   - V přehrávači (`KelpTvPlayerScreen.kt`): pohyb myši zobrazí OSD, kliknutí na video přepne OSD/pauzu (s 350 ms ochranou proti dotykovému `MOUSE_MOVED` před prvním tapem), kliknutí i tažení prstem/myší po Canvas časové ose provede plynulý seek (`awaitEachGesture`) a spodní transportní řada zůstává v režimu myši plně rozbalená.
    - `ESC` prochází LIFO zásobníkem `DesktopBackDispatcher` přes `BackHandler`.
+4. **Dotykové scrollování na Linux/Windows tabletech (`DesktopTouchScroll.kt`):**
+   - OpenJDK AWT na Linuxu (X11 / Wayland+XWayland) doručuje jednoprstý dotyk jako `MouseEvent` (`PointerType.Mouse`), pro který Compose `ScrollableNode` nativně blokuje drag (`CanDragCalculation = { it != PointerType.Mouse }`).
+   - **VŽDY** používej `DesktopLazyColumn`, `DesktopLazyRow`, `DesktopLazyVerticalGrid`, `Modifier.desktopVerticalScroll(...)` a `Modifier.desktopHorizontalScroll(...)` (místo holých `LazyColumn`/`LazyRow`/`LazyVerticalGrid`/`verticalScroll`/`horizontalScroll`), aby všude fungovalo 1:1 tažení prstem s inerciálním dojezdem (fling), vnořená koordinace `DesktopLazyRow` uvnitř `DesktopLazyColumn`, a korektní zrušení `clickable` během scrollu.
+   - `KelpTvRootApp.kt` poskytuje škálovanou `LocalViewConfiguration` (`computeDesktopTouchSlopPx` = `10.dp` v aktivní `LocalDensity`), aby touch slop seděl i na 4K Linux tabletech.
 
 ---
 

@@ -20,11 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -171,7 +167,7 @@ fun TvSearchScreen(
             modifier = Modifier
                 .width(248.dp)
                 .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
+                .desktopVerticalScroll(rememberScrollState())
                 .padding(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
@@ -576,7 +572,7 @@ fun TvSearchScreen(
                     )
                 }
             } else {
-                LazyVerticalGrid(
+                DesktopLazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 260.dp),
                     contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 56.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
@@ -1010,7 +1006,7 @@ fun TvLiveTvScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             if (channels.isNotEmpty()) {
-                LazyRow(
+                DesktopLazyRow(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1184,7 +1180,7 @@ fun TvLiveTvScreen(
                 horizontalArrangement = Arrangement.spacedBy(32.dp)
             ) {
                 // Left Column: Channel list
-                LazyColumn(
+                DesktopLazyColumn(
                     modifier = Modifier
                         .width(390.dp)
                         .fillMaxHeight(),
@@ -1447,7 +1443,7 @@ fun TvLiveTvScreen(
                                 )
                             }
                         } else {
-                            LazyColumn(
+                            DesktopLazyColumn(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
@@ -1637,7 +1633,7 @@ private fun TvLiveTvSourcesListPane(
             )
         }
 
-        LazyColumn(
+        DesktopLazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
@@ -1775,7 +1771,7 @@ private fun TvLiveTvAddSourceForm(
             )
         }
 
-        LazyColumn(
+        DesktopLazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {

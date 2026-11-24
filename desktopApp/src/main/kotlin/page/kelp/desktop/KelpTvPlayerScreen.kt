@@ -9,7 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -164,6 +165,8 @@ fun TvPlayerScreen(
     }
 
     var osdVisible by remember { mutableStateOf(true) }
+    var osdRevealedByPointerMoveAtMs by remember { mutableLongStateOf(0L) }
+    var scrubbingFraction by remember(stream.id) { mutableStateOf<Float?>(null) }
     var activeModal by remember { mutableStateOf(TvPlayerModal.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
     var resizeMode by remember {
@@ -260,8 +263,8 @@ fun TvPlayerScreen(
     }
 
     // Auto-hide OSD after 5s of inactivity during active playback
-    LaunchedEffect(osdVisible, activeModal, playerState.isPlaying, playerState.errorMessage, lastInteractionTick) {
-        if (osdVisible && activeModal == TvPlayerModal.NONE && playerState.isPlaying && playerState.errorMessage == null) {
+    LaunchedEffect(osdVisible, activeModal, scrubbingFraction != null, playerState.isPlaying, playerState.errorMessage, lastInteractionTick) {
+        if (osdVisible && activeModal == TvPlayerModal.NONE && scrubbingFraction == null && playerState.isPlaying && playerState.errorMessage == null) {
             delay(5000L)
             osdVisible = false
             focusedBottomIndex = -1
@@ -424,6 +427,7 @@ fun TvPlayerScreen(
                 lastInteractionTick++
                 if (!osdVisible && playerState.errorMessage == null) {
                     osdVisible = true
+                    osdRevealedByPointerMoveAtMs = System.currentTimeMillis()
                 }
             }
             .onPreviewKeyEvent { event ->
@@ -503,9 +507,10 @@ fun TvPlayerScreen(
                     indication = null,
                     onClick = {
                         lastInteractionTick++
+                        val nowMs = System.currentTimeMillis()
                         if (!osdVisible) {
                             osdVisible = true
-                        } else {
+                        } else if (shouldTogglePlayPauseOnVideoTap(osdVisible, nowMs, osdRevealedByPointerMoveAtMs)) {
                             controller.playerBackend.togglePlayPause()
                         }
                     }
@@ -770,10 +775,12 @@ fun TvPlayerScreen(
 
                     // ROW 2: Timeline with Chapter Markers, Playhead, Current Time + Playback Status Icon, and Remaining Time
                     val durationMs = playerState.durationMs.coerceAtLeast(1L)
-                    val progressFraction = if (playerState.durationMs > 0L) {
+                    val playbackProgressFraction = if (playerState.durationMs > 0L) {
                         (playerState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     } else 0f
-                    val remainingMs = (playerState.durationMs - playerState.positionMs).coerceAtLeast(0L)
+                    val progressFraction = scrubbingFraction ?: playbackProgressFraction
+                    val displayedPositionMs = scrubbingFraction?.let { (durationMs * it).toLong() } ?: playerState.positionMs
+                    val remainingMs = (playerState.durationMs - displayedPositionMs).coerceAtLeast(0L)
 
                     Column(
                         modifier = Modifier
@@ -823,32 +830,60 @@ fun TvPlayerScreen(
                             },
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Custom Canvas Timeline Track with Chapter Gaps, Playhead Line & Mouse Click-to-Seek
+                        // Custom Canvas Timeline Track with Chapter Gaps, Playhead Line & Touch/Mouse Tap + Drag-to-Scrub
+                        val isTimelineEngaged = isSeekBarFocused || scrubbingFraction != null
+                        val latestDurationMs by rememberUpdatedState(playerState.durationMs)
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(16.dp)
+                                .height(28.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .pointerInput(durationMs) {
-                                    detectTapGestures { offset ->
+                                .pointerInput(stream.id) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        down.consume()
                                         lastInteractionTick++
                                         runCatching { seekBarFocusRequester.requestFocus() }
                                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                        val clickFraction = (offset.x / widthPx).coerceIn(0f, 1f)
-                                        val targetMs = (durationMs * clickFraction).toLong()
-                                        controller.playerBackend.seekTo(targetMs)
+                                        var currentFraction = (down.position.x / widthPx).coerceIn(0f, 1f)
+                                        scrubbingFraction = currentFraction
+
+                                        var finishedWithRelease = false
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                currentFraction = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                                scrubbingFraction = currentFraction
+                                                lastInteractionTick++
+                                                change.consume()
+                                                if (!change.pressed) {
+                                                    finishedWithRelease = true
+                                                    break
+                                                }
+                                            }
+
+                                            val activeDurationMs = latestDurationMs
+                                            if (finishedWithRelease && activeDurationMs > 0L) {
+                                                controller.playerBackend.seekTo((activeDurationMs * currentFraction).toLong())
+                                            }
+                                        } finally {
+                                            scrubbingFraction = null
+                                        }
                                     }
                                 }
                         ) {
                             val w = size.width
                             val h = size.height
-                            val barHeight = if (isSeekBarFocused) 7.dp.toPx() else 5.dp.toPx()
+                            val barHeight = if (isTimelineEngaged) 7.dp.toPx() else 5.dp.toPx()
                             val barTop = (h - barHeight) / 2f
                             val corner = CornerRadius(barHeight / 2f, barHeight / 2f)
 
                             // Base Track
                             drawRoundRect(
-                                color = Color.White.copy(alpha = if (isSeekBarFocused) 0.32f else 0.22f),
+                                color = Color.White.copy(alpha = if (isTimelineEngaged) 0.32f else 0.22f),
                                 topLeft = Offset(0f, barTop),
                                 size = Size(w, barHeight),
                                 cornerRadius = corner
@@ -858,7 +893,7 @@ fun TvPlayerScreen(
                             val fillW = (w * progressFraction).coerceIn(0f, w)
                             if (fillW > 0f) {
                                 drawRoundRect(
-                                    color = if (isSeekBarFocused) Color.White else Color.White.copy(alpha = 0.82f),
+                                    color = if (isTimelineEngaged) Color.White else Color.White.copy(alpha = 0.82f),
                                     topLeft = Offset(0f, barTop),
                                     size = Size(fillW, barHeight),
                                     cornerRadius = corner
@@ -877,8 +912,8 @@ fun TvPlayerScreen(
                             }
 
                             // Playhead Vertical Indicator
-                            val playheadWidth = if (isSeekBarFocused) 3.dp.toPx() else 2.dp.toPx()
-                            val playheadHeight = if (isSeekBarFocused) 15.dp.toPx() else 11.dp.toPx()
+                            val playheadWidth = if (isTimelineEngaged) 3.dp.toPx() else 2.dp.toPx()
+                            val playheadHeight = if (isTimelineEngaged) 15.dp.toPx() else 11.dp.toPx()
                             val playheadX = fillW.coerceIn(playheadWidth / 2f, (w - playheadWidth / 2f).coerceAtLeast(0f))
                             drawRoundRect(
                                 color = Color.White,
@@ -901,7 +936,7 @@ fun TvPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Text(
-                                    text = formatTvDurationMs(playerState.positionMs),
+                                    text = formatTvDurationMs(displayedPositionMs),
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
@@ -924,9 +959,12 @@ fun TvPlayerScreen(
                                     )
                                 }
 
-                                if (activeChapter != null && (isSeekBarFocused || !DesktopInputMode.isKeyboard)) {
+                                val displayedChapter = remember(chapters, displayedPositionMs) {
+                                    chapters.lastOrNull { displayedPositionMs >= it.startMs }
+                                }
+                                if (displayedChapter != null && (isTimelineEngaged || !DesktopInputMode.isKeyboard)) {
                                     Text(
-                                        text = "•  ${activeChapter.title}",
+                                        text = "•  ${displayedChapter.title}",
                                         color = Color.White.copy(alpha = 0.68f),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
@@ -1524,7 +1562,7 @@ fun TvPlayerScreen(
                             )
                         }
                     } else {
-                        LazyColumn(
+                        DesktopLazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(bottom = 24.dp)

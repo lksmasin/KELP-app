@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -250,6 +250,13 @@ fun TvSettingsScreen(
                 }
             }
 
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .desktopVerticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
             categories.forEachIndexed { index, item ->
                 val isSelected = item == activeTvCategory
                 var isItemFocused by remember { mutableStateOf(false) }
@@ -332,6 +339,7 @@ fun TvSettingsScreen(
                         )
                     }
                 )
+            }
             }
         }
 
@@ -439,7 +447,7 @@ fun TvSettingsScreen(
                         ) {
                             controller.syncCoordinator.buildCurrentPairingQrUri()
                         }
-                        LazyColumn(
+                        DesktopLazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -666,7 +674,7 @@ fun TvSettingsScreen(
                     }
 
                     TvWorkingCategory.PLAYER -> {
-                        LazyColumn(
+                        DesktopLazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -762,7 +770,7 @@ fun TvSettingsScreen(
                             "bold" to s.settingsSubWeightBold
                         )
 
-                        LazyColumn(
+                        DesktopLazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -848,7 +856,7 @@ fun TvSettingsScreen(
                         )
                         val defaultBackupPath = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_library_backup.json"
 
-                        LazyColumn(
+                        DesktopLazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1040,7 +1048,7 @@ fun TvSettingsScreen(
                             it.code to "${it.nativeName} (${it.code})"
                         }
 
-                        LazyColumn(
+                        DesktopLazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1172,7 +1180,7 @@ private fun TvAddonsList(
     onSelectAddon: (InstalledAddonEntry) -> Unit
 ) {
     val s = LocalKelpStrings.current
-    LazyColumn(
+    DesktopLazyColumn(
         contentPadding = PaddingValues(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1268,7 +1276,7 @@ private fun TvAddonDetailList(
         else -> verifyIndex + 1
     }
 
-    LazyColumn(
+    DesktopLazyColumn(
         contentPadding = PaddingValues(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

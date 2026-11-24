@@ -16,13 +16,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.LocalContentColor
@@ -431,7 +429,8 @@ fun TvLibraryScreen(
             Column(
                 modifier = Modifier
                     .width(234.dp)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .desktopVerticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -704,7 +703,7 @@ fun TvLibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LazyRow(
+                            DesktopLazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -776,7 +775,7 @@ fun TvLibraryScreen(
                             )
                         }
                     } else {
-                        LazyVerticalGrid(
+                        DesktopLazyVerticalGrid(
                             columns = GridCells.Fixed(LIBRARY_GRID_COLUMNS),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -1023,7 +1022,7 @@ private fun DesktopOfflineManagerView(
                 )
             }
         } else {
-            LazyColumn(
+            DesktopLazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 36.dp)
@@ -1505,7 +1504,7 @@ private fun DesktopLibrarySideDrawer(
             }
 
             if (!showCollectionsStep) {
-                LazyColumn(
+                DesktopLazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1565,7 +1564,7 @@ private fun DesktopLibrarySideDrawer(
                     }
                 }
             } else {
-                LazyColumn(
+                DesktopLazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {

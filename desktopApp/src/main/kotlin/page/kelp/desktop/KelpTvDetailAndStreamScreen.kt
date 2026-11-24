@@ -21,9 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.LocalContentColor
@@ -596,7 +596,8 @@ private fun TvDetailOverviewStep(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .widthIn(max = 680.dp),
+            .widthIn(max = 680.dp)
+            .desktopVerticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center
     ) {
         // 1. Clear Art Logo (or bold title fallback)
@@ -774,7 +775,7 @@ private fun TvDetailSeasonsStep(
                 )
             }
         } else {
-            LazyColumn(
+            DesktopLazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -965,7 +966,7 @@ private fun TvDetailEpisodesStep(
             }
 
             if (seasons.size > 1) {
-                androidx.compose.foundation.lazy.LazyRow(
+                DesktopLazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1029,7 +1030,7 @@ private fun TvDetailEpisodesStep(
                     )
                 }
             } else {
-                LazyColumn(
+                DesktopLazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1169,6 +1170,7 @@ private fun TvDetailEpisodesStep(
                     .weight(1f)
                     .widthIn(max = 560.dp)
                     .fillMaxHeight()
+                    .desktopVerticalScroll(rememberScrollState())
                     .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1398,7 +1400,7 @@ private fun TvDetailCollectionPickerModal(
                 overflow = TextOverflow.Ellipsis
             )
 
-            LazyColumn(
+            DesktopLazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -1871,10 +1873,13 @@ fun TvStreamPickerOverlay(
             // 2. Dynamic Filter Chips + Addon Filter (when 2+ addons) + Sort Switcher
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .desktopHorizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2039,7 +2044,7 @@ fun TvStreamPickerOverlay(
                     )
                 }
             } else {
-                LazyColumn(
+                DesktopLazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
