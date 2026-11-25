@@ -55,6 +55,7 @@ fun KelpTvRootApp(
 ) {
     val detailState by controller.detailState.collectAsState()
     val activeStream by controller.activeStream.collectAsState()
+    val activeLiveSession by controller.activeLiveSession.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
@@ -267,8 +268,13 @@ fun KelpTvRootApp(
                 }
             }
 
-                // 3. Full-screen Video Player Overlay
-                if (activeStream != null) {
+                // 3. Full-screen Video Player Overlay (Dedicated Live TV Player vs. VOD Player)
+                if (activeLiveSession != null) {
+                    TvLivePlayerScreen(
+                        controller = controller,
+                        session = activeLiveSession!!
+                    )
+                } else if (activeStream != null) {
                     TvPlayerScreen(
                         controller = controller,
                         stream = activeStream!!

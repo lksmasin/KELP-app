@@ -185,12 +185,29 @@ fun TvPlayerScreen(
     val upNextCancelFocusRequester = remember { FocusRequester() }
 
     var dismissedIntroStartSec by remember(stream.id) { mutableStateOf<Double?>(null) }
+    var autoSkippedIntroStartSec by remember(stream.id) { mutableStateOf<Double?>(null) }
     var upNextAutoPlayCancelled by remember(stream.id) { mutableStateOf(false) }
 
+    val seekStepMs = settings.seekStepSeconds.coerceIn(5, 60) * 1_000L
+    val configuredCountdownSec = settings.upNextCountdownSeconds.coerceIn(5, 30)
+    val skipIntroMode = settings.effectiveSkipIntroMode
     val activeIntro = playerState.activeIntroChapter
     val isCurrentIntroDismissed = activeIntro != null &&
         dismissedIntroStartSec?.let { abs(it - activeIntro.startSeconds) < 3.0 } == true
-    val showSkipIntroButton = settings.skipIntroEnabled &&
+
+    LaunchedEffect(stream.id, skipIntroMode, activeIntro?.startSeconds) {
+        if (skipIntroMode == "auto" &&
+            activeIntro != null &&
+            activeIntro.endSeconds != null &&
+            playerState.errorMessage == null &&
+            autoSkippedIntroStartSec?.let { abs(it - activeIntro.startSeconds) < 3.0 } != true
+        ) {
+            autoSkippedIntroStartSec = activeIntro.startSeconds
+            controller.playerBackend.skipIntro()
+        }
+    }
+
+    val showSkipIntroButton = skipIntroMode == "button" &&
         activeIntro != null &&
         activeIntro.endSeconds != null &&
         !isCurrentIntroDismissed &&
@@ -208,13 +225,15 @@ fun TvPlayerScreen(
         settings.autoPlayNextEpisodeEnabled &&
         !upNextAutoPlayCancelled
 
-    var upNextCountdownSec by remember(stream.id, showUpNextCard) { mutableIntStateOf(12) }
+    var upNextCountdownSec by remember(stream.id, showUpNextCard, configuredCountdownSec) {
+        mutableIntStateOf(configuredCountdownSec)
+    }
     val latestIsPlaying by rememberUpdatedState(playerState.isPlaying)
     val latestIsCompleted by rememberUpdatedState(playerState.isCompleted)
 
-    LaunchedEffect(stream.id, isUpNextCountdownActive) {
+    LaunchedEffect(stream.id, isUpNextCountdownActive, configuredCountdownSec) {
         if (isUpNextCountdownActive) {
-            upNextCountdownSec = 12
+            upNextCountdownSec = configuredCountdownSec
             while (upNextCountdownSec > 0 && !upNextAutoPlayCancelled) {
                 delay(1000L)
                 if (latestIsPlaying || latestIsCompleted) {
@@ -350,16 +369,18 @@ fun TvPlayerScreen(
         isTvEpisode,
         currentSeason,
         currentEpisode,
+        seekStepMs,
         s
     ) {
+        val seekSecLabel = (seekStepMs / 1_000L).toInt()
         buildList {
             add(
                 TvBottomControlItem(
                     id = "rewind",
-                    label = "-10 s",
+                    label = "-$seekSecLabel s",
                     icon = KelpIconType.SKIP_BACK,
                     onClick = {
-                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                        controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                     }
                 )
             )
@@ -376,10 +397,10 @@ fun TvPlayerScreen(
             add(
                 TvBottomControlItem(
                     id = "forward",
-                    label = "+10 s",
+                    label = "+$seekSecLabel s",
                     icon = KelpIconType.SKIP_FORWARD,
                     onClick = {
-                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                        controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                     }
                 )
             )
@@ -479,14 +500,14 @@ fun TvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (!osdVisible && playerState.errorMessage == null) {
-                            controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                            controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                             osdVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (!osdVisible && playerState.errorMessage == null) {
-                            controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                            controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                             osdVisible = true
                             true
                         } else false
@@ -525,6 +546,9 @@ fun TvPlayerScreen(
         // 2. External Subtitle Overlay (for custom parsed cues)
         val subtitleText = playerState.activeSubtitleText
         if (!subtitleText.isNullOrBlank()) {
+            val subFontSize = settings.subtitleFontSizeSp.coerceIn(18, 42)
+            val subPadH = settings.subtitlePaddingDp.coerceIn(6, 28).dp
+            val subPadV = (settings.subtitlePaddingDp / 2).coerceIn(4, 16).dp
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -533,14 +557,22 @@ fun TvPlayerScreen(
                         vertical = if (osdVisible) 210.dp else settings.subtitleBottomOffsetDp.dp
                     )
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = settings.subtitleBgOpacity.coerceIn(0f, 1f)))
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .background(
+                        page.kelp.ui.parseKelpHexColor(settings.subtitleBgColorHex, Color.Black)
+                            .copy(alpha = settings.subtitleBgOpacity.coerceIn(0f, 1f))
+                    )
+                    .padding(horizontal = subPadH, vertical = subPadV)
             ) {
                 Text(
                     text = subtitleText,
-                    color = Color.White,
-                    fontSize = settings.subtitleFontSizeSp.coerceIn(18, 42).sp,
-                    fontWeight = FontWeight.Medium,
+                    color = page.kelp.ui.parseKelpHexColor(settings.subtitleColorHex, Color.White),
+                    fontSize = subFontSize.sp,
+                    lineHeight = (subFontSize * settings.subtitleLineHeightMultiplier.coerceIn(1.05f, 1.8f)).sp,
+                    fontWeight = if (settings.subtitleFontWeight.equals("bold", ignoreCase = true)) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.Normal
+                    },
                     textAlign = TextAlign.Center
                 )
             }
@@ -578,7 +610,7 @@ fun TvPlayerScreen(
                             dimmed = false,
                             onClick = {
                                 controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
-                                controller.openStreamSelectModal(currentSeason, currentEpisode)
+                                controller.openStreamSelectModal(currentSeason, currentEpisode, forceManualPicker = true)
                             },
                             modifier = Modifier
                                 .focusRequester(errorExitFocusRequester)
@@ -1306,6 +1338,8 @@ fun TvPlayerScreen(
                 resizeMode,
                 resizeModeLabel,
                 settings.autoFrameRateEnabled,
+                playerState.playbackSpeed,
+                playerState.subtitleDelayMs,
                 chapters,
                 activeChapter,
                 s
@@ -1455,6 +1489,36 @@ fun TvPlayerScreen(
                             )
                             add(
                                 TvPlayerModalEntry(
+                                    id = "opt_speed",
+                                    title = s.playerSpeedOptionTitle("${playerState.playbackSpeed}×"),
+                                    subtitle = s.playerSpeedOptionDesc,
+                                    selected = abs(playerState.playbackSpeed - 1.0f) > 0.02f,
+                                    onSelect = {
+                                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+                                        val curIdx = speeds.indexOfFirst { abs(it - playerState.playbackSpeed) < 0.05f }
+                                        val nextSpeed = speeds[(curIdx + 1) % speeds.size]
+                                        controller.playerBackend.setPlaybackSpeed(nextSpeed)
+                                    }
+                                )
+                            )
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "opt_sub_delay",
+                                    title = s.playerSubDelayTitle(s.settingsSubDelayValue(playerState.subtitleDelayMs)),
+                                    subtitle = s.playerSubDelayDesc,
+                                    selected = playerState.subtitleDelayMs != 0,
+                                    onSelect = {
+                                        val nextDelay = if (playerState.subtitleDelayMs >= 2000) {
+                                            -1000
+                                        } else {
+                                            playerState.subtitleDelayMs + 250
+                                        }
+                                        controller.playerBackend.setSubtitleDelayMs(nextDelay)
+                                    }
+                                )
+                            )
+                            add(
+                                TvPlayerModalEntry(
                                     id = "opt_change_stream",
                                     title = s.playerSelectOtherStream,
                                     subtitle = listOfNotNull(
@@ -1466,7 +1530,7 @@ fun TvPlayerScreen(
                                     onSelect = {
                                         activeModal = TvPlayerModal.NONE
                                         controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
-                                        controller.openStreamSelectModal(currentSeason, currentEpisode)
+                                        controller.openStreamSelectModal(currentSeason, currentEpisode, forceManualPicker = true)
                                     }
                                 )
                             )

@@ -250,7 +250,9 @@ class LibMpvJnaBackend(
 
     private val renderLock = Any()
     private val mpvCoreLock = Any()
+    @Volatile
     private var mpvHandle: Pointer? = null
+    @Volatile
     private var renderContext: Pointer? = null
     var lastDiagnostic: String = "uninitialized"
         private set
@@ -268,12 +270,12 @@ class LibMpvJnaBackend(
         frameUpdatePending.set(true)
     }
 
-    // Pre-allocated native render buffers (1280x720 BGRA_8888, 64-byte aligned for SIMD swscale/zimg)
-    private val renderWidth = 1280
-    private val renderHeight = 720
-    private val renderStrideBytes = renderWidth * 4L
-    private val pixelByteArray = ByteArray(renderWidth * renderHeight * 4)
-    private val skiaImageInfo = ImageInfo(
+    // Pre-allocated native render buffers (1280x720 or 1920x1080 BGRA_8888, 64-byte aligned for SIMD swscale/zimg)
+    private var renderWidth = 1280
+    private var renderHeight = 720
+    private var renderStrideBytes = renderWidth * 4L
+    private var pixelByteArray = ByteArray(renderWidth * renderHeight * 4)
+    private var skiaImageInfo = ImageInfo(
         renderWidth,
         renderHeight,
         ColorType.BGRA_8888,
@@ -293,6 +295,9 @@ class LibMpvJnaBackend(
     private var composeFrameBitmaps: Array<ImageBitmap>? = null
     private var activeFrameBufferIndex: Int = 0
 
+    private var engineConfig: PlayerEngineConfig = PlayerEngineConfig()
+    private var subtitleDelayMs: Int = 0
+
     private val chapterStateLock = Any()
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var externalSubTracks: List<SubtitleTrackInfo> = emptyList()
@@ -310,6 +315,12 @@ class LibMpvJnaBackend(
     private var lastLoadedTrackCount: Int = -1
     private var lastLoadedChapterCount: Int = -1
     private var isTvEpisodeMode: Boolean = false
+    @Volatile
+    private var isLiveStreamMode: Boolean = false
+    @Volatile
+    private var lastOpenUrl: String = ""
+    private var lastOpenHeaders: Map<String, String> = emptyMap()
+    private var liveReconnectAttempts: Int = 0
     var autoFrameRateEnabled: Boolean = true
     var videoResizeMode: Int = 0
         private set
@@ -334,69 +345,89 @@ class LibMpvJnaBackend(
         }
     }
 
-    private fun readPropertyString(handle: Pointer, name: String): String? {
+    private fun readPropertyString(name: String): String? {
         val lib = nativeLib ?: return null
         return synchronized(mpvCoreLock) {
+            val handle = mpvHandle ?: return null
             readPropertyStringUnlocked(lib, handle, name)
         }
     }
 
-    private fun execMpvCommand(handle: Pointer, vararg args: String): Int {
+    private fun execMpvCommand(vararg args: String): Int {
         val lib = nativeLib ?: return -1
         return synchronized(mpvCoreLock) {
+            val handle = mpvHandle ?: return -1
             lib.mpv_command(handle, StringArray(args))
         }
     }
 
-    private fun initRenderBuffers() {
-        val totalBytes = (renderWidth * renderHeight * 4 + 64).toLong()
-        val rawMem = Memory(totalBytes)
-        rawMem.clear()
-        val peer = Pointer.nativeValue(rawMem)
-        val alignOffset = (64L - (peer and 63L)) and 63L
-        val alignedPtr = rawMem.share(alignOffset)
+    private fun initRenderBuffers(width: Int = renderWidth, height: Int = renderHeight) {
+        synchronized(renderLock) {
+            skiaFrameBitmaps?.forEach { bmp -> runCatching { bmp.close() } }
+            skiaFrameBitmaps = null
+            composeFrameBitmaps = null
 
-        val sizeMem = Memory(8L).apply {
-            setInt(0L, renderWidth)
-            setInt(4L, renderHeight)
-        }
-        val formatMem = Memory(8L).apply {
-            setString(0L, "bgr0", "ASCII")
-        }
-        val strideMem = Memory(8L).apply {
-            if (Native.SIZE_T_SIZE == 8) {
-                setLong(0L, renderStrideBytes)
-            } else {
-                setInt(0L, renderStrideBytes.toInt())
+            renderWidth = width
+            renderHeight = height
+            renderStrideBytes = width * 4L
+            pixelByteArray = ByteArray(width * height * 4)
+            skiaImageInfo = ImageInfo(
+                width,
+                height,
+                ColorType.BGRA_8888,
+                ColorAlphaType.OPAQUE
+            )
+
+            val totalBytes = (renderWidth * renderHeight * 4 + 64).toLong()
+            val rawMem = Memory(totalBytes)
+            rawMem.clear()
+            val peer = Pointer.nativeValue(rawMem)
+            val alignOffset = (64L - (peer and 63L)) and 63L
+            val alignedPtr = rawMem.share(alignOffset)
+
+            val sizeMem = Memory(8L).apply {
+                setInt(0L, renderWidth)
+                setInt(4L, renderHeight)
             }
-        }
-        val blockMem = Memory(4L).apply {
-            setInt(0L, 0)
-        }
+            val formatMem = Memory(8L).apply {
+                setString(0L, "bgr0", "ASCII")
+            }
+            val strideMem = Memory(8L).apply {
+                if (Native.SIZE_T_SIZE == 8) {
+                    setLong(0L, renderStrideBytes)
+                } else {
+                    setInt(0L, renderStrideBytes.toInt())
+                }
+            }
+            val blockMem = Memory(4L).apply {
+                setInt(0L, 0)
+            }
 
-        val ptrSize = Native.POINTER_SIZE.toLong()
-        val structStride = ptrSize * 2L
-        val paramsMem = Memory(structStride * 6L).apply { clear() }
-        writeRenderParam(paramsMem, 0, LibMpvNative.MPV_RENDER_PARAM_SW_SIZE, sizeMem)
-        writeRenderParam(paramsMem, 1, LibMpvNative.MPV_RENDER_PARAM_SW_FORMAT, formatMem)
-        writeRenderParam(paramsMem, 2, LibMpvNative.MPV_RENDER_PARAM_SW_STRIDE, strideMem)
-        writeRenderParam(paramsMem, 3, LibMpvNative.MPV_RENDER_PARAM_SW_POINTER, alignedPtr)
-        writeRenderParam(paramsMem, 4, LibMpvNative.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, blockMem)
-        writeRenderParam(paramsMem, 5, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
+            val ptrSize = Native.POINTER_SIZE.toLong()
+            val structStride = ptrSize * 2L
+            val paramsMem = Memory(structStride * 6L).apply { clear() }
+            writeRenderParam(paramsMem, 0, LibMpvNative.MPV_RENDER_PARAM_SW_SIZE, sizeMem)
+            writeRenderParam(paramsMem, 1, LibMpvNative.MPV_RENDER_PARAM_SW_FORMAT, formatMem)
+            writeRenderParam(paramsMem, 2, LibMpvNative.MPV_RENDER_PARAM_SW_STRIDE, strideMem)
+            writeRenderParam(paramsMem, 3, LibMpvNative.MPV_RENDER_PARAM_SW_POINTER, alignedPtr)
+            writeRenderParam(paramsMem, 4, LibMpvNative.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, blockMem)
+            writeRenderParam(paramsMem, 5, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
 
-        rawPixelMemory = rawMem
-        alignedPixelPointer = alignedPtr
-        swSizeMemory = sizeMem
-        swFormatMemory = formatMem
-        swStrideMemory = strideMem
-        blockTargetTimeMemory = blockMem
-        renderParamsMemory = paramsMem
+            rawPixelMemory = rawMem
+            alignedPixelPointer = alignedPtr
+            swSizeMemory = sizeMem
+            swFormatMemory = formatMem
+            swStrideMemory = strideMem
+            blockTargetTimeMemory = blockMem
+            renderParamsMemory = paramsMem
+            activeFrameBufferIndex = 0
 
-        runCatching {
-            val bmp0 = Bitmap().apply { allocPixels(skiaImageInfo) }
-            val bmp1 = Bitmap().apply { allocPixels(skiaImageInfo) }
-            skiaFrameBitmaps = arrayOf(bmp0, bmp1)
-            composeFrameBitmaps = arrayOf(bmp0.asComposeImageBitmap(), bmp1.asComposeImageBitmap())
+            runCatching {
+                val bmp0 = Bitmap().apply { allocPixels(skiaImageInfo) }
+                val bmp1 = Bitmap().apply { allocPixels(skiaImageInfo) }
+                skiaFrameBitmaps = arrayOf(bmp0, bmp1)
+                composeFrameBitmaps = arrayOf(bmp0.asComposeImageBitmap(), bmp1.asComposeImageBitmap())
+            }
         }
     }
 
@@ -424,7 +455,6 @@ class LibMpvJnaBackend(
                     lib.mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB")
                     lib.mpv_set_option_string(handle, "demuxer-max-back-bytes", "16MiB")
                     lib.mpv_set_option_string(handle, "demuxer-seekable-cache", "yes")
-                    lib.mpv_set_option_string(handle, "force-seekable", "yes")
                     lib.mpv_set_option_string(handle, "tls-verify", "no")
                     lib.mpv_set_option_string(handle, "network-timeout", "25")
                     lib.mpv_set_option_string(handle, "user-agent", "Mozilla/5.0 (X11; Linux x86_64) KelpPlayer/2.0")
@@ -467,11 +497,98 @@ class LibMpvJnaBackend(
         }
     }
 
+    private fun mapResizeModeSetting(mode: String): Int = when (mode.lowercase()) {
+        "zoom", "crop" -> 1
+        "fill", "stretch" -> 2
+        else -> 0
+    }
+
+    override fun applyEngineConfig(config: PlayerEngineConfig) {
+        engineConfig = config
+        autoFrameRateEnabled = config.autoFrameRateEnabled
+        subtitleDelayMs = config.subtitleDelayMs.coerceIn(-5_000, 5_000)
+
+        val (targetW, targetH) = if (config.desktopRenderResolution.equals("1080p", ignoreCase = true)) {
+            1920 to 1080
+        } else {
+            1280 to 720
+        }
+        if (mpvHandle != null && (targetW != renderWidth || targetH != renderHeight)) {
+            initRenderBuffers(targetW, targetH)
+        } else if (mpvHandle == null) {
+            renderWidth = targetW
+            renderHeight = targetH
+        }
+
+        val lib = nativeLib
+        if (lib != null) {
+            val (maxBytes, maxBackBytes, cacheSecs) = when (config.bufferProfile.lowercase()) {
+                "low" -> Triple("32MiB", "8MiB", "20")
+                "high" -> Triple("128MiB", "32MiB", "90")
+                "max" -> Triple("256MiB", "64MiB", "120")
+                else -> Triple("64MiB", "16MiB", "50")
+            }
+            val hwdecVal = if (config.decoderMode.equals("hw", ignoreCase = true)) "auto-copy" else "no"
+            val deinterlaceVal = when (config.deinterlaceMode.lowercase()) {
+                "yes", "on" -> "yes"
+                "no", "off" -> "no"
+                else -> "auto"
+            }
+            val audioChannelsVal = if (config.audioChannelMode.equals("stereo", ignoreCase = true)) "stereo" else "auto-safe"
+            val spdifVal = if (config.audioPassthroughEnabled) "ac3,eac3,dts,dts-hd,truehd" else ""
+            val exclusiveVal = if (config.audioExclusiveEnabled) "yes" else "no"
+            val afVal = if (config.audioLoudnessNormEnabled) "lavfi=[dynaudnorm=f=150:g=15]" else ""
+            val alangVal = config.resolvedAudioLanguageCodes().joinToString(",")
+            val slangVal = config.resolvedSubtitleLanguageCodes().joinToString(",")
+
+            synchronized(mpvCoreLock) {
+                val handle = mpvHandle
+                if (handle != null) {
+                    lib.mpv_set_property_string(handle, "hwdec", hwdecVal)
+                    lib.mpv_set_property_string(handle, "demuxer-max-bytes", maxBytes)
+                    lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", maxBackBytes)
+                    lib.mpv_set_property_string(handle, "cache-secs", cacheSecs)
+                    lib.mpv_set_property_string(handle, "network-timeout", config.networkTimeoutSec.coerceIn(10, 120).toString())
+                    lib.mpv_set_property_string(handle, "deinterlace", deinterlaceVal)
+                    lib.mpv_set_property_string(handle, "audio-channels", audioChannelsVal)
+                    lib.mpv_set_property_string(handle, "audio-spdif", spdifVal)
+                    lib.mpv_set_property_string(handle, "audio-exclusive", exclusiveVal)
+                    lib.mpv_set_property_string(handle, "af", afVal)
+                    lib.mpv_set_property_string(handle, "alang", alangVal)
+                    lib.mpv_set_property_string(handle, "slang", slangVal)
+                    lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+                }
+            }
+        }
+        _state.value = _state.value.copy(subtitleDelayMs = subtitleDelayMs)
+    }
+
+    override fun setSubtitleDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(-5_000, 5_000)
+        subtitleDelayMs = clamped
+        synchronized(mpvCoreLock) {
+            val handle = mpvHandle
+            if (handle != null) {
+                nativeLib?.mpv_set_property_string(handle, "sub-delay", "${clamped / 1000.0}")
+            }
+        }
+        val cur = _state.value
+        val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
+            SubtitleParser.findActiveSubtitleText(loadedCues, (cur.positionMs - clamped).coerceAtLeast(0L))
+        } else {
+            cur.activeSubtitleText
+        }
+        _state.value = cur.copy(subtitleDelayMs = clamped, activeSubtitleText = activeCue)
+    }
+
+    override fun getDiagnosticSummary(): String =
+        "$backendName  •  ${renderWidth}×$renderHeight  •  buffer=${engineConfig.bufferProfile}  •  $lastDiagnostic"
+
     fun setResizeMode(mode: Int) {
         videoResizeMode = mode
-        val handle = mpvHandle ?: return
         val lib = nativeLib ?: return
         synchronized(mpvCoreLock) {
+            val handle = mpvHandle ?: return
             when (mode) {
                 1 -> { // Zoom / Crop
                     lib.mpv_set_property_string(handle, "panscan", "1.0")
@@ -495,8 +612,6 @@ class LibMpvJnaBackend(
      */
     fun renderFrameIfNeeded(): Boolean {
         val lib = nativeLib ?: return false
-        val params = renderParamsMemory ?: return false
-        val pixelPtr = alignedPixelPointer ?: return false
 
         if (!frameUpdatePending.getAndSet(false)) {
             return false
@@ -504,6 +619,8 @@ class LibMpvJnaBackend(
 
         val bitmap: ImageBitmap? = synchronized(renderLock) {
             val activeCtx = renderContext ?: return false
+            val params = renderParamsMemory ?: return false
+            val pixelPtr = alignedPixelPointer ?: return false
             lib.mpv_render_context_update(activeCtx)
             val rc = lib.mpv_render_context_render(activeCtx, params)
             if (rc < 0) {
@@ -540,13 +657,14 @@ class LibMpvJnaBackend(
         return false
     }
 
-    private fun drainMpvEvents(handle: Pointer) {
+    private fun drainMpvEvents() {
         val lib = nativeLib ?: return
         val ptrSize = Native.POINTER_SIZE.toLong()
         val dataOffset = if (ptrSize == 8L) 16L else 12L
 
         for (step in 0 until 16) {
             val evPtr = synchronized(mpvCoreLock) {
+                val handle = mpvHandle ?: return
                 lib.mpv_wait_event(handle, 0.0)
             } ?: break
             val eventId = evPtr.getInt(0L)
@@ -556,10 +674,12 @@ class LibMpvJnaBackend(
                 LibMpvNative.MPV_EVENT_FILE_LOADED -> {
                     lastLoadedTrackCount = -1
                     lastLoadedChapterCount = -1
+                    liveReconnectAttempts = 0
                     synchronized(chapterStateLock) {
                         detectedVideoFrameRate = 0f
                         chaptersDirty = true
                     }
+                    _state.value = _state.value.copy(isReconnecting = false)
                     frameUpdatePending.set(true)
                 }
                 LibMpvNative.MPV_EVENT_END_FILE -> {
@@ -568,13 +688,25 @@ class LibMpvJnaBackend(
                         val reason = endFilePtr.getInt(0L)
                         val errCode = endFilePtr.getInt(4L)
                         if (reason == LibMpvNative.MPV_END_FILE_REASON_ERROR && errCode < 0) {
-                            val s = page.kelp.core.i18n.KelpI18n.current
-                            val errText = lib.mpv_error_string(errCode) ?: s.playerErrCode(errCode)
-                            _state.value = _state.value.copy(
-                                isPlaying = false,
-                                isBuffering = false,
-                                errorMessage = s.playerErrPlayback(errText)
-                            )
+                            if (isLiveStreamMode && liveReconnectAttempts < 2 && lastOpenUrl.isNotBlank()) {
+                                liveReconnectAttempts++
+                                _state.value = _state.value.copy(
+                                    isPlaying = false,
+                                    isBuffering = true,
+                                    isReconnecting = true,
+                                    errorMessage = null
+                                )
+                                execMpvCommand("loadfile", lastOpenUrl, "replace")
+                            } else {
+                                val s = page.kelp.core.i18n.KelpI18n.current
+                                val errText = lib.mpv_error_string(errCode) ?: s.playerErrCode(errCode)
+                                _state.value = _state.value.copy(
+                                    isPlaying = false,
+                                    isBuffering = false,
+                                    isReconnecting = false,
+                                    errorMessage = s.playerErrPlayback(errText)
+                                )
+                            }
                         }
                     }
                 }
@@ -582,9 +714,9 @@ class LibMpvJnaBackend(
         }
     }
 
-    private fun refreshMpvTracksIfNeeded(handle: Pointer) {
+    private fun refreshMpvTracksIfNeeded() {
         if (lastLoadedTrackCount >= 0) return
-        val trackCount = readPropertyString(handle, "track-list/count")?.toIntOrNull() ?: return
+        val trackCount = readPropertyString("track-list/count")?.toIntOrNull() ?: return
         if (trackCount <= 0) return
         lastLoadedTrackCount = trackCount
 
@@ -594,15 +726,15 @@ class LibMpvJnaBackend(
         val discoveredSubIds = mutableListOf<Int>()
 
         for (i in 0 until trackCount) {
-            val type = readPropertyString(handle, "track-list/$i/type") ?: continue
-            val id = readPropertyString(handle, "track-list/$i/id")?.toIntOrNull() ?: (i + 1)
-            val title = readPropertyString(handle, "track-list/$i/title")
-            val lang = readPropertyString(handle, "track-list/$i/lang") ?: "und"
-            val codec = readPropertyString(handle, "track-list/$i/codec") ?: ""
+            val type = readPropertyString("track-list/$i/type") ?: continue
+            val id = readPropertyString("track-list/$i/id")?.toIntOrNull() ?: (i + 1)
+            val title = readPropertyString("track-list/$i/title")
+            val lang = readPropertyString("track-list/$i/lang") ?: "und"
+            val codec = readPropertyString("track-list/$i/codec") ?: ""
 
             when (type) {
                 "audio" -> {
-                    val channels = readPropertyString(handle, "track-list/$i/demux-channel-count")?.toIntOrNull() ?: 2
+                    val channels = readPropertyString("track-list/$i/demux-channel-count")?.toIntOrNull() ?: 2
                     val idx = discoveredAudio.size
                     val label = buildString {
                         if (!title.isNullOrBlank()) {
@@ -666,7 +798,12 @@ class LibMpvJnaBackend(
 
         val current = _state.value
         val updatedAudio = if (discoveredAudio.isNotEmpty()) discoveredAudio else current.audioTracks
-        val selectedSubIdx = if (combinedSubs.isNotEmpty() && current.selectedSubtitleIndex < 0) 0 else current.selectedSubtitleIndex
+        val subsOffByDefault = engineConfig.preferredSubtitleLanguage.equals("off", ignoreCase = true)
+        val selectedSubIdx = if (combinedSubs.isNotEmpty() && current.selectedSubtitleIndex < 0 && !subsOffByDefault) {
+            0
+        } else {
+            current.selectedSubtitleIndex
+        }
         if (updatedAudio != current.audioTracks || combinedSubs != current.subtitleTracks) {
             _state.value = current.copy(
                 audioTracks = updatedAudio,
@@ -699,16 +836,16 @@ class LibMpvJnaBackend(
             )
         }
 
-    private fun refreshMpvChaptersIfNeeded(handle: Pointer, durationSec: Double?) {
+    private fun refreshMpvChaptersIfNeeded(durationSec: Double?) {
         if (lastLoadedChapterCount >= 0) return
-        val chapterCount = readPropertyString(handle, "chapter-list/count")?.toIntOrNull() ?: return
+        val chapterCount = readPropertyString("chapter-list/count")?.toIntOrNull() ?: return
         lastLoadedChapterCount = chapterCount
         if (chapterCount <= 0) return
 
         val rawChapters = mutableListOf<Pair<String, Double>>()
         for (i in 0 until chapterCount) {
-            val timeSec = readPropertyString(handle, "chapter-list/$i/time")?.toDoubleOrNull() ?: continue
-            val rawTitle = readPropertyString(handle, "chapter-list/$i/title")?.trim().orEmpty()
+            val timeSec = readPropertyString("chapter-list/$i/time")?.toDoubleOrNull() ?: continue
+            val rawTitle = readPropertyString("chapter-list/$i/title")?.trim().orEmpty()
             val title = rawTitle.ifBlank { page.kelp.core.i18n.KelpI18n.current.playerChapterNumber(i + 1) }
             rawChapters.add(title to timeSec.coerceAtLeast(0.0))
         }
@@ -757,25 +894,45 @@ class LibMpvJnaBackend(
 
     fun pollPlaybackTick(deltaMs: Long = 250L) {
         val current = _state.value
-        val handle = mpvHandle
         val lib = nativeLib
-        if (handle != null && lib != null) {
-            drainMpvEvents(handle)
+        if (lib != null && mpvHandle != null) {
+            drainMpvEvents()
 
             var timePosSec: Double? = null
             var durationSec: Double? = null
+            var cacheDurSec: Double? = null
+            var mpvSeekable: Boolean? = null
             var videoFps: Double? = null
+            var videoW: Int? = null
+            var videoH: Int? = null
+            var vCodec: String? = null
+            var aCodec: String? = null
+            var aChannels: Int? = null
             var pausedForCache = false
             var eofReached = false
             var subText: String? = null
             val needMpvSubText = current.selectedSubtitleIndex >= 0 && loadedCues.isEmpty()
 
             synchronized(mpvCoreLock) {
+                val handle = mpvHandle ?: return
                 timePosSec = readPropertyStringUnlocked(lib, handle, "time-pos")?.toDoubleOrNull()
                 durationSec = readPropertyStringUnlocked(lib, handle, "duration")?.toDoubleOrNull()
+                if (isLiveStreamMode) {
+                    cacheDurSec = readPropertyStringUnlocked(lib, handle, "demuxer-cache-duration")?.toDoubleOrNull()
+                }
+                mpvSeekable = readPropertyStringUnlocked(lib, handle, "seekable")?.let { it == "yes" }
                 if (detectedVideoFrameRate <= 1f) {
                     videoFps = readPropertyStringUnlocked(lib, handle, "container-fps")?.toDoubleOrNull()
                         ?: readPropertyStringUnlocked(lib, handle, "estimated-vf-fps")?.toDoubleOrNull()
+                }
+                if (current.streamVideoWidth <= 0 || current.streamVideoCodec.isBlank()) {
+                    videoW = readPropertyStringUnlocked(lib, handle, "video-params/w")?.toIntOrNull()
+                    videoH = readPropertyStringUnlocked(lib, handle, "video-params/h")?.toIntOrNull()
+                    vCodec = readPropertyStringUnlocked(lib, handle, "video-codec")?.takeIf { it.isNotBlank() }
+                }
+                if (current.streamAudioCodec.isBlank() || current.streamAudioChannels <= 0) {
+                    aCodec = readPropertyStringUnlocked(lib, handle, "audio-codec-name")?.takeIf { it.isNotBlank() }
+                    aChannels = readPropertyStringUnlocked(lib, handle, "audio-params/channel-count")?.toIntOrNull()
                 }
                 pausedForCache = readPropertyStringUnlocked(lib, handle, "paused-for-cache") == "yes"
                 eofReached = readPropertyStringUnlocked(lib, handle, "eof-reached") == "yes"
@@ -790,27 +947,50 @@ class LibMpvJnaBackend(
             }
 
             if (timePosSec != null) {
-                refreshMpvTracksIfNeeded(handle)
-                refreshMpvChaptersIfNeeded(handle, durationSec)
+                refreshMpvTracksIfNeeded()
+                if (!isLiveStreamMode) {
+                    refreshMpvChaptersIfNeeded(durationSec)
+                }
 
                 val posSecVal = timePosSec
                 val durSecVal = durationSec
                 val posMs = (posSecVal * 1000.0).toLong().coerceAtLeast(0L)
-                val durMs = if (durSecVal != null && durSecVal > 0.0) {
-                    hasRealDuration = true
+                val rawDurMs = if (durSecVal != null && durSecVal > 0.0) {
                     (durSecVal * 1000.0).toLong()
                 } else {
-                    current.durationMs
+                    0L
                 }
-                val durSecForEval = durMs / 1000.0
-                val latestChapters = resolveChaptersIfNeeded(_state.value.chapters, durSecForEval)
+                val cacheMs = ((cacheDurSec ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
 
-                val activeIntro = ChapterDetector.findActiveIntroChapter(
+                val effectiveSeekable: Boolean
+                val durMs: Long
+                val liveWinMs: Long
+                val liveOffMs: Long
+
+                if (isLiveStreamMode) {
+                    // For Live TV in libmpv: only treat as seekable if the demuxer actually exposes a real DVR/timeshift window (>15s).
+                    val dvrWindow = if (rawDurMs > 15_000L && rawDurMs < 24L * 3600_000L) rawDurMs else 0L
+                    effectiveSeekable = (mpvSeekable == true) && dvrWindow > 15_000L
+                    liveWinMs = if (effectiveSeekable) dvrWindow else 0L
+                    durMs = liveWinMs
+                    liveOffMs = if (effectiveSeekable) (dvrWindow - posMs).coerceAtLeast(0L) else 0L
+                } else {
+                    if (rawDurMs > 0L) hasRealDuration = true
+                    durMs = if (rawDurMs > 0L) rawDurMs else current.durationMs
+                    effectiveSeekable = (mpvSeekable != false) && durMs > 0L
+                    liveWinMs = 0L
+                    liveOffMs = 0L
+                }
+
+                val durSecForEval = durMs / 1000.0
+                val latestChapters = if (isLiveStreamMode) emptyList() else resolveChaptersIfNeeded(_state.value.chapters, durSecForEval)
+
+                val activeIntro = if (isLiveStreamMode) null else ChapterDetector.findActiveIntroChapter(
                     chapters = latestChapters,
                     currentPositionSeconds = posSecVal,
                     isTvEpisode = isTvEpisodeMode
                 )
-                val outroStart = if (hasRealDuration) {
+                val outroStart = if (!isLiveStreamMode && hasRealDuration) {
                     ChapterDetector.findOutroStartSeconds(
                         chapters = latestChapters,
                         totalDurationSeconds = durSecForEval,
@@ -819,22 +999,35 @@ class LibMpvJnaBackend(
                 } else {
                     null
                 }
-                val showUpNext = isTvEpisodeMode && (eofReached || (outroStart != null && posSecVal >= outroStart))
+                val showUpNext = !isLiveStreamMode && isTvEpisodeMode && (eofReached || (outroStart != null && posSecVal >= outroStart))
                 val parsedCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
-                    SubtitleParser.findActiveSubtitleText(loadedCues, posMs)
+                    SubtitleParser.findActiveSubtitleText(loadedCues, (posMs - subtitleDelayMs).coerceAtLeast(0L))
                 } else {
                     null
                 }
 
-                _state.value = _state.value.copy(
+                val latestState = _state.value
+                _state.value = latestState.copy(
                     positionMs = posMs,
                     durationMs = durMs,
                     isBuffering = pausedForCache,
-                    isCompleted = eofReached,
+                    isCompleted = !isLiveStreamMode && eofReached,
                     chapters = latestChapters,
                     activeIntroChapter = activeIntro,
                     showUpNextPrompt = showUpNext,
-                    activeSubtitleText = parsedCue ?: if (_state.value.selectedSubtitleIndex >= 0) subText else null
+                    activeSubtitleText = parsedCue ?: if (latestState.selectedSubtitleIndex >= 0) subText else null,
+                    isLiveStream = isLiveStreamMode,
+                    isSeekable = effectiveSeekable,
+                    isDynamicLiveWindow = isLiveStreamMode && cacheMs > 0L,
+                    liveWindowDurationMs = liveWinMs,
+                    liveOffsetMs = liveOffMs,
+                    streamVideoWidth = videoW?.takeIf { it > 0 } ?: latestState.streamVideoWidth,
+                    streamVideoHeight = videoH?.takeIf { it > 0 } ?: latestState.streamVideoHeight,
+                    streamVideoFps = detectedVideoFrameRate.takeIf { it > 1f } ?: latestState.streamVideoFps,
+                    streamVideoCodec = vCodec ?: latestState.streamVideoCodec,
+                    streamAudioCodec = aCodec ?: latestState.streamAudioCodec,
+                    streamAudioChannels = aChannels?.takeIf { it > 0 } ?: latestState.streamAudioChannels,
+                    isReconnecting = if (!pausedForCache) false else latestState.isReconnecting
                 )
                 return
             }
@@ -851,15 +1044,18 @@ class LibMpvJnaBackend(
         startPositionMs: Long,
         externalSubtitles: List<ExternalSubtitleTrack>,
         chapters: List<VideoChapter>,
-        isTvEpisode: Boolean
+        isTvEpisode: Boolean,
+        isLiveStream: Boolean
     ) {
         isTvEpisodeMode = isTvEpisode
+        isLiveStreamMode = isLiveStream
+        liveReconnectAttempts = 0
         loadedCues = emptyList()
         synchronized(chapterStateLock) {
-            externalChapters = chapters
+            externalChapters = if (isLiveStream) emptyList() else chapters
             containerChapters = emptyList()
             detectedVideoFrameRate = 0f
-            hasRealDuration = (mpvHandle == null || nativeLib == null)
+            hasRealDuration = (!isLiveStream && (mpvHandle == null || nativeLib == null))
             lastResolvedDurationSec = -1.0
             lastResolvedFps = -1f
             chaptersDirty = true
@@ -871,19 +1067,27 @@ class LibMpvJnaBackend(
         _videoFrame.value = null
 
         val cleanUrl = url.trim()
+        lastOpenUrl = cleanUrl
+        lastOpenHeaders = headers
         if (cleanUrl.isBlank()) {
             _state.value = PlayerState(
                 isPlaying = false,
                 isBuffering = false,
+                isLiveStream = isLiveStream,
+                isSeekable = !isLiveStream,
                 errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveValidUrl
             )
             return
         }
 
-        val defaultAudio = listOf(
-            AudioTrackInfo(0, "aid_1", page.kelp.core.i18n.KelpI18n.current.playerOriginalAudioTrack, "cs", "eac3", 6),
-            AudioTrackInfo(1, "aid_2", "English Audio Track", "en", "ac3", 6)
-        )
+        val headlessFallbackAudio = if (mpvHandle == null || nativeLib == null) {
+            listOf(
+                AudioTrackInfo(0, "aid_1", page.kelp.core.i18n.KelpI18n.current.playerOriginalAudioTrack, "cs", "eac3", 6),
+                AudioTrackInfo(1, "aid_2", "English Audio Track", "en", "ac3", 6)
+            )
+        } else {
+            emptyList()
+        }
         val mappedSubs = externalSubtitles.mapIndexed { idx, sub ->
             SubtitleTrackInfo(
                 index = idx,
@@ -897,37 +1101,69 @@ class LibMpvJnaBackend(
         }
         externalSubTracks = mappedSubs
 
-        val handle = mpvHandle
+        val targetSpeed = if (isLiveStream) 1.0f else engineConfig.defaultPlaybackSpeed.coerceIn(0.25f, 3.0f)
+        val subsOffByDefault = engineConfig.preferredSubtitleLanguage.equals("off", ignoreCase = true)
+        setResizeMode(mapResizeModeSetting(engineConfig.defaultResizeMode))
+
         val lib = nativeLib
-        if (handle != null && lib != null) {
+        var openedNative = false
+        if (lib != null) {
             synchronized(mpvCoreLock) {
-                if (headers.isNotEmpty()) {
-                    val joined = headers.entries.joinToString(",") { "${it.key}: ${it.value}" }
-                    lib.mpv_set_property_string(handle, "http-header-fields", joined)
-                } else {
-                    lib.mpv_set_property_string(handle, "http-header-fields", "")
-                }
-                if (startPositionMs > 0L) {
-                    lib.mpv_set_property_string(handle, "start", "${startPositionMs / 1000.0}")
-                } else {
-                    lib.mpv_set_property_string(handle, "start", "none")
-                }
-                lib.mpv_set_property_string(handle, "vid", "auto")
-                lib.mpv_set_property_string(handle, "aid", "auto")
-                lib.mpv_set_property_string(handle, "sid", "auto")
-                lib.mpv_set_property_string(handle, "pause", "no")
-            }
+                val handle = mpvHandle
+                if (handle != null) {
+                    openedNative = true
+                    if (headers.isNotEmpty()) {
+                        val userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                        if (!userAgent.isNullOrBlank()) {
+                            lib.mpv_set_property_string(handle, "user-agent", userAgent)
+                        }
+                        val otherHeaders = headers.entries.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
+                        if (otherHeaders.isNotEmpty()) {
+                            val joined = otherHeaders.joinToString(",") { "${it.key}: ${it.value}" }
+                            lib.mpv_set_property_string(handle, "http-header-fields", joined)
+                        } else {
+                            lib.mpv_set_property_string(handle, "http-header-fields", "")
+                        }
+                    } else {
+                        lib.mpv_set_property_string(handle, "http-header-fields", "")
+                    }
 
-            // Use mpv_command with StringArray so URLs with query parameters (&, ?, =, spaces) never fail parsing
-            execMpvCommand(handle, "loadfile", cleanUrl, "replace")
-
-            for (sub in externalSubtitles) {
-                execMpvCommand(handle, "sub-add", sub.url, "auto")
+                    if (isLiveStream) {
+                        lib.mpv_set_property_string(handle, "force-seekable", "no")
+                        lib.mpv_set_property_string(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=4")
+                        lib.mpv_set_property_string(handle, "demuxer-max-bytes", "24MiB")
+                        lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", "8MiB")
+                        lib.mpv_set_property_string(handle, "cache-secs", "10")
+                        val liveDeinterlace = if (engineConfig.deinterlaceMode.equals("no", ignoreCase = true)) "no" else "auto"
+                        lib.mpv_set_property_string(handle, "deinterlace", liveDeinterlace)
+                        lib.mpv_set_property_string(handle, "start", "none")
+                    } else {
+                        lib.mpv_set_property_string(handle, "force-seekable", "yes")
+                        lib.mpv_set_property_string(handle, "stream-lavf-o", "")
+                        if (startPositionMs > 0L) {
+                            lib.mpv_set_property_string(handle, "start", "${startPositionMs / 1000.0}")
+                        } else {
+                            lib.mpv_set_property_string(handle, "start", "none")
+                        }
+                    }
+                    lib.mpv_set_property_string(handle, "speed", targetSpeed.toString())
+                    lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+                    lib.mpv_set_property_string(handle, "vid", "auto")
+                    lib.mpv_set_property_string(handle, "aid", "auto")
+                    lib.mpv_set_property_string(handle, "sid", if (subsOffByDefault) "no" else "auto")
+                    lib.mpv_set_property_string(handle, "pause", "no")
+                    lib.mpv_command(handle, StringArray(arrayOf("loadfile", cleanUrl, "replace")))
+                    for (sub in externalSubtitles) {
+                        lib.mpv_command(handle, StringArray(arrayOf("sub-add", sub.url, if (subsOffByDefault) "cached" else "auto")))
+                    }
+                }
             }
-            frameUpdatePending.set(true)
+            if (openedNative) {
+                frameUpdatePending.set(true)
+            }
         }
 
-        val initialIntro = ChapterDetector.findActiveIntroChapter(
+        val initialIntro = if (isLiveStream) null else ChapterDetector.findActiveIntroChapter(
             chapters = chapters,
             currentPositionSeconds = startPositionMs / 1000.0,
             isTvEpisode = isTvEpisode
@@ -935,35 +1171,36 @@ class LibMpvJnaBackend(
 
         _state.value = PlayerState(
             isPlaying = true,
-            isBuffering = handle != null,
+            isBuffering = openedNative,
             isCompleted = false,
-            positionMs = startPositionMs,
-            durationMs = if (handle != null && lib != null) 0L else 3_600_000L, // Updated dynamically by libmpv time-pos/duration
-            audioTracks = defaultAudio,
+            positionMs = if (isLiveStream) 0L else startPositionMs,
+            durationMs = if (isLiveStream) 0L else if (openedNative) 0L else 3_600_000L,
+            audioTracks = headlessFallbackAudio,
             subtitleTracks = mappedSubs,
             selectedAudioIndex = 0,
-            selectedSubtitleIndex = if (mappedSubs.isNotEmpty()) 0 else -1,
-            chapters = chapters,
+            selectedSubtitleIndex = if (!subsOffByDefault && mappedSubs.isNotEmpty()) 0 else -1,
+            chapters = if (isLiveStream) emptyList() else chapters,
             activeIntroChapter = initialIntro,
-            errorMessage = null
+            playbackSpeed = targetSpeed,
+            subtitleDelayMs = subtitleDelayMs,
+            errorMessage = null,
+            isLiveStream = isLiveStream,
+            isSeekable = !isLiveStream,
+            isReconnecting = false
         )
     }
 
     override fun play() {
-        mpvHandle?.let {
-            synchronized(mpvCoreLock) {
-                nativeLib?.mpv_set_property_string(it, "pause", "no")
-            }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "pause", "no") }
         }
         _state.value = _state.value.copy(isPlaying = true)
         frameUpdatePending.set(true)
     }
 
     override fun pause() {
-        mpvHandle?.let {
-            synchronized(mpvCoreLock) {
-                nativeLib?.mpv_set_property_string(it, "pause", "yes")
-            }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "pause", "yes") }
         }
         _state.value = _state.value.copy(isPlaying = false)
         frameUpdatePending.set(true)
@@ -971,19 +1208,19 @@ class LibMpvJnaBackend(
 
     override fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 3.0f)
-        mpvHandle?.let {
-            synchronized(mpvCoreLock) {
-                nativeLib?.mpv_set_property_string(it, "speed", clamped.toString())
-            }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "speed", clamped.toString()) }
         }
         _state.value = _state.value.copy(playbackSpeed = clamped)
     }
 
     override fun stop() {
         frameUpdatePending.set(false)
-        mpvHandle?.let { handle ->
-            execMpvCommand(handle, "stop")
-        }
+        execMpvCommand("stop")
+        isLiveStreamMode = false
+        lastOpenUrl = ""
+        lastOpenHeaders = emptyMap()
+        liveReconnectAttempts = 0
         loadedCues = emptyList()
         externalSubTracks = emptyList()
         synchronized(chapterStateLock) {
@@ -1008,19 +1245,22 @@ class LibMpvJnaBackend(
     }
 
     override fun seekTo(positionMs: Long) {
+        if (isLiveStreamMode && !_state.value.canSeek) {
+            return
+        }
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(positionMs))
         val seconds = clamped / 1000.0
-        mpvHandle?.let { execMpvCommand(it, "seek", seconds.toString(), "absolute") }
+        execMpvCommand("seek", seconds.toString(), "absolute")
         frameUpdatePending.set(true)
 
         val durSec = _state.value.durationMs / 1000.0
-        val effectiveChapters = resolveChaptersIfNeeded(_state.value.chapters, durSec)
-        val activeIntro = ChapterDetector.findActiveIntroChapter(
+        val effectiveChapters = if (isLiveStreamMode) emptyList() else resolveChaptersIfNeeded(_state.value.chapters, durSec)
+        val activeIntro = if (isLiveStreamMode) null else ChapterDetector.findActiveIntroChapter(
             chapters = effectiveChapters,
             currentPositionSeconds = seconds,
             isTvEpisode = isTvEpisodeMode
         )
-        val outroStart = if (hasRealDuration) {
+        val outroStart = if (!isLiveStreamMode && hasRealDuration) {
             ChapterDetector.findOutroStartSeconds(
                 chapters = effectiveChapters,
                 totalDurationSeconds = durSec,
@@ -1029,9 +1269,9 @@ class LibMpvJnaBackend(
         } else {
             null
         }
-        val showUpNext = isTvEpisodeMode && outroStart != null && seconds >= outroStart
+        val showUpNext = !isLiveStreamMode && isTvEpisodeMode && outroStart != null && seconds >= outroStart
         val activeCue = if (loadedCues.isNotEmpty() && _state.value.selectedSubtitleIndex >= 0) {
-            SubtitleParser.findActiveSubtitleText(loadedCues, clamped)
+            SubtitleParser.findActiveSubtitleText(loadedCues, (clamped - subtitleDelayMs).coerceAtLeast(0L))
         } else {
             null
         }
@@ -1045,6 +1285,22 @@ class LibMpvJnaBackend(
         )
     }
 
+    override fun seekToLiveEdge() {
+        if (_state.value.canSeek) {
+            execMpvCommand("seek", "100", "absolute-percent")
+            play()
+        } else if (lastOpenUrl.isNotBlank()) {
+            liveReconnectAttempts = 0
+            synchronized(mpvCoreLock) {
+                val handle = mpvHandle ?: return
+                nativeLib?.mpv_set_property_string(handle, "pause", "no")
+                nativeLib?.mpv_command(handle, StringArray(arrayOf("loadfile", lastOpenUrl, "replace")))
+            }
+            _state.value = _state.value.copy(isPlaying = true, isBuffering = true, isReconnecting = false, errorMessage = null)
+            frameUpdatePending.set(true)
+        }
+    }
+
     override fun skipIntro() {
         val intro = _state.value.activeIntroChapter ?: return
         val endSec = intro.endSeconds ?: return
@@ -1053,28 +1309,24 @@ class LibMpvJnaBackend(
 
     override fun selectAudioTrack(index: Int) {
         val mpvId = mpvAudioTrackIds.getOrNull(index) ?: (index + 1)
-        mpvHandle?.let {
-            synchronized(mpvCoreLock) {
-                nativeLib?.mpv_set_property_string(it, "aid", mpvId.toString())
-            }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "aid", mpvId.toString()) }
         }
         _state.value = _state.value.copy(selectedAudioIndex = index)
     }
 
     override fun selectSubtitleTrack(index: Int) {
-        mpvHandle?.let {
-            val sidVal = if (index < 0) {
-                "no"
-            } else {
-                val mpvId = mpvSubtitleTrackIds.getOrNull(index) ?: (index + 1)
-                mpvId.toString()
-            }
-            synchronized(mpvCoreLock) {
-                nativeLib?.mpv_set_property_string(it, "sid", sidVal)
-            }
+        val sidVal = if (index < 0) {
+            "no"
+        } else {
+            val mpvId = mpvSubtitleTrackIds.getOrNull(index) ?: (index + 1)
+            mpvId.toString()
+        }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "sid", sidVal) }
         }
         val activeCue = if (index >= 0 && loadedCues.isNotEmpty()) {
-            SubtitleParser.findActiveSubtitleText(loadedCues, _state.value.positionMs)
+            SubtitleParser.findActiveSubtitleText(loadedCues, (_state.value.positionMs - subtitleDelayMs).coerceAtLeast(0L))
         } else {
             null
         }
@@ -1089,7 +1341,7 @@ class LibMpvJnaBackend(
         if (!rawSubtitleContent.isNullOrBlank()) {
             loadedCues = SubtitleParser.parse(rawSubtitleContent, fmt)
         }
-        mpvHandle?.let { execMpvCommand(it, "sub-add", track.url, "select") }
+        execMpvCommand("sub-add", track.url, "select")
         lastLoadedTrackCount = -1
 
         val newIdx = _state.value.subtitleTracks.size

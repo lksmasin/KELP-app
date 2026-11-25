@@ -241,6 +241,42 @@ data class LibraryImportSummary(
     val watchedImported: Int
 )
 
+data class DatabaseDiagnostics(
+    val databasePath: String = "",
+    val databaseSizeBytes: Long = 0L,
+    val profileCount: Int = 0,
+    val watchedCount: Int = 0,
+    val collectionCount: Int = 0,
+    val collectionItemCount: Int = 0,
+    val addonCount: Int = 0,
+    val offlineCount: Int = 0,
+    val metadataCacheCount: Int = 0,
+    val transientCacheCount: Int = 0,
+    val syncQueueCount: Int = 0,
+    val syncTombstoneCount: Int = 0,
+    val syncPeerCount: Int = 0
+)
+
+data class DatabaseVacuumResult(
+    val success: Boolean,
+    val sizeBeforeBytes: Long,
+    val sizeAfterBytes: Long
+) {
+    val reclaimedBytes: Long
+        get() = (sizeBeforeBytes - sizeAfterBytes).coerceAtLeast(0L)
+}
+
+data class DatabaseIntegrityResult(
+    val ok: Boolean,
+    val details: String
+)
+
+data class FullConfigImportSummary(
+    val profilesImported: Int,
+    val addonsImported: Int,
+    val liveTvSourcesImported: Int
+)
+
 fun formatOfflineBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     val kb = bytes / 1024.0

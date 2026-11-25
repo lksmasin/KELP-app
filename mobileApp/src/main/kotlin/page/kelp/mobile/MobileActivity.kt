@@ -44,14 +44,30 @@ class MobileActivity : ComponentActivity() {
             val backend = controller.playerBackend
             when (intent?.action) {
                 ACTION_PIP_TOGGLE_PLAY -> {
-                    backend.togglePlayPause()
-                    updatePipParams(isPlaying = !backend.state.value.isPlaying)
+                    val liveSession = controller.activeLiveSession.value
+                    if (liveSession != null && !backend.state.value.isPlaying && !backend.state.value.canSeek) {
+                        controller.switchLiveSessionToLiveEdge()
+                    } else {
+                        backend.togglePlayPause()
+                    }
+                    updatePipParams(
+                        isPlaying = !backend.state.value.isPlaying,
+                        isNonSeekableLive = controller.activeLiveSession.value != null && !backend.state.value.canSeek
+                    )
                 }
                 ACTION_PIP_BACK_10 -> {
-                    backend.seekTo((backend.state.value.positionMs - 10_000L).coerceAtLeast(0L))
+                    if (controller.activeLiveSession.value != null && !backend.state.value.canSeek) {
+                        controller.zapLiveChannel(-1)
+                    } else {
+                        backend.seekTo((backend.state.value.positionMs - 10_000L).coerceAtLeast(0L))
+                    }
                 }
                 ACTION_PIP_FWD_10 -> {
-                    backend.seekTo(backend.state.value.positionMs + 10_000L)
+                    if (controller.activeLiveSession.value != null && !backend.state.value.canSeek) {
+                        controller.zapLiveChannel(+1)
+                    } else {
+                        backend.seekTo(backend.state.value.positionMs + 10_000L)
+                    }
                 }
             }
         }
@@ -77,6 +93,7 @@ class MobileActivity : ComponentActivity() {
 
         setContent {
             val activeStream by controller.activeStream.collectAsState()
+            val activeLiveSession by controller.activeLiveSession.collectAsState()
             val playerState by controller.playerBackend.state.collectAsState()
             val appSettings by controller.appSettings.collectAsState()
             val downloads by controller.offlineDownloads.collectAsState()
@@ -112,10 +129,13 @@ class MobileActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(activeStream != null, playerState.isPlaying, appSettings.mobilePipEnabled, appSettings.language) {
+            LaunchedEffect(activeStream != null, activeLiveSession != null, playerState.isPlaying, playerState.canSeek, appSettings.mobilePipEnabled, appSettings.language) {
                 KelpI18n.setLanguageCode(appSettings.language)
                 if (activeStream != null && appSettings.mobilePipEnabled) {
-                    updatePipParams(isPlaying = playerState.isPlaying)
+                    updatePipParams(
+                        isPlaying = playerState.isPlaying,
+                        isNonSeekableLive = activeLiveSession != null && !playerState.canSeek
+                    )
                 }
             }
 
@@ -212,24 +232,31 @@ class MobileActivity : ComponentActivity() {
     private fun enterPipIfPossible() {
         val controller = MobileAppHolder.getControllerOrNull() ?: return
         if (controller.activeStream.value == null) return
-        val params = buildPipParams(controller.playerBackend.state.value.isPlaying)
+        val st = controller.playerBackend.state.value
+        val params = buildPipParams(
+            isPlaying = st.isPlaying,
+            isNonSeekableLive = controller.activeLiveSession.value != null && !st.canSeek
+        )
         runCatching {
             enterPictureInPictureMode(params)
         }
     }
 
-    private fun updatePipParams(isPlaying: Boolean) {
+    private fun updatePipParams(isPlaying: Boolean, isNonSeekableLive: Boolean = false) {
         runCatching {
-            setPictureInPictureParams(buildPipParams(isPlaying))
+            setPictureInPictureParams(buildPipParams(isPlaying, isNonSeekableLive))
         }
     }
 
-    private fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
+    private fun buildPipParams(isPlaying: Boolean, isNonSeekableLive: Boolean = false): PictureInPictureParams {
         val s = KelpI18n.current
         val backAction = RemoteAction(
-            Icon.createWithResource(this, android.R.drawable.ic_media_rew),
-            s.pipBack10,
-            s.pipBack10Desc,
+            Icon.createWithResource(
+                this,
+                if (isNonSeekableLive) android.R.drawable.ic_media_previous else android.R.drawable.ic_media_rew
+            ),
+            if (isNonSeekableLive) s.pipPrevChannel else s.pipBack10,
+            if (isNonSeekableLive) s.pipPrevChannel else s.pipBack10Desc,
             PendingIntent.getBroadcast(
                 this,
                 201,
@@ -252,9 +279,12 @@ class MobileActivity : ComponentActivity() {
             )
         )
         val fwdAction = RemoteAction(
-            Icon.createWithResource(this, android.R.drawable.ic_media_ff),
-            s.pipForward10,
-            s.pipForward10Desc,
+            Icon.createWithResource(
+                this,
+                if (isNonSeekableLive) android.R.drawable.ic_media_next else android.R.drawable.ic_media_ff
+            ),
+            if (isNonSeekableLive) s.pipNextChannel else s.pipForward10,
+            if (isNonSeekableLive) s.pipNextChannel else s.pipForward10Desc,
             PendingIntent.getBroadcast(
                 this,
                 203,

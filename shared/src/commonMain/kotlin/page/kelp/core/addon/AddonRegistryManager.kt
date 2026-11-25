@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import page.kelp.core.platform.readTextFileOrNull
@@ -235,18 +237,23 @@ class AddonRegistryManager(
         id: String = "local_disk",
         name: String = page.kelp.core.i18n.KelpI18n.current.localStorageName,
         directoryPaths: List<String>,
-        priority: Int = 110
+        priority: Int = 110,
+        persist: Boolean = true
     ): InstalledAddonEntry {
+        val cleanedDirs = directoryPaths.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val resolver = LocalDiskMediaSourceResolver(
             sourceId = id,
             displayName = name,
-            directoryPaths = directoryPaths,
+            directoryPaths = cleanedDirs,
             priority = priority
         )
+        val rawDirsJson = json.encodeToString(ListSerializer(String.serializer()), cleanedDirs)
         return registerResolver(
             resolver = resolver,
+            rawConfigJson = rawDirsJson,
             priority = priority,
-            isAuthenticated = true
+            isAuthenticated = true,
+            persist = persist
         )
     }
 
@@ -408,6 +415,12 @@ class AddonRegistryManager(
         onAddonRemoved?.invoke(addonId)
     }
 
+    suspend fun clearAllInMemory() = mutex.withLock {
+        resolversById.values.forEach { runCatching { it.dispose() } }
+        resolversById.clear()
+        _installedAddons.value = emptyList()
+    }
+
     suspend fun restorePersistedAddons(entries: List<InstalledAddonEntry>) {
         mutex.withLock {
             resolversById.values.forEach { runCatching { it.dispose() } }
@@ -415,6 +428,58 @@ class AddonRegistryManager(
             _installedAddons.value = emptyList()
         }
         for (entry in entries) {
+            if (entry.manifest.protocolType == AddonProtocolType.LOCAL_DISK) {
+                val dirs = runCatching {
+                    val raw = entry.rawConfigJson
+                    if (!raw.isNullOrBlank()) {
+                        json.decodeFromString(ListSerializer(String.serializer()), raw)
+                    } else {
+                        listOfNotNull(entry.manifest.endpointUrl.takeIf { it.isNotBlank() })
+                    }
+                }.getOrDefault(listOfNotNull(entry.manifest.endpointUrl.takeIf { it.isNotBlank() }))
+                if (dirs.isNotEmpty()) {
+                    val resolver = LocalDiskMediaSourceResolver(
+                        sourceId = entry.manifest.id,
+                        displayName = entry.manifest.name,
+                        directoryPaths = dirs,
+                        priority = entry.priority
+                    )
+                    registerResolver(
+                        resolver = resolver,
+                        rawConfigJson = json.encodeToString(ListSerializer(String.serializer()), dirs),
+                        priority = entry.priority,
+                        enabled = entry.enabled,
+                        isAuthenticated = true,
+                        persist = false
+                    )
+                }
+                continue
+            }
+            if (entry.manifest.protocolType == AddonProtocolType.WEBDAV) {
+                val baseUrl = entry.sourceUrl ?: entry.manifest.endpointUrl
+                if (baseUrl.isNotBlank()) {
+                    val resolver = WebDavMediaSourceResolver(
+                        httpClient = httpClient,
+                        serverId = entry.manifest.id,
+                        displayName = entry.manifest.name,
+                        baseUrl = baseUrl,
+                        priority = entry.priority,
+                        username = entry.credentials["username"],
+                        password = entry.credentials["password"],
+                        bearerToken = entry.credentials["token"]
+                    )
+                    registerResolver(
+                        resolver = resolver,
+                        priority = entry.priority,
+                        credentials = entry.credentials,
+                        enabled = entry.enabled,
+                        isAuthenticated = true,
+                        sourceUrl = baseUrl,
+                        persist = false
+                    )
+                }
+                continue
+            }
             val raw = entry.rawConfigJson
             if (raw.isNullOrBlank()) continue
             try {

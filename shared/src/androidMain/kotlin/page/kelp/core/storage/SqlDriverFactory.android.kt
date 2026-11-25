@@ -19,3 +19,7 @@ actual fun createKelpSqlDriver(dbName: String, inMemory: Boolean): SqlDriver {
         name = nameOrNull
     )
 }
+
+actual fun getKelpDatabaseFilePath(dbName: String): String? = runCatching {
+    AndroidSqlDriverContext.appContext?.getDatabasePath(dbName)?.absolutePath
+}.getOrNull()

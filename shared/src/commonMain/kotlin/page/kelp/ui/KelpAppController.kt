@@ -3,7 +3,10 @@ package page.kelp.ui
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
@@ -11,11 +14,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -30,10 +37,19 @@ import page.kelp.core.i18n.KelpStrings
 import page.kelp.core.i18n.detectSystemLanguageCode
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.DataSourceType
+import page.kelp.core.model.DatabaseDiagnostics
+import page.kelp.core.model.DatabaseIntegrityResult
+import page.kelp.core.model.DatabaseVacuumResult
 import page.kelp.core.model.EpgProgram
+import page.kelp.core.model.FullConfigImportSummary
+import page.kelp.core.model.HdrFilterMode
 import page.kelp.core.model.HomeWidgetConfig
 import page.kelp.core.model.LiveChannel
+import page.kelp.core.model.LiveChannelEpgChannelMeta
+import page.kelp.core.model.LiveChannelPreference
 import page.kelp.core.model.LiveTvSource
+import page.kelp.core.model.LiveTvSourceDiagnostics
+import page.kelp.core.model.LiveTvSourceSyncState
 import page.kelp.core.model.LiveTvSourceType
 import page.kelp.core.model.LibraryImportSummary
 import page.kelp.core.model.M3uParser
@@ -56,6 +72,7 @@ import page.kelp.core.model.WidgetVisualType
 import page.kelp.core.model.XmlTvParser
 import page.kelp.core.model.XtreamCodesParser
 import page.kelp.core.network.TmdbApiClient
+import page.kelp.core.network.TmdbMemoryCacheStats
 import page.kelp.core.network.TraktApiClient
 import page.kelp.core.network.TraktDeviceCodeResponse
 import page.kelp.core.offline.OfflineDownloadManager
@@ -65,6 +82,7 @@ import page.kelp.core.onboarding.OnboardingCatalogData
 import page.kelp.core.onboarding.OnboardingSyncBundle
 import page.kelp.core.onboarding.QrOnboardingSession
 import page.kelp.core.platform.currentTimeMillis
+import page.kelp.core.platform.directoryExists
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.platform.readTextFileOrNull
 import page.kelp.core.platform.writeTextFile
@@ -73,6 +91,7 @@ import page.kelp.core.player.DiscordRichPresenceService
 import page.kelp.core.player.IntroSkipClient
 import page.kelp.core.player.MediaPlayerBackend
 import page.kelp.core.player.NextEpisodeStreamMatcher
+import page.kelp.core.player.PlayerEngineConfig
 import page.kelp.core.player.VideoChapter
 import page.kelp.core.player.createDiscordRichPresenceService
 import page.kelp.core.player.createPlatformPlayerBackend
@@ -81,11 +100,14 @@ import page.kelp.core.search.StreamSearchUpdate
 import page.kelp.core.search.StreamSortMode
 import page.kelp.core.storage.KelpStorageRepository
 import page.kelp.core.storage.createKelpSqlDriver
+import page.kelp.core.storage.getKelpDatabaseDiskUsageBytes
+import page.kelp.core.storage.getKelpDatabaseFilePath
 import page.kelp.core.sync.RemoteOpenCommand
 import page.kelp.core.sync.SyncConfig
 import page.kelp.core.sync.SyncCoordinator
 import page.kelp.core.sync.SyncEntityType
 import page.kelp.core.sync.SyncPeerInfo
+import page.kelp.core.sync.SyncProfileSnapshot
 import page.kelp.core.sync.SyncSharedSettings
 import page.kelp.core.sync.SyncStatusUiState
 import kotlin.math.ln
@@ -138,6 +160,7 @@ enum class ThemeModeStyle {
 enum class SettingsCategory(val iconType: KelpIconType) {
     APP(KelpIconType.SETTINGS),
     PLAYER(KelpIconType.PLAY),
+    STREAMS(KelpIconType.FILTER),
     ADDONS(KelpIconType.EXTENSION_ADDON),
     LOCAL_STORAGE(KelpIconType.FOLDER),
     LIVE_TV(KelpIconType.LIVE_TV),
@@ -150,6 +173,7 @@ enum class SettingsCategory(val iconType: KelpIconType) {
     fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
         APP -> strings.settingsCatApp
         PLAYER -> strings.settingsCatPlayer
+        STREAMS -> strings.settingsCatStreams
         ADDONS -> strings.settingsCatAddonsLong
         LOCAL_STORAGE -> strings.settingsCatLocalStorage
         LIVE_TV -> strings.settingsCatLiveTvLong
@@ -213,17 +237,40 @@ data class SearchViewState(
     val history: List<String> = emptyList()
 )
 
+enum class LivePlaybackMode {
+    LIVE,
+    CATCHUP
+}
+
+data class LivePlaybackSession(
+    val channel: LiveChannel,
+    val mode: LivePlaybackMode = LivePlaybackMode.LIVE,
+    val catchupProgram: EpgProgram? = null,
+    val channelPool: List<LiveChannel> = emptyList(),
+    val previousChannel: LiveChannel? = null
+)
+
 data class LiveTvViewState(
     val sources: List<LiveTvSource> = emptyList(),
     val channels: List<LiveChannel> = emptyList(),
     val epgByChannel: Map<String, List<EpgProgram>> = emptyMap(),
+    val epgAliasToChannelId: Map<String, String> = emptyMap(),
+    val epgChannelsMeta: List<LiveChannelEpgChannelMeta> = emptyList(),
+    val channelPreferences: Map<String, LiveChannelPreference> = emptyMap(),
+    val hiddenGroups: Set<String> = emptySet(),
+    val sourceDiagnostics: Map<String, LiveTvSourceDiagnostics> = emptyMap(),
     val selectedGroup: String = ALL_CHANNELS_GROUP,
+    val searchQuery: String = "",
     val isTimelineMode: Boolean = false,
     val isLoading: Boolean = false,
+    val loadingStatusText: String? = null,
+    val lastUpdatedEpochMs: Long = 0L,
     val errorMessage: String? = null
 ) {
     companion object {
         const val ALL_CHANNELS_GROUP = "__KELP_ALL_CHANNELS__"
+        const val FAVORITES_GROUP = "__KELP_FAVORITES__"
+        const val RECENT_GROUP = "__KELP_RECENT__"
     }
 }
 
@@ -311,8 +358,79 @@ data class KelpAppSettings(
     val mobilePlayerGesturesEnabled: Boolean = true,
     val mobilePlayerAutoLandscape: Boolean = true,
     val mobilePipEnabled: Boolean = true,
+    // Pokročilé chování přehrávače, zvuku, dekódování a bufferu
+    val seekStepSeconds: Int = 10,
+    val defaultResizeMode: String = "fit",
+    val skipIntroMode: String = "button",            // "off", "button", "auto"
+    val upNextCountdownSeconds: Int = 12,
+    val resumePlaybackEnabled: Boolean = true,
+    val defaultPlaybackSpeed: Float = 1.0f,
+    val subtitleDelayMs: Int = 0,
+    val preferredAudioLanguage: String = "app",      // "app", "cs", "sk", "en", "original"
+    val preferredSubtitleLanguage: String = "off",   // "off", "app", "cs", "sk", "en"
+    val audioChannelMode: String = "auto",           // "auto", "stereo"
+    val audioLoudnessNormEnabled: Boolean = false,
+    val playerDecoderMode: String = "auto",          // "auto", "hw", "sw"
+    val playerTunnelingEnabled: Boolean = false,
+    val playerBufferProfile: String = "balanced",    // "low", "balanced", "high", "max"
+    val playerNetworkTimeoutSec: Int = 25,
+    val desktopRenderResolution: String = "720p",    // "720p", "1080p"
+    // Výchozí filtry a výběr streamů
+    val streamPreferredLanguageProfile: String = "app", // "app", "cz_sk_en", "sk_cz_en", "en_cz_sk"
+    val streamDefaultSortMode: String = "recommended",  // "recommended", "quality", "size", "language"
+    val streamExcludeCam: Boolean = false,
+    val streamExclude3D: Boolean = false,
+    val streamHdrMode: String = "all",                  // "all", "sdr_only", "hdr_only"
+    val streamMinResolution: String = "any",            // "any", "720p", "1080p", "2160p"
+    val streamMaxSizeGb: Int = 0,                       // 0 = unlimited
+    val autoSelectBestStreamEnabled: Boolean = false,
+    // Paměť a cache
+    val imageMemoryCacheProfile: String = "standard",   // "low", "standard", "high"
     // Sync metadata timestamp pro sdílená nastavení
     val sharedSettingsUpdatedAtMs: Long = 0L
+) {
+    val effectiveSkipIntroMode: String
+        get() = if (!skipIntroEnabled) "off" else skipIntroMode.lowercase().takeIf { it in setOf("off", "button", "auto") } ?: "button"
+
+    fun toPlayerEngineConfig(): PlayerEngineConfig = PlayerEngineConfig(
+        autoFrameRateEnabled = autoFrameRateEnabled,
+        decoderMode = playerDecoderMode,
+        tunnelingEnabled = playerTunnelingEnabled,
+        bufferProfile = playerBufferProfile,
+        networkTimeoutSec = playerNetworkTimeoutSec,
+        preferredAudioLanguage = preferredAudioLanguage,
+        preferredSubtitleLanguage = preferredSubtitleLanguage,
+        appLanguageCode = language,
+        audioChannelMode = audioChannelMode,
+        audioPassthroughEnabled = audioPassthroughEnabled,
+        audioExclusiveEnabled = audioExclusiveEnabled,
+        audioLoudnessNormEnabled = audioLoudnessNormEnabled,
+        deinterlaceMode = deinterlaceMode,
+        desktopRenderResolution = desktopRenderResolution,
+        defaultResizeMode = defaultResizeMode,
+        defaultPlaybackSpeed = defaultPlaybackSpeed,
+        subtitleDelayMs = subtitleDelayMs
+    )
+}
+
+data class StorageAndMemoryDiagnostics(
+    val imageCache: ImageCacheStats,
+    val tmdbCache: TmdbMemoryCacheStats,
+    val database: DatabaseDiagnostics,
+    val offlineStorage: OfflineStorageStats,
+    val appDataDirectory: String,
+    val playerDiagnostic: String,
+    val liveTvSourceCount: Int
+)
+
+@Serializable
+data class FullConfigBackupBundle(
+    val version: Int = 2,
+    val exportedAtEpochMs: Long,
+    val activeProfileId: String = KelpStorageRepository.DEFAULT_PROFILE_ID,
+    val settings: KelpAppSettings = KelpAppSettings(),
+    val profiles: List<SyncProfileSnapshot> = emptyList(),
+    val liveTvSources: List<LiveTvSource> = emptyList()
 )
 
 class KelpAppController(
@@ -322,7 +440,7 @@ class KelpAppController(
             json(StremioAddonClient.DefaultStremioJson)
         }
     },
-    inMemoryDatabase: Boolean = false
+    private val inMemoryDatabase: Boolean = false
 ) {
     val storage: KelpStorageRepository = KelpStorageRepository(
         driver = createKelpSqlDriver(inMemory = inMemoryDatabase)
@@ -411,6 +529,12 @@ class KelpAppController(
 
     private val _activeStream = MutableStateFlow<ResolvedStream?>(null)
     val activeStream: StateFlow<ResolvedStream?> = _activeStream.asStateFlow()
+
+    private val _activeLiveSession = MutableStateFlow<LivePlaybackSession?>(null)
+    val activeLiveSession: StateFlow<LivePlaybackSession?> = _activeLiveSession.asStateFlow()
+
+    private val _nowEpochSeconds = MutableStateFlow(currentTimeMillis() / 1000L)
+    val nowEpochSeconds: StateFlow<Long> = _nowEpochSeconds.asStateFlow()
 
     private val _nextEpisodeTarget = MutableStateFlow<NextEpisodeTarget?>(null)
     val nextEpisodeTarget: StateFlow<NextEpisodeTarget?> = _nextEpisodeTarget.asStateFlow()
@@ -502,6 +626,8 @@ class KelpAppController(
     private var playbackJob: Job? = null
     private var nextEpisodeJob: Job? = null
     private var liveTvJob: Job? = null
+    private var liveClockJob: Job? = null
+    private var shortEpgJob: Job? = null
 
     init {
         addonRegistry.onAddonSaved = { entry ->
@@ -551,9 +677,43 @@ class KelpAppController(
                     rawSources
                 )
             }.getOrNull()?.let { savedSources ->
-                _liveTvState.value = _liveTvState.value.copy(sources = savedSources)
-                if (savedSources.isNotEmpty()) {
-                    refreshAllLiveTvSources()
+                val (cachedChannels, chUpdatedAt) = storage.loadLiveTvChannelsCache()
+                val minStopSec = (currentTimeMillis() / 1000L) - 7L * 86_400L
+                val cachedEpg = storage.loadLiveTvEpgCache(minStopSec)
+                val lastRefresh = maxOf(chUpdatedAt, cachedEpg.updatedAtMs)
+                _liveTvState.value = _liveTvState.value.copy(
+                    sources = savedSources,
+                    channels = cachedChannels,
+                    epgByChannel = cachedEpg.epgByChannel,
+                    epgAliasToChannelId = cachedEpg.aliases,
+                    epgChannelsMeta = cachedEpg.channelsMeta,
+                    channelPreferences = storage.liveTvChannelPrefs.value,
+                    hiddenGroups = storage.hiddenLiveTvGroups.value,
+                    lastUpdatedEpochMs = lastRefresh
+                )
+                val cacheAgeMs = currentTimeMillis() - lastRefresh
+                val cacheStale = cachedChannels.isEmpty() || lastRefresh <= 0L || cacheAgeMs > LIVE_TV_CACHE_TTL_MS
+                if (savedSources.any { it.enabled } && cacheStale) {
+                    refreshAllLiveTvSources(force = false)
+                }
+            }
+        }
+
+        scope.launch {
+            storage.liveTvChannelPrefs.collect { prefs ->
+                _liveTvState.value = _liveTvState.value.copy(channelPreferences = prefs)
+            }
+        }
+        scope.launch {
+            storage.hiddenLiveTvGroups.collect { hidden ->
+                _liveTvState.value = _liveTvState.value.copy(hiddenGroups = hidden)
+            }
+        }
+        if (!inMemoryDatabase) {
+            liveClockJob = scope.launch {
+                while (isActive) {
+                    _nowEpochSeconds.value = currentTimeMillis() / 1000L
+                    delay(15_000L)
                 }
             }
         }
@@ -577,6 +737,7 @@ class KelpAppController(
             storage.activeProfile.collect {
                 val persistedAddons = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persistedAddons)
+                syncLocalDiskAddon(_appSettings.value.localStorageEnabled, _appSettings.value.localFolders)
                 offlineManager.refreshStorageStats()
                 refreshDiscoveryFeeds()
             }
@@ -587,10 +748,78 @@ class KelpAppController(
             }
         }
 
+        _streamPickerSortMode.value = parseStreamSortMode(_appSettings.value.streamDefaultSortMode)
+        applyImageCacheProfile(_appSettings.value.imageMemoryCacheProfile)
+        applyPlayerEngineConfig(_appSettings.value)
+
         storage.onSyncableDataMutated = {
             syncCoordinator.scheduleAutoSync()
         }
         syncCoordinator.startIfEnabled()
+    }
+
+    private fun parseStreamSortMode(raw: String): StreamSortMode = when (raw.lowercase()) {
+        "quality", "resolution" -> StreamSortMode.RESOLUTION
+        "size", "size_desc" -> StreamSortMode.SIZE_DESC
+        "size_asc" -> StreamSortMode.SIZE_ASC
+        "language" -> StreamSortMode.LANGUAGE
+        else -> StreamSortMode.RECOMMENDED
+    }
+
+    private fun applyImageCacheProfile(profile: String) {
+        when (profile.lowercase()) {
+            "low" -> KelpImageMemoryCache.configureBudget(maxEntries = 45, maxBytes = 28L * 1024L * 1024L)
+            "high" -> KelpImageMemoryCache.configureBudget(maxEntries = 180, maxBytes = 112L * 1024L * 1024L)
+            else -> KelpImageMemoryCache.configureBudget(
+                maxEntries = KelpImageMemoryCache.DEFAULT_MAX_ENTRIES,
+                maxBytes = KelpImageMemoryCache.DEFAULT_MAX_BYTES
+            )
+        }
+    }
+
+    private fun applyPlayerEngineConfig(settings: KelpAppSettings) {
+        playerBackend.applyEngineConfig(settings.toPlayerEngineConfig())
+    }
+
+    private suspend fun syncLocalDiskAddon(enabled: Boolean, folders: List<String>) {
+        val cleaned = folders.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (enabled && cleaned.isNotEmpty()) {
+            addonRegistry.installLocalDiskSource(
+                id = "local_disk",
+                name = KelpI18n.current.localStorageName,
+                directoryPaths = cleaned,
+                priority = 110,
+                persist = false
+            )
+        } else if (addonRegistry.getResolverById("local_disk") != null) {
+            addonRegistry.uninstallAddon("local_disk")
+        }
+    }
+
+    fun addLocalMediaFolder(rawPath: String): Boolean {
+        val clean = rawPath.trim()
+        if (clean.isBlank()) return false
+        val current = _appSettings.value.localFolders
+        if (current.any { it.equals(clean, ignoreCase = false) }) return true
+        val next = current + clean
+        updateSettings { it.copy(localStorageEnabled = true, localFolders = next) }
+        return true
+    }
+
+    fun removeLocalMediaFolder(path: String) {
+        val next = _appSettings.value.localFolders.filterNot { it == path }
+        updateSettings { it.copy(localFolders = next) }
+    }
+
+    fun adjustSubtitleDelayMs(deltaMs: Int) {
+        val next = (_appSettings.value.subtitleDelayMs + deltaMs).coerceIn(-5_000, 5_000)
+        updateSettings { it.copy(subtitleDelayMs = next) }
+        playerBackend.setSubtitleDelayMs(next)
+    }
+
+    fun resetSubtitleDelayMs() {
+        updateSettings { it.copy(subtitleDelayMs = 0) }
+        playerBackend.setSubtitleDelayMs(0)
     }
 
     private fun persistSettings(settings: KelpAppSettings) {
@@ -605,7 +834,24 @@ class KelpAppController(
 
     fun updateSettings(transform: (KelpAppSettings) -> KelpAppSettings) {
         val previous = _appSettings.value
-        val candidate = transform(previous)
+        val rawCandidate = transform(previous)
+        // Keep legacy boolean skipIntroEnabled and new tri-state skipIntroMode in lockstep
+        val candidate = when {
+            rawCandidate.skipIntroMode != previous.skipIntroMode -> {
+                rawCandidate.copy(skipIntroEnabled = !rawCandidate.skipIntroMode.equals("off", ignoreCase = true))
+            }
+            rawCandidate.skipIntroEnabled != previous.skipIntroEnabled -> {
+                val nextMode = if (!rawCandidate.skipIntroEnabled) {
+                    "off"
+                } else if (rawCandidate.skipIntroMode.equals("off", ignoreCase = true)) {
+                    "button"
+                } else {
+                    rawCandidate.skipIntroMode
+                }
+                rawCandidate.copy(skipIntroMode = nextMode)
+            }
+            else -> rawCandidate
+        }
         val sharedChanged = previous.language != candidate.language ||
             previous.subtitleFontSizeSp != candidate.subtitleFontSizeSp ||
             previous.subtitleColorHex != candidate.subtitleColorHex ||
@@ -634,6 +880,23 @@ class KelpAppController(
         }
         if (previous.offlineStorageDir != updated.offlineStorageDir) {
             offlineManager.refreshStorageStats()
+        }
+        if (previous.imageMemoryCacheProfile != updated.imageMemoryCacheProfile) {
+            applyImageCacheProfile(updated.imageMemoryCacheProfile)
+        }
+        if (previous.streamDefaultSortMode != updated.streamDefaultSortMode) {
+            _streamPickerSortMode.value = parseStreamSortMode(updated.streamDefaultSortMode)
+        }
+        if (previous.discordRpcEnabled && !updated.discordRpcEnabled) {
+            discordRpc.clearActivity()
+        }
+        if (previous.localStorageEnabled != updated.localStorageEnabled || previous.localFolders != updated.localFolders) {
+            scope.launch {
+                syncLocalDiskAddon(updated.localStorageEnabled, updated.localFolders)
+            }
+        }
+        if (previous.toPlayerEngineConfig() != updated.toPlayerEngineConfig()) {
+            applyPlayerEngineConfig(updated)
         }
     }
 
@@ -942,20 +1205,26 @@ class KelpAppController(
     fun openStreamSelectModal(
         season: Int = 1,
         episode: Int = 1,
-        mode: StreamPickerMode = StreamPickerMode.PLAY
+        mode: StreamPickerMode = StreamPickerMode.PLAY,
+        forceManualPicker: Boolean = false
     ) {
         val current = _detailState.value ?: return
-        // TODO(auto-select): Once an "Automatic stream selection" setting is added in the future,
-        // PLAY mode can optionally run `triggerParallelStreamSearch` in the background and directly
-        // invoke `playResolvedStream(bestStream)` using the top-ranked non-CAM result instead of
-        // opening the modal (falling back to the modal if no suitable stream matches).
+        val shouldAutoSelect = mode == StreamPickerMode.PLAY &&
+            !forceManualPicker &&
+            _appSettings.value.autoSelectBestStreamEnabled
+        _streamPickerSortMode.value = parseStreamSortMode(_appSettings.value.streamDefaultSortMode)
         _detailState.value = current.copy(
             selectedSeason = season,
             selectedEpisode = episode,
             showStreamSelectDialog = true,
             streamPickerMode = mode
         )
-        triggerParallelStreamSearch(current.summary, season, episode)
+        triggerParallelStreamSearch(
+            summary = current.summary,
+            season = season,
+            episode = episode,
+            autoSelectOnFinish = shouldAutoSelect
+        )
     }
 
     fun openDownloadPickerForCurrentDetail(season: Int = 1, episode: Int = 1) {
@@ -1341,7 +1610,12 @@ class KelpAppController(
         _libraryStatusMessage.value = null
     }
 
-    fun triggerParallelStreamSearch(summary: MediaSummary, season: Int = 1, episode: Int = 1) {
+    fun triggerParallelStreamSearch(
+        summary: MediaSummary,
+        season: Int = 1,
+        episode: Int = 1,
+        autoSelectOnFinish: Boolean = false
+    ) {
         streamSearchJob?.cancel()
         _streamSearchState.value = null
         streamSearchJob = scope.launch {
@@ -1372,18 +1646,61 @@ class KelpAppController(
             )
             searchOrchestrator.searchStreamsFlow(req, filterPreferences = filterPrefs).collect { update ->
                 _streamSearchState.value = update
+                if (autoSelectOnFinish && update.isFinished) {
+                    val activeDetail = _detailState.value
+                    if (activeDetail != null &&
+                        activeDetail.showStreamSelectDialog &&
+                        activeDetail.streamPickerMode == StreamPickerMode.PLAY &&
+                        activeDetail.summary.id == summary.id
+                    ) {
+                        val best = update.streams.firstOrNull { it.parsedTags?.isLowQualityCam != true }
+                            ?: update.streams.firstOrNull()
+                        if (best != null) {
+                            startPlayback(
+                                summary = summary,
+                                stream = best,
+                                season = season,
+                                episode = episode
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    private fun buildDefaultStreamFilterPreferences(): StreamFilterPreferences {
-        val appLangLower = _appSettings.value.language.lowercase()
-        val preferredAudioLangs = when {
-            appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
-            appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
-            else -> listOf("CZ", "SK", "EN")
+    fun buildDefaultStreamFilterPreferences(): StreamFilterPreferences {
+        val cfg = _appSettings.value
+        val preferredAudioLangs = when (cfg.streamPreferredLanguageProfile.lowercase()) {
+            "cz_sk_en" -> listOf("CZ", "SK", "EN")
+            "sk_cz_en" -> listOf("SK", "CZ", "EN")
+            "en_cz_sk" -> listOf("EN", "CZ", "SK")
+            else -> {
+                val appLangLower = cfg.language.lowercase()
+                when {
+                    appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
+                    appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
+                    else -> listOf("CZ", "SK", "EN")
+                }
+            }
         }
-        return StreamFilterPreferences(preferredAudioLanguages = preferredAudioLangs)
+        val hdrMode = when (cfg.streamHdrMode.lowercase()) {
+            "hdr_only" -> HdrFilterMode.HDR_ONLY
+            "sdr_only" -> HdrFilterMode.SDR_ONLY
+            else -> HdrFilterMode.ALL
+        }
+        val minRes = cfg.streamMinResolution.trim().takeIf {
+            it.isNotBlank() && !it.equals("any", ignoreCase = true)
+        }
+        val maxSizeMb = cfg.streamMaxSizeGb.takeIf { it > 0 }?.let { it * 1024 }
+        return StreamFilterPreferences(
+            maxSizeMb = maxSizeMb,
+            minResolution = minRes,
+            preferredAudioLanguages = preferredAudioLangs,
+            hdrMode = hdrMode,
+            excludeCam = cfg.streamExcludeCam,
+            exclude3D = cfg.streamExclude3D
+        )
     }
 
     fun executeSearch(
@@ -1481,7 +1798,14 @@ class KelpAppController(
         }
     }
 
-    fun addLiveTvM3uSource(name: String, urlOrPath: String, isLocal: Boolean = false) {
+    fun addLiveTvM3uSource(
+        name: String,
+        urlOrPath: String,
+        isLocal: Boolean = false,
+        epgUrlOverride: String? = null,
+        epgShiftMinutes: Int = 0,
+        userAgent: String? = null
+    ) {
         val trimmedUrl = urlOrPath.trim()
         if (trimmedUrl.isBlank()) return
         val source = LiveTvSource(
@@ -1489,21 +1813,27 @@ class KelpAppController(
             name = name.trim().ifBlank { "M3U Playlist" },
             url = trimmedUrl,
             isLocal = isLocal,
-            type = LiveTvSourceType.M3U
+            type = LiveTvSourceType.M3U,
+            epgUrlOverride = epgUrlOverride?.trim()?.takeIf { it.isNotBlank() },
+            epgShiftMinutes = epgShiftMinutes.coerceIn(-720, 720),
+            userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() }
         )
         val updatedSources = _liveTvState.value.sources + source
         liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
         syncCoordinator.scheduleAutoSync()
-        refreshAllLiveTvSources()
+        refreshAllLiveTvSources(force = true)
     }
 
     fun addLiveTvXtreamSource(
         name: String,
         serverUrl: String,
         username: String,
-        password: String
+        password: String,
+        outputFormat: String = "ts",
+        epgShiftMinutes: Int = 0,
+        userAgent: String? = null
     ) {
         val trimmedUrl = serverUrl.trim()
         val trimmedUser = username.trim()
@@ -1517,17 +1847,25 @@ class KelpAppController(
             isLocal = false,
             type = LiveTvSourceType.XTREAM,
             username = trimmedUser,
-            password = trimmedPass
+            password = trimmedPass,
+            epgShiftMinutes = epgShiftMinutes.coerceIn(-720, 720),
+            userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() },
+            xtreamOutputFormat = if (outputFormat.equals("m3u8", ignoreCase = true)) "m3u8" else "ts"
         )
         val updatedSources = _liveTvState.value.sources + source
         liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
         syncCoordinator.scheduleAutoSync()
-        refreshAllLiveTvSources()
+        refreshAllLiveTvSources(force = true)
     }
 
-    fun addLiveTvEpgSource(name: String, epgUrl: String) {
+    fun addLiveTvEpgSource(
+        name: String,
+        epgUrl: String,
+        epgShiftMinutes: Int = 0,
+        userAgent: String? = null
+    ) {
         val trimmedUrl = epgUrl.trim()
         if (trimmedUrl.isBlank()) return
         val source = LiveTvSource(
@@ -1535,14 +1873,46 @@ class KelpAppController(
             name = name.trim().ifBlank { "XMLTV EPG" },
             url = trimmedUrl,
             isLocal = false,
-            type = LiveTvSourceType.EPG
+            type = LiveTvSourceType.EPG,
+            epgShiftMinutes = epgShiftMinutes.coerceIn(-720, 720),
+            userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() }
         )
         val updatedSources = _liveTvState.value.sources + source
         liveTvSourcesUpdatedAtMs = currentTimeMillis()
         _liveTvState.value = _liveTvState.value.copy(sources = updatedSources, errorMessage = null)
         persistLiveTvSources(updatedSources)
         syncCoordinator.scheduleAutoSync()
-        refreshAllLiveTvSources()
+        refreshAllLiveTvSources(force = true)
+    }
+
+    fun updateLiveTvSource(updated: LiveTvSource) {
+        val cleaned = updated.copy(
+            name = updated.name.trim().ifBlank { updated.type.name },
+            url = if (updated.type == LiveTvSourceType.XTREAM) {
+                XtreamCodesParser.normalizeServerBaseUrl(updated.url)
+            } else {
+                updated.url.trim()
+            },
+            username = updated.username?.trim()?.takeIf { it.isNotBlank() },
+            password = updated.password?.trim()?.takeIf { it.isNotBlank() },
+            epgUrlOverride = updated.epgUrlOverride?.trim()?.takeIf { it.isNotBlank() },
+            epgShiftMinutes = updated.epgShiftMinutes.coerceIn(-720, 720),
+            userAgent = updated.userAgent?.trim()?.takeIf { it.isNotBlank() },
+            xtreamOutputFormat = if (updated.xtreamOutputFormat.equals("m3u8", ignoreCase = true)) "m3u8" else "ts"
+        )
+        val current = _liveTvState.value.sources
+        if (current.none { it.id == cleaned.id }) return
+        val nextSources = current.map { if (it.id == cleaned.id) cleaned else it }
+        liveTvSourcesUpdatedAtMs = currentTimeMillis()
+        _liveTvState.value = _liveTvState.value.copy(sources = nextSources, errorMessage = null)
+        persistLiveTvSources(nextSources)
+        syncCoordinator.scheduleAutoSync()
+        refreshAllLiveTvSources(force = true)
+    }
+
+    fun toggleLiveTvSourceEnabled(sourceId: String) {
+        val target = _liveTvState.value.sources.firstOrNull { it.id == sourceId } ?: return
+        updateLiveTvSource(target.copy(enabled = !target.enabled))
     }
 
     fun removeLiveTvSource(sourceId: String) {
@@ -1554,136 +1924,515 @@ class KelpAppController(
         persistLiveTvSources(updatedSources)
         syncCoordinator.scheduleAutoSync()
         if (updatedSources.isEmpty()) {
+            storage.clearLiveTvCache()
             _liveTvState.value = _liveTvState.value.copy(
                 channels = emptyList(),
                 epgByChannel = emptyMap(),
+                epgAliasToChannelId = emptyMap(),
+                epgChannelsMeta = emptyList(),
+                sourceDiagnostics = emptyMap(),
                 selectedGroup = LiveTvViewState.ALL_CHANNELS_GROUP,
-                isLoading = false
+                isLoading = false,
+                loadingStatusText = null
             )
         } else {
-            refreshAllLiveTvSources()
+            refreshAllLiveTvSources(force = true)
         }
     }
 
-    fun refreshAllLiveTvSources() {
+    fun refreshLiveClockNow() {
+        _nowEpochSeconds.value = currentTimeMillis() / 1000L
+    }
+
+    fun refreshAllLiveTvSources(force: Boolean = true) {
         liveTvJob?.cancel()
         val currentSources = _liveTvState.value.sources
         if (currentSources.isEmpty()) {
             _liveTvState.value = _liveTvState.value.copy(
                 channels = emptyList(),
                 epgByChannel = emptyMap(),
-                isLoading = false
+                epgAliasToChannelId = emptyMap(),
+                epgChannelsMeta = emptyList(),
+                sourceDiagnostics = emptyMap(),
+                isLoading = false,
+                loadingStatusText = null
             )
             return
         }
-        _liveTvState.value = _liveTvState.value.copy(isLoading = true, errorMessage = null)
+
+        val initialDiag = currentSources.associate { src ->
+            src.id to LiveTvSourceDiagnostics(
+                sourceId = src.id,
+                state = if (src.enabled) LiveTvSourceSyncState.LOADING else LiveTvSourceSyncState.DISABLED
+            )
+        }
+        _liveTvState.value = _liveTvState.value.copy(
+            isLoading = true,
+            loadingStatusText = KelpI18n.current.liveTvLoadingPlaylistsStep,
+            sourceDiagnostics = initialDiag,
+            errorMessage = null
+        )
+
         liveTvJob = scope.launch {
+            val nowMs = currentTimeMillis()
+            val nowSec = nowMs / 1000L
+            _nowEpochSeconds.value = nowSec
+
+            data class SourceFetchOutcome(
+                val source: LiveTvSource,
+                val channels: List<LiveChannel>,
+                val epgUrls: List<Pair<String, String?>>, // url to optional User-Agent
+                val error: String?
+            )
+
+            // Phase 1: Parallel fetch of all enabled M3U & Xtream playlist sources
+            val playlistOutcomes = coroutineScope {
+                currentSources.filter { it.enabled && it.type != LiveTvSourceType.EPG }.map { source ->
+                    async {
+                        val ua = source.userAgent?.takeIf { it.isNotBlank() }
+                        when (source.type) {
+                            LiveTvSourceType.M3U -> {
+                                val content = if (source.isLocal) {
+                                    readTextFileOrNull(source.url)
+                                } else {
+                                    withTimeoutOrNull(30_000L) {
+                                        runCatching {
+                                            val resp = httpClient.get(source.url) {
+                                                if (ua != null) header(HttpHeaders.UserAgent, ua)
+                                            }
+                                            if (resp.status.isSuccess()) resp.bodyAsText() else null
+                                        }.getOrNull()
+                                    }
+                                }
+                                if (!content.isNullOrBlank()) {
+                                    val parsed = M3uParser.parse(
+                                        content = content,
+                                        sourceId = source.id,
+                                        defaultUserAgent = ua
+                                    )
+                                    val epgUrls = buildList {
+                                        source.epgUrlOverride?.takeIf { it.isNotBlank() }?.let { add(it to ua) }
+                                        M3uParser.extractHeaderEpgUrls(content).forEach { add(it to ua) }
+                                    }
+                                    SourceFetchOutcome(source, parsed, epgUrls, null)
+                                } else {
+                                    SourceFetchOutcome(
+                                        source,
+                                        emptyList(),
+                                        emptyList(),
+                                        KelpI18n.current.liveTvFailedLoadM3u(source.name)
+                                    )
+                                }
+                            }
+
+                            LiveTvSourceType.XTREAM -> {
+                                val base = XtreamCodesParser.normalizeServerBaseUrl(source.url)
+                                val user = source.username.orEmpty()
+                                val pass = source.password.orEmpty()
+                                if (user.isBlank() || pass.isBlank()) {
+                                    SourceFetchOutcome(
+                                        source,
+                                        emptyList(),
+                                        emptyList(),
+                                        KelpI18n.current.liveTvFailedLoadXtream(source.name)
+                                    )
+                                } else {
+                                    val categoriesDeferred = async {
+                                        withTimeoutOrNull(25_000L) {
+                                            runCatching {
+                                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_categories") {
+                                                    if (ua != null) header(HttpHeaders.UserAgent, ua)
+                                                }
+                                                if (resp.status.isSuccess()) resp.bodyAsText() else null
+                                            }.getOrNull()
+                                        }
+                                    }
+                                    val streamsDeferred = async {
+                                        withTimeoutOrNull(30_000L) {
+                                            runCatching {
+                                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_streams") {
+                                                    if (ua != null) header(HttpHeaders.UserAgent, ua)
+                                                }
+                                                if (resp.status.isSuccess()) resp.bodyAsText() else null
+                                            }.getOrNull()
+                                        }
+                                    }
+                                    val categoriesRaw = categoriesDeferred.await()
+                                    val streamsRaw = streamsDeferred.await()
+                                    val categoriesMap = if (!categoriesRaw.isNullOrBlank()) {
+                                        XtreamCodesParser.parseCategoriesJson(categoriesRaw)
+                                    } else emptyMap()
+
+                                    if (!streamsRaw.isNullOrBlank()) {
+                                        val parsed = XtreamCodesParser.parseLiveStreamsJson(
+                                            rawJson = streamsRaw,
+                                            serverBaseUrl = base,
+                                            username = user,
+                                            password = pass,
+                                            categoriesById = categoriesMap,
+                                            sourceId = source.id,
+                                            outputExtension = source.xtreamOutputFormat,
+                                            defaultUserAgent = ua
+                                        )
+                                        val epgUrls = buildList {
+                                            source.epgUrlOverride?.takeIf { it.isNotBlank() }?.let { add(it to ua) }
+                                            add("$base/xmltv.php?username=$user&password=$pass" to ua)
+                                        }
+                                        SourceFetchOutcome(source, parsed, epgUrls, null)
+                                    } else {
+                                        SourceFetchOutcome(
+                                            source,
+                                            emptyList(),
+                                            emptyList(),
+                                            KelpI18n.current.liveTvFailedLoadXtream(source.name)
+                                        )
+                                    }
+                                }
+                            }
+
+                            LiveTvSourceType.EPG -> SourceFetchOutcome(source, emptyList(), emptyList(), null)
+                        }
+                    }
+                }.awaitAll()
+            }
+
             val loadedChannels = mutableListOf<LiveChannel>()
-            val discoveredEpgUrls = mutableSetOf<String>()
+            val discoveredEpgRequests = linkedMapOf<String, Pair<String?, String?>>() // url -> (userAgent, epgSourceId)
+            val diagMap = initialDiag.toMutableMap()
             var lastError: String? = null
 
-            for (source in currentSources) {
-                when (source.type) {
-                    LiveTvSourceType.M3U -> {
-                        val content = if (source.isLocal) {
-                            readTextFileOrNull(source.url)
-                        } else {
-                            runCatching {
-                                val resp = httpClient.get(source.url)
-                                if (resp.status.isSuccess()) resp.bodyAsText() else null
-                            }.getOrNull()
-                        }
-                        if (!content.isNullOrBlank()) {
-                            loadedChannels += M3uParser.parse(content)
-                            M3uParser.extractHeaderEpgUrl(content)?.let { discoveredEpgUrls += it }
-                        } else {
-                            lastError = KelpI18n.current.liveTvFailedLoadM3u(source.name)
-                        }
+            for (outcome in playlistOutcomes) {
+                if (outcome.error != null) {
+                    lastError = outcome.error
+                    diagMap[outcome.source.id] = LiveTvSourceDiagnostics(
+                        sourceId = outcome.source.id,
+                        state = LiveTvSourceSyncState.ERROR,
+                        updatedAtEpochMs = nowMs,
+                        errorMessage = outcome.error
+                    )
+                } else {
+                    loadedChannels += outcome.channels
+                    outcome.epgUrls.forEach { (url, ua) ->
+                        discoveredEpgRequests.putIfAbsent(url, ua to null)
                     }
+                    diagMap[outcome.source.id] = LiveTvSourceDiagnostics(
+                        sourceId = outcome.source.id,
+                        state = LiveTvSourceSyncState.OK,
+                        channelCount = outcome.channels.size,
+                        updatedAtEpochMs = nowMs
+                    )
+                }
+            }
 
-                    LiveTvSourceType.XTREAM -> {
-                        val base = XtreamCodesParser.normalizeServerBaseUrl(source.url)
-                        val user = source.username.orEmpty()
-                        val pass = source.password.orEmpty()
-                        if (user.isNotBlank() && pass.isNotBlank()) {
-                            val categoriesRaw = runCatching {
-                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_categories")
-                                if (resp.status.isSuccess()) resp.bodyAsText() else null
-                            }.getOrNull()
-                            val categoriesMap = if (!categoriesRaw.isNullOrBlank()) {
-                                XtreamCodesParser.parseCategoriesJson(categoriesRaw)
-                            } else emptyMap()
+            currentSources.filter { it.enabled && it.type == LiveTvSourceType.EPG && it.url.isNotBlank() }.forEach { src ->
+                discoveredEpgRequests[src.url] = (src.userAgent?.takeIf { it.isNotBlank() }) to src.id
+            }
 
-                            val streamsRaw = runCatching {
-                                val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_live_streams")
-                                if (resp.status.isSuccess()) resp.bodyAsText() else null
-                            }.getOrNull()
+            val dedupedChannelsInitial = loadedChannels.distinctBy { "${it.sourceId}_${it.name}_${it.url}" }
 
-                            if (!streamsRaw.isNullOrBlank()) {
-                                val parsed = XtreamCodesParser.parseLiveStreamsJson(
-                                    rawJson = streamsRaw,
-                                    serverBaseUrl = base,
-                                    username = user,
-                                    password = pass,
-                                    categoriesById = categoriesMap
-                                )
-                                loadedChannels += parsed
-                                discoveredEpgUrls += "$base/xmltv.php?username=$user&password=$pass"
-                            } else {
-                                lastError = KelpI18n.current.liveTvFailedLoadXtream(source.name)
-                            }
+            // Update UI with loaded channels immediately while EPG downloads/parses in Phase 2
+            if (dedupedChannelsInitial.isNotEmpty()) {
+                _liveTvState.value = _liveTvState.value.copy(
+                    channels = dedupedChannelsInitial,
+                    sourceDiagnostics = diagMap.toMap(),
+                    loadingStatusText = KelpI18n.current.liveTvLoadingEpgStep
+                )
+            } else {
+                _liveTvState.value = _liveTvState.value.copy(
+                    sourceDiagnostics = diagMap.toMap(),
+                    loadingStatusText = KelpI18n.current.liveTvLoadingEpgStep
+                )
+            }
+
+            // Build normalized filter keys for fast streaming XMLTV parsing so huge multi-country EPGs
+            // don't consume unnecessary RAM on Android TV.
+            val allowedKeys: Set<String>? = if (dedupedChannelsInitial.isNotEmpty()) {
+                buildSet {
+                    for (ch in dedupedChannelsInitial) {
+                        ch.epgId?.takeIf { it.isNotBlank() }?.let {
+                            add(it.lowercase())
+                            XmlTvParser.normalizeChannelKey(it).takeIf { n -> n.isNotEmpty() }?.let { n -> add(n) }
                         }
+                        ch.tvgName?.takeIf { it.isNotBlank() }?.let {
+                            add(it.lowercase())
+                            XmlTvParser.normalizeChannelKey(it).takeIf { n -> n.isNotEmpty() }?.let { n -> add(n) }
+                        }
+                        add(ch.name.lowercase())
+                        XmlTvParser.normalizeChannelKey(ch.name).takeIf { n -> n.isNotEmpty() }?.let { n -> add(n) }
                     }
-
-                    LiveTvSourceType.EPG -> {
-                        if (source.url.isNotBlank()) {
-                            discoveredEpgUrls += source.url
-                        }
+                    // Also include any user manual EPG overrides
+                    storage.liveTvChannelPrefs.value.values.mapNotNull { it.epgOverrideChannelId }.forEach { ov ->
+                        add(ov.lowercase())
+                        XmlTvParser.normalizeChannelKey(ov).takeIf { n -> n.isNotEmpty() }?.let { n -> add(n) }
                     }
                 }
+            } else null
+
+            val maxCatchupDays = (dedupedChannelsInitial.maxOfOrNull { it.catchupDays } ?: 1).coerceAtLeast(1).coerceAtMost(14)
+            val minStopSec = nowSec - (maxCatchupDays.toLong() * 86_400L) - 3600L
+            val maxStartSec = nowSec + 7L * 86_400L
+            val appLang = _appSettings.value.language
+
+            // Phase 2: Parallel download & streaming parse of XMLTV (supports plain .xml and GZIP .xml.gz!)
+            val epgResults = coroutineScope {
+                discoveredEpgRequests.entries.map { (epgUrl, meta) ->
+                    val (ua, epgSourceId) = meta
+                    async {
+                        val rawBytes: ByteArray? = if (!epgUrl.startsWith("http://", ignoreCase = true) &&
+                            !epgUrl.startsWith("https://", ignoreCase = true)
+                        ) {
+                            page.kelp.core.platform.readBytesFileOrNull(epgUrl)
+                        } else {
+                            withTimeoutOrNull(45_000L) {
+                                runCatching {
+                                    val resp = httpClient.get(epgUrl) {
+                                        if (ua != null) header(HttpHeaders.UserAgent, ua)
+                                    }
+                                    if (resp.status.isSuccess()) resp.readRawBytes() else null
+                                }.getOrNull()
+                            }
+                        }
+                        val parsed = if (rawBytes != null && rawBytes.isNotEmpty()) {
+                            runCatching {
+                                val xmlText = XmlTvParser.decodeXmlTvBytes(rawBytes)
+                                XmlTvParser.parse(
+                                    xmlContent = xmlText,
+                                    preferredLang = appLang,
+                                    allowedNormalizedKeys = allowedKeys,
+                                    minStopEpochSec = minStopSec,
+                                    maxStartEpochSec = maxStartSec
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        Triple(epgUrl, epgSourceId, parsed)
+                    }
+                }.awaitAll()
             }
 
             val mergedEpg = mutableMapOf<String, MutableList<EpgProgram>>()
             val allAliases = mutableMapOf<String, String>()
-            for (epgUrl in discoveredEpgUrls) {
-                val xmlText = runCatching {
-                    val resp = httpClient.get(epgUrl)
-                    if (resp.status.isSuccess()) resp.bodyAsText() else null
-                }.getOrNull()
-                if (!xmlText.isNullOrBlank()) {
-                    val parsed = XmlTvParser.parse(xmlText)
-                    allAliases.putAll(parsed.aliasToChannelId)
-                    parsed.programsByChannelKey.forEach { (chKey, progs) ->
-                        mergedEpg.getOrPut(chKey) { mutableListOf() }.addAll(progs)
-                        mergedEpg.getOrPut(chKey.lowercase()) { mutableListOf() }.addAll(progs)
+            val allMetaById = linkedMapOf<String, LiveChannelEpgChannelMeta>()
+            val allIcons = mutableMapOf<String, String>()
+
+            for ((_, epgSourceId, parsed) in epgResults) {
+                if (parsed == null) {
+                    if (epgSourceId != null) {
+                        diagMap[epgSourceId] = LiveTvSourceDiagnostics(
+                            sourceId = epgSourceId,
+                            state = LiveTvSourceSyncState.ERROR,
+                            updatedAtEpochMs = nowMs,
+                            errorMessage = KelpI18n.current.commonError
+                        )
                     }
+                    continue
+                }
+                val epgSourceShiftSec = epgSourceId?.let { id ->
+                    currentSources.firstOrNull { it.id == id }?.epgShiftMinutes?.toLong()?.times(60L)
+                } ?: 0L
+
+                allAliases.putAll(parsed.aliasToChannelId)
+                parsed.normalizedKeyToChannelId.forEach { (norm, targetId) ->
+                    allAliases.putIfAbsent(norm, targetId)
+                }
+                parsed.channelsMeta.forEach { m ->
+                    allMetaById.putIfAbsent(m.id, m)
+                }
+                allIcons.putAll(parsed.channelIconsByKey)
+
+                var totalProgsForSource = 0
+                parsed.programsByChannelKey.forEach { (chKey, progs) ->
+                    val shiftedProgs = if (epgSourceShiftSec != 0L) progs.map { it.shifted(epgSourceShiftSec) } else progs
+                    totalProgsForSource += shiftedProgs.size
+                    mergedEpg.getOrPut(chKey) { mutableListOf() }.addAll(shiftedProgs)
+                }
+                if (epgSourceId != null) {
+                    diagMap[epgSourceId] = LiveTvSourceDiagnostics(
+                        sourceId = epgSourceId,
+                        state = LiveTvSourceSyncState.OK,
+                        matchedEpgChannels = parsed.programsByChannelKey.size,
+                        programCount = totalProgsForSource,
+                        updatedAtEpochMs = nowMs
+                    )
                 }
             }
 
-            // Also index EPG by display-name aliases so channels match by name or tvg-id seamlessly
-            allAliases.forEach { (aliasLower, targetChannelId) ->
-                val progs = mergedEpg[targetChannelId] ?: mergedEpg[targetChannelId.lowercase()]
-                if (progs != null && !mergedEpg.containsKey(aliasLower)) {
-                    mergedEpg[aliasLower] = progs
-                }
-            }
-
-            val dedupedChannels = loadedChannels.distinctBy { "${it.name}_${it.url}" }
+            // Deduplicate and sort programs per canonical channel key
             val finalEpg = mergedEpg.mapValues { (_, list) ->
                 list.distinctBy { "${it.startEpochSeconds}_${it.title}" }.sortedBy { it.startEpochSeconds }
             }
 
+            // Enrich missing channel logos from XMLTV <channel><icon src="..."/>
+            val enrichedChannels = dedupedChannelsInitial.map { ch ->
+                if (!ch.logo.isNullOrBlank()) {
+                    ch
+                } else {
+                    val xmlIcon = ch.epgId?.let { allIcons[it] ?: allIcons[it.lowercase()] ?: allIcons[XmlTvParser.normalizeChannelKey(it)] }
+                        ?: allIcons[ch.name.lowercase()]
+                        ?: allIcons[XmlTvParser.normalizeChannelKey(ch.name)]
+                    if (!xmlIcon.isNullOrBlank()) ch.copy(logo = xmlIcon) else ch
+                }
+            }
+
+            // Count matched EPG channels per playlist source for clear source diagnostics
+            val sourceById = currentSources.associateBy { it.id }
+            val prefs = storage.liveTvChannelPrefs.value
+            val matchedCountBySource = mutableMapOf<String, Int>()
+            for (ch in enrichedChannels) {
+                val pref = prefs[ch.preferenceKey]
+                val progs = XmlTvParser.findProgramsForChannel(
+                    channel = ch,
+                    epgByChannel = finalEpg,
+                    aliasToChannelId = allAliases,
+                    overrideEpgChannelId = pref?.epgOverrideChannelId
+                )
+                if (progs.isNotEmpty()) {
+                    matchedCountBySource[ch.sourceId] = (matchedCountBySource[ch.sourceId] ?: 0) + 1
+                }
+            }
+            for ((srcId, matched) in matchedCountBySource) {
+                val prev = diagMap[srcId]
+                if (prev != null) {
+                    diagMap[srcId] = prev.copy(matchedEpgChannels = matched)
+                }
+            }
+
+            // Persist updated channel & EPG cache to SQLite for instant cold start
+            if (enrichedChannels.isNotEmpty() || force) {
+                storage.saveLiveTvChannelsCache(enrichedChannels, nowMs)
+            }
+            if (finalEpg.isNotEmpty()) {
+                storage.saveLiveTvEpgCache(
+                    epgByChannel = finalEpg,
+                    aliases = allAliases,
+                    channelsMeta = allMetaById.values.toList(),
+                    updatedAtMs = nowMs
+                )
+            }
+
+            // Update source metadata stats (non-intrusive, local)
+            val updatedSourcesMeta = currentSources.map { src ->
+                val d = diagMap[src.id]
+                if (d != null && src.enabled) {
+                    src.copy(
+                        lastRefreshEpochMs = nowMs,
+                        lastChannelCount = if (src.type != LiveTvSourceType.EPG) d.channelCount else src.lastChannelCount,
+                        lastEpgChannelCount = d.matchedEpgChannels,
+                        lastError = d.errorMessage
+                    )
+                } else src
+            }
+            if (updatedSourcesMeta != currentSources) {
+                persistLiveTvSources(updatedSourcesMeta)
+            }
+
             val currentSelectedGroup = _liveTvState.value.selectedGroup
-            val validGroups = setOf(LiveTvViewState.ALL_CHANNELS_GROUP) + dedupedChannels.mapNotNull { it.group }
+            val validGroups = setOf(
+                LiveTvViewState.ALL_CHANNELS_GROUP,
+                LiveTvViewState.FAVORITES_GROUP,
+                LiveTvViewState.RECENT_GROUP
+            ) + enrichedChannels.mapNotNull { it.group }
             val resolvedGroup = if (currentSelectedGroup in validGroups) currentSelectedGroup else LiveTvViewState.ALL_CHANNELS_GROUP
 
             _liveTvState.value = _liveTvState.value.copy(
-                channels = dedupedChannels,
-                epgByChannel = finalEpg,
+                sources = updatedSourcesMeta,
+                channels = enrichedChannels,
+                epgByChannel = if (finalEpg.isNotEmpty() || force) finalEpg else _liveTvState.value.epgByChannel,
+                epgAliasToChannelId = if (allAliases.isNotEmpty() || force) allAliases else _liveTvState.value.epgAliasToChannelId,
+                epgChannelsMeta = if (allMetaById.isNotEmpty() || force) allMetaById.values.toList() else _liveTvState.value.epgChannelsMeta,
+                sourceDiagnostics = diagMap.toMap(),
                 selectedGroup = resolvedGroup,
                 isLoading = false,
-                errorMessage = if (dedupedChannels.isEmpty()) lastError else null
+                loadingStatusText = null,
+                lastUpdatedEpochMs = nowMs,
+                errorMessage = if (enrichedChannels.isEmpty()) lastError else null
             )
+            // Keep reference to sourceById unused-free
+            if (sourceById.isEmpty()) return@launch
+        }
+    }
+
+    fun resolveProgramsForChannel(channel: LiveChannel, state: LiveTvViewState = _liveTvState.value): List<EpgProgram> {
+        val pref = state.channelPreferences[channel.preferenceKey]
+        val sourceShift = state.sources.firstOrNull { it.id == channel.sourceId }?.epgShiftMinutes ?: 0
+        return XmlTvParser.findProgramsForChannel(
+            channel = channel,
+            epgByChannel = state.epgByChannel,
+            aliasToChannelId = state.epgAliasToChannelId,
+            overrideEpgChannelId = pref?.epgOverrideChannelId,
+            extraShiftMinutes = sourceShift + (pref?.epgShiftMinutes ?: 0)
+        )
+    }
+
+    fun getVisibleLiveChannels(
+        state: LiveTvViewState = _liveTvState.value,
+        includeHidden: Boolean = false
+    ): List<LiveChannel> {
+        val prefs = state.channelPreferences
+        val base = if (includeHidden) {
+            state.channels
+        } else {
+            state.channels.filter { ch ->
+                val p = prefs[ch.preferenceKey]
+                val grpHidden = ch.group != null && ch.group in state.hiddenGroups
+                p?.isHidden != true && !grpHidden
+            }
+        }
+        val groupFiltered = when (state.selectedGroup) {
+            LiveTvViewState.FAVORITES_GROUP -> base
+                .filter { prefs[it.preferenceKey]?.isFavorite == true }
+                .sortedWith(compareBy<LiveChannel> { prefs[it.preferenceKey]?.favoriteOrder ?: Int.MAX_VALUE }.thenBy { it.channelNumber ?: Int.MAX_VALUE })
+            LiveTvViewState.RECENT_GROUP -> base
+                .filter { (prefs[it.preferenceKey]?.lastWatchedAtMs ?: 0L) > 0L }
+                .sortedByDescending { prefs[it.preferenceKey]?.lastWatchedAtMs ?: 0L }
+            LiveTvViewState.ALL_CHANNELS_GROUP -> base
+            else -> base.filter { it.group == state.selectedGroup }
+        }
+        val query = state.searchQuery.trim()
+        if (query.isEmpty()) return groupFiltered
+        val qLower = query.lowercase()
+        val nowSec = _nowEpochSeconds.value
+        return groupFiltered.filter { ch ->
+            if (ch.name.contains(qLower, ignoreCase = true)) return@filter true
+            if (ch.group?.contains(qLower, ignoreCase = true) == true) return@filter true
+            if (ch.channelNumber?.toString() == qLower) return@filter true
+            val progs = resolveProgramsForChannel(ch, state)
+            progs.any { p ->
+                p.stopEpochSeconds >= nowSec &&
+                    p.startEpochSeconds <= nowSec + 24L * 3600L &&
+                    (p.title.contains(qLower, ignoreCase = true) || (p.category?.contains(qLower, ignoreCase = true) == true))
+            }
+        }
+    }
+
+    fun fetchXtreamShortEpgIfMissing(channel: LiveChannel) {
+        val state = _liveTvState.value
+        if (resolveProgramsForChannel(channel, state).isNotEmpty()) return
+        val source = state.sources.firstOrNull { it.id == channel.sourceId && it.type == LiveTvSourceType.XTREAM } ?: return
+        val streamId = channel.id.substringAfter("xtream_", "").takeIf { it.isNotBlank() } ?: return
+        val user = source.username.orEmpty()
+        val pass = source.password.orEmpty()
+        if (user.isBlank() || pass.isBlank()) return
+
+        shortEpgJob?.cancel()
+        shortEpgJob = scope.launch {
+            val base = XtreamCodesParser.normalizeServerBaseUrl(source.url)
+            val raw = withTimeoutOrNull(8_000L) {
+                runCatching {
+                    val resp = httpClient.get("$base/player_api.php?username=$user&password=$pass&action=get_short_epg&stream_id=$streamId&limit=20") {
+                        source.userAgent?.takeIf { it.isNotBlank() }?.let { header(HttpHeaders.UserAgent, it) }
+                    }
+                    if (resp.status.isSuccess()) resp.bodyAsText() else null
+                }.getOrNull()
+            } ?: return@launch
+            val chKey = channel.epgId?.takeIf { it.isNotBlank() } ?: channel.id
+            val progs = XtreamCodesParser.parseShortEpgJson(raw, chKey)
+            if (progs.isNotEmpty()) {
+                val nextMap = _liveTvState.value.epgByChannel.toMutableMap()
+                nextMap[chKey] = progs
+                _liveTvState.value = _liveTvState.value.copy(epgByChannel = nextMap)
+            }
         }
     }
 
@@ -1691,39 +2440,203 @@ class KelpAppController(
         _liveTvState.value = _liveTvState.value.copy(selectedGroup = group)
     }
 
+    fun setLiveTvSearchQuery(query: String) {
+        _liveTvState.value = _liveTvState.value.copy(searchQuery = query)
+    }
+
+    fun setLiveTvTimelineMode(enabled: Boolean) {
+        _liveTvState.value = _liveTvState.value.copy(isTimelineMode = enabled)
+    }
+
     fun toggleLiveTvTimelineMode() {
         _liveTvState.value = _liveTvState.value.copy(isTimelineMode = !_liveTvState.value.isTimelineMode)
     }
 
-    fun playLiveChannel(channel: LiveChannel, catchupProgram: EpgProgram? = null) {
-        val nowSec = currentTimeMillis() / 1000L
-        val playUrl = if (catchupProgram != null && channel.hasCatchup) {
+    fun toggleLiveChannelFavorite(channel: LiveChannel) {
+        val key = channel.preferenceKey
+        val existing = _liveTvState.value.channelPreferences[key] ?: LiveChannelPreference(channelKey = key)
+        val nextFav = !existing.isFavorite
+        val nextOrder = if (nextFav && existing.favoriteOrder == 0) {
+            (_liveTvState.value.channelPreferences.values.maxOfOrNull { it.favoriteOrder } ?: 0) + 1
+        } else existing.favoriteOrder
+        storage.saveLiveTvChannelPreference(existing.copy(isFavorite = nextFav, favoriteOrder = nextOrder))
+    }
+
+    fun setLiveChannelHidden(channel: LiveChannel, hidden: Boolean) {
+        val key = channel.preferenceKey
+        val existing = _liveTvState.value.channelPreferences[key] ?: LiveChannelPreference(channelKey = key)
+        storage.saveLiveTvChannelPreference(existing.copy(isHidden = hidden))
+    }
+
+    fun setLiveGroupHidden(groupName: String, hidden: Boolean) {
+        storage.setLiveTvGroupHidden(groupName, hidden)
+    }
+
+    fun setLiveChannelEpgOverride(channel: LiveChannel, epgChannelId: String?) {
+        val key = channel.preferenceKey
+        val existing = _liveTvState.value.channelPreferences[key] ?: LiveChannelPreference(channelKey = key)
+        storage.saveLiveTvChannelPreference(existing.copy(epgOverrideChannelId = epgChannelId?.trim()?.takeIf { it.isNotBlank() }))
+    }
+
+    fun setLiveChannelEpgShift(channel: LiveChannel, shiftMinutes: Int) {
+        val key = channel.preferenceKey
+        val existing = _liveTvState.value.channelPreferences[key] ?: LiveChannelPreference(channelKey = key)
+        storage.saveLiveTvChannelPreference(existing.copy(epgShiftMinutes = shiftMinutes.coerceIn(-720, 720)))
+    }
+
+    fun playLiveChannel(
+        channel: LiveChannel,
+        catchupProgram: EpgProgram? = null,
+        channelPool: List<LiveChannel>? = null
+    ) {
+        val nowMs = currentTimeMillis()
+        val nowSec = nowMs / 1000L
+        _nowEpochSeconds.value = nowSec
+
+        val isCatchup = catchupProgram != null && channel.hasCatchup
+        val playUrl = if (isCatchup) {
             channel.buildCatchupUrl(catchupProgram, nowSec)
         } else {
             channel.url
         }
+
+        // Persist last-watched timestamp for the Recent Channels rail (never touches VOD watched_items)
+        val prefKey = channel.preferenceKey
+        val existingPref = _liveTvState.value.channelPreferences[prefKey] ?: LiveChannelPreference(channelKey = prefKey)
+        storage.saveLiveTvChannelPreference(existingPref.copy(lastWatchedAtMs = nowMs))
+
+        val prevSession = _activeLiveSession.value
+        val previousCh = prevSession?.channel?.takeIf { it.id != channel.id } ?: prevSession?.previousChannel
+        val effectivePool = channelPool?.takeIf { it.isNotEmpty() }
+            ?: prevSession?.channelPool?.takeIf { pool -> pool.any { it.id == channel.id } }
+            ?: getVisibleLiveChannels().ifEmpty { _liveTvState.value.channels }
+
+        val session = LivePlaybackSession(
+            channel = channel,
+            mode = if (isCatchup) LivePlaybackMode.CATCHUP else LivePlaybackMode.LIVE,
+            catchupProgram = if (isCatchup) catchupProgram else null,
+            channelPool = effectivePool,
+            previousChannel = previousCh
+        )
+        _activeLiveSession.value = session
+
         val s = KelpI18n.current
+        val activeProg = catchupProgram ?: resolveProgramsForChannel(channel).firstOrNull { it.isRunningAt(nowSec) }
         val summary = MediaSummary(
             id = "livetv:${channel.id}",
-            title = if (catchupProgram != null) "${channel.name} • ${catchupProgram.title}" else channel.name,
+            title = if (isCatchup) "${channel.name}  •  ${catchupProgram.title}" else channel.name,
             originalTitle = channel.group ?: s.liveTvLiveBroadcast,
             type = MediaType.MOVIE,
             posterUrl = channel.logo,
-            backdropUrl = channel.logo
+            backdropUrl = activeProg?.iconUrl ?: channel.logo
         )
         val stream = ResolvedStream(
-            id = "live_${channel.id}",
+            id = if (isCatchup) "live_${channel.id}_${catchupProgram.startEpochSeconds}" else "live_${channel.id}",
             url = playUrl,
             title = summary.title,
             sourceAddonId = "livetv",
             sourceAddonName = s.liveTvTitle,
-            quality = "LIVE STREAM",
-            resolution = "1080p",
-            codecs = "H.264 / AAC",
-            language = "CZ"
+            quality = if (isCatchup) s.liveTvArchiveBadge else s.liveTvLiveBadge,
+            resolution = "?",
+            codecs = "",
+            language = "?",
+            headers = channel.headers
         )
+
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        streamSearchJob?.cancel()
         _selectedMedia.value = summary
-        startPlayback(summary, stream)
+        _activeStream.value = stream
+        _nextEpisodeTarget.value = null
+
+        playbackJob = scope.launch {
+            applyPlayerEngineConfig(_appSettings.value)
+            playerBackend.open(
+                url = playUrl,
+                headers = channel.headers,
+                startPositionMs = 0L,
+                externalSubtitles = emptyList(),
+                chapters = emptyList(),
+                isTvEpisode = false,
+                isLiveStream = !isCatchup
+            )
+
+            if (playUrl.isNotBlank() && _appSettings.value.discordRpcEnabled) {
+                discordRpc.updateActivity(
+                    DiscordActivityPayload(
+                        details = channel.name,
+                        state = activeProg?.title ?: (channel.group ?: s.liveTvLiveBroadcast),
+                        posterUrl = channel.logo,
+                        isPlaying = true,
+                        startEpochSeconds = nowSec
+                    )
+                )
+            }
+        }
+    }
+
+    fun zapLiveChannel(delta: Int) {
+        val session = _activeLiveSession.value ?: return
+        val pool = session.channelPool.ifEmpty { getVisibleLiveChannels() }
+        if (pool.size <= 1) return
+        val curIdx = pool.indexOfFirst { it.id == session.channel.id }
+        val nextIdx = if (curIdx < 0) 0 else ((curIdx + delta) % pool.size + pool.size) % pool.size
+        playLiveChannel(pool[nextIdx], catchupProgram = null, channelPool = pool)
+    }
+
+    fun zapToChannelNumber(number: Int): Boolean {
+        val session = _activeLiveSession.value
+        val pool = session?.channelPool?.ifEmpty { getVisibleLiveChannels() } ?: getVisibleLiveChannels()
+        if (pool.isEmpty() || number <= 0) return false
+        val target = pool.firstOrNull { it.channelNumber == number }
+            ?: pool.getOrNull(number - 1)
+            ?: return false
+        playLiveChannel(target, catchupProgram = null, channelPool = pool)
+        return true
+    }
+
+    fun zapToPreviousLiveChannel() {
+        val session = _activeLiveSession.value ?: return
+        val prev = session.previousChannel ?: return
+        playLiveChannel(prev, catchupProgram = null, channelPool = session.channelPool)
+    }
+
+    fun switchLiveSessionToLiveEdge() {
+        val session = _activeLiveSession.value ?: return
+        if (session.mode == LivePlaybackMode.CATCHUP) {
+            playLiveChannel(session.channel, catchupProgram = null, channelPool = session.channelPool)
+        } else {
+            playerBackend.seekToLiveEdge()
+        }
+    }
+
+    fun retryCurrentLiveChannel() {
+        val session = _activeLiveSession.value ?: return
+        playLiveChannel(
+            channel = session.channel,
+            catchupProgram = session.catchupProgram,
+            channelPool = session.channelPool
+        )
+    }
+
+    fun playNextArchiveProgram(): Boolean {
+        val session = _activeLiveSession.value ?: return false
+        val currentProg = session.catchupProgram ?: return false
+        val nowSec = currentTimeMillis() / 1000L
+        val programs = resolveProgramsForChannel(session.channel)
+        val idx = programs.indexOfFirst { it.startEpochSeconds == currentProg.startEpochSeconds && it.title == currentProg.title }
+        val nextProg = if (idx >= 0) programs.getOrNull(idx + 1) else programs.firstOrNull { it.startEpochSeconds >= currentProg.stopEpochSeconds }
+        if (nextProg == null) return false
+        return if (nextProg.isRunningAt(nowSec)) {
+            playLiveChannel(session.channel, catchupProgram = null, channelPool = session.channelPool)
+            true
+        } else if (nextProg.stopEpochSeconds <= nowSec && session.channel.hasCatchup) {
+            playLiveChannel(session.channel, catchupProgram = nextProg, channelPool = session.channelPool)
+            true
+        } else {
+            false
+        }
     }
 
     fun startPlayback(
@@ -1742,13 +2655,18 @@ class KelpAppController(
             showStreamSelectDialog = false
         )
         _activeStream.value = stream
+        _activeLiveSession.value = null
         _nextEpisodeTarget.value = null
         val itemId = if (summary.type == MediaType.MOVIE) {
             "movie_${summary.tmdbId ?: summary.id.hashCode()}"
         } else {
             "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
         }
-        val resumeSec = storage.getResumePositionSeconds(itemId)
+        val resumeSec = if (_appSettings.value.resumePlaybackEnabled) {
+            storage.getResumePositionSeconds(itemId)
+        } else {
+            0
+        }
 
         // Cached Intro/Outro segments if already fetched previously OR stored in offline package
         val introCacheKey = "kelp_segments_${summary.tmdbId ?: summary.id}_${season}_$episode"
@@ -1803,6 +2721,7 @@ class KelpAppController(
                     it.startsWith("/")
             }.orEmpty()
 
+            applyPlayerEngineConfig(_appSettings.value)
             playerBackend.open(
                 url = finalUrl,
                 headers = addonHeaders + stream.headers,
@@ -2055,7 +2974,7 @@ class KelpAppController(
         discordRpc.clearActivity()
         _activeStream.value = null
         _nextEpisodeTarget.value = null
-        openStreamSelectModal(target.seasonNumber, target.episodeNumber)
+        openStreamSelectModal(target.seasonNumber, target.episodeNumber, forceManualPicker = true)
     }
 
     fun saveCurrentPlaybackProgress(
@@ -2104,6 +3023,7 @@ class KelpAppController(
         playerBackend.stop()
         discordRpc.clearActivity()
         _activeStream.value = null
+        _activeLiveSession.value = null
         _nextEpisodeTarget.value = null
     }
 
@@ -2116,6 +3036,8 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         liveTvJob?.cancel()
+        liveClockJob?.cancel()
+        shortEpgJob?.cancel()
         runCatching { syncCoordinator.shutdown() }
         runCatching { offlineManager.shutdown() }
         runCatching { playerBackend.release() }
@@ -2225,22 +3147,204 @@ class KelpAppController(
         storage.clearHistoryForActiveProfile()
     }
 
-    fun factoryResetToDefaults() {
-        storage.clearHistoryForActiveProfile()
-        storage.clearWatchlistForActiveProfile()
+    // ==================== MEMORY, CACHE, DATABASE MAINTENANCE & FULL BACKUP ====================
+
+    fun getStorageAndMemoryDiagnostics(): StorageAndMemoryDiagnostics {
+        offlineManager.refreshStorageStats()
+        val dbPath = if (inMemoryDatabase) ":memory:" else (getKelpDatabaseFilePath() ?: "")
+        val dbSize = if (inMemoryDatabase) 0L else getKelpDatabaseDiskUsageBytes()
+        return StorageAndMemoryDiagnostics(
+            imageCache = KelpImageMemoryCache.getStats(),
+            tmdbCache = tmdbClient.getMemoryCacheStats(),
+            database = storage.getDatabaseDiagnostics(databasePath = dbPath, databaseSizeBytes = dbSize),
+            offlineStorage = offlineStorageStats.value,
+            appDataDirectory = getAppDataDirectoryPath(),
+            playerDiagnostic = playerBackend.getDiagnosticSummary(),
+            liveTvSourceCount = _liveTvState.value.sources.size
+        )
+    }
+
+    fun clearMemoryCaches(): Long {
+        val freedImageBytes = KelpImageMemoryCache.clearAndReturnFreedBytes()
+        tmdbClient.clearMemoryCaches()
+        return freedImageBytes
+    }
+
+    fun clearMetadataAndSegmentsCache(): Int = storage.clearTransientMetadataCache()
+
+    fun optimizeDatabase(): DatabaseVacuumResult {
+        val before = if (inMemoryDatabase) 0L else getKelpDatabaseDiskUsageBytes()
+        val ok = storage.vacuumAndAnalyze()
+        val after = if (inMemoryDatabase) 0L else getKelpDatabaseDiskUsageBytes()
+        return DatabaseVacuumResult(success = ok, sizeBeforeBytes = before, sizeAfterBytes = after)
+    }
+
+    fun verifyDatabaseIntegrity(): DatabaseIntegrityResult = storage.checkIntegrity()
+
+    fun pruneSyncDatabase(): Int = storage.pruneSyncMaintenanceData()
+
+    fun clearBlacklistedPlayerDecoders(): Int = playerBackend.clearBlacklistedDecoders()
+
+    fun exportFullConfigBackupJson(): String {
+        val (snapshots, _) = storage.exportAllProfilesSyncSnapshots()
+        val bundle = FullConfigBackupBundle(
+            version = 2,
+            exportedAtEpochMs = currentTimeMillis(),
+            activeProfileId = storage.activeProfile.value.id,
+            settings = _appSettings.value,
+            profiles = snapshots,
+            liveTvSources = _liveTvState.value.sources
+        )
+        return StremioAddonClient.DefaultStremioJson.encodeToString(FullConfigBackupBundle.serializer(), bundle)
+    }
+
+    fun exportFullConfigBackupToFile(customPath: String? = null): String? {
+        val targetPath = customPath?.trim()?.takeIf { it.isNotBlank() }
+            ?: "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_full_backup.json"
+        return runCatching {
+            val payload = exportFullConfigBackupJson()
+            if (writeTextFile(targetPath, payload)) targetPath else null
+        }.getOrNull()
+    }
+
+    fun importFullConfigBackupJson(rawJson: String): FullConfigImportSummary? = runCatching {
+        val bundle = StremioAddonClient.DefaultStremioJson.decodeFromString(
+            FullConfigBackupBundle.serializer(),
+            rawJson
+        )
+        if (bundle.profiles.isNotEmpty()) {
+            storage.applyMergedSyncSnapshots(
+                snapshots = bundle.profiles,
+                tombstones = emptyList(),
+                applyAddons = true
+            )
+            if (bundle.activeProfileId.isNotBlank()) {
+                storage.selectProfile(bundle.activeProfileId)
+            }
+        }
+        val restoredSettings = bundle.settings
+        _appSettings.value = restoredSettings
+        KelpI18n.setLanguageCode(restoredSettings.language)
+        tmdbClient.language = restoredSettings.language
+        persistSettings(restoredSettings)
+        applyImageCacheProfile(restoredSettings.imageMemoryCacheProfile)
+        applyPlayerEngineConfig(restoredSettings)
+        _streamPickerSortMode.value = parseStreamSortMode(restoredSettings.streamDefaultSortMode)
+
+        _liveTvState.value = _liveTvState.value.copy(
+            sources = bundle.liveTvSources,
+            errorMessage = null
+        )
+        persistLiveTvSources(bundle.liveTvSources)
+        if (bundle.liveTvSources.isNotEmpty()) {
+            refreshAllLiveTvSources()
+        }
+
+        val persistedAddons = storage.loadInstalledAddons()
+        scope.launch {
+            addonRegistry.restorePersistedAddons(persistedAddons)
+            syncLocalDiskAddon(restoredSettings.localStorageEnabled, restoredSettings.localFolders)
+        }
+        _homeWidgets.value = defaultHomeWidgets()
+        refreshDiscoveryFeeds()
+
+        FullConfigImportSummary(
+            profilesImported = bundle.profiles.size,
+            addonsImported = bundle.profiles.sumOf { it.addons.size },
+            liveTvSourcesImported = bundle.liveTvSources.size
+        )
+    }.getOrNull()
+
+    fun importFullConfigBackupFromFile(path: String): FullConfigImportSummary? {
+        val cleanPath = path.trim().ifBlank {
+            "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_full_backup.json"
+        }
+        val raw = readTextFileOrNull(cleanPath) ?: return null
+        return importFullConfigBackupJson(raw)
+    }
+
+    /**
+     * Soft reset: restores all `KelpAppSettings` (player, subtitles, stream filters, scaling, cache)
+     * to factory defaults while keeping profiles, history, collections, add-ons, Live TV, offline files, and sync.
+     */
+    fun resetSettingsToDefaults() {
+        val preservedLang = _appSettings.value.language
+        val defaults = KelpAppSettings(language = preservedLang)
+        _appSettings.value = defaults
+        KelpI18n.setLanguageCode(defaults.language)
+        tmdbClient.language = defaults.language
+        persistSettings(defaults)
+        applyImageCacheProfile(defaults.imageMemoryCacheProfile)
+        applyPlayerEngineConfig(defaults)
+        _streamPickerSortMode.value = parseStreamSortMode(defaults.streamDefaultSortMode)
+        scope.launch {
+            syncLocalDiskAddon(defaults.localStorageEnabled, defaults.localFolders)
+        }
+    }
+
+    /**
+     * Medium reset: wipes watched history, search history, custom collections, favorites items,
+     * and offline downloads for the currently active profile, preserving the profile itself and add-ons.
+     */
+    fun clearActiveProfileData() {
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        playerBackend.stop()
+        discordRpc.clearActivity()
+        _activeStream.value = null
+        _nextEpisodeTarget.value = null
         offlineManager.deleteAllDownloads()
+        storage.clearAllDataForActiveProfile()
+        clearSearchHistory()
+        refreshDetailWatchedFlag()
+    }
+
+    /**
+     * Complete hard factory reset of the entire KELP installation:
+     * cancels playback/jobs, disconnects E2EE sync & clears keys/peers, deletes all offline files across all profiles,
+     * wipes all 12 SQLite tables + VACUUM, clears RAM & TMDB caches, resets settings, and restarts Onboarding.
+     */
+    fun factoryResetToDefaults() {
+        discoveryJob?.cancel()
+        detailJob?.cancel()
+        seasonJob?.cancel()
+        streamSearchJob?.cancel()
+        searchJob?.cancel()
+        playbackJob?.cancel()
+        nextEpisodeJob?.cancel()
+        liveTvJob?.cancel()
+
+        runCatching { playerBackend.stop() }
+        runCatching { discordRpc.clearActivity() }
+        runCatching { syncCoordinator.disconnectSync(clearKey = true) }
+        runCatching { offlineManager.deleteAllDownloadsAcrossAllProfilesSync() }
+        storage.factoryResetEntireDatabase()
+        runCatching { clearMemoryCaches() }
+        scope.launch { addonRegistry.clearAllInMemory() }
+
+        _activeStream.value = null
+        _activeLiveSession.value = null
+        _nextEpisodeTarget.value = null
+        _selectedMedia.value = null
+        _detailState.value = null
+        _streamSearchState.value = null
         _searchState.value = SearchViewState(history = emptyList())
-        val resetSettings = KelpAppSettings(language = detectSystemLanguageCode())
+        _liveTvState.value = LiveTvViewState()
+        _libraryStatusMessage.value = null
+
+        val resetLang = if (inMemoryDatabase) "cs-CZ" else detectSystemLanguageCode()
+        val resetSettings = KelpAppSettings(language = resetLang)
         _appSettings.value = resetSettings
         KelpI18n.setLanguageCode(resetSettings.language)
         tmdbClient.language = resetSettings.language
+        applyImageCacheProfile(resetSettings.imageMemoryCacheProfile)
+        applyPlayerEngineConfig(resetSettings)
+        _streamPickerSortMode.value = parseStreamSortMode(resetSettings.streamDefaultSortMode)
         _homeWidgets.value = defaultHomeWidgets()
+        _currentTab.value = MainNavTab.HOME
         _isSettingsOpen.value = false
         _screenRoute.value = AppScreenRoute.WELCOME
         _showOnboarding.value = true
-        runCatching {
-            storage.putCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY, "0", ttlMillis = 3650L * 24 * 3600 * 1000)
-        }
     }
 
     fun exportHistoryToTrakt() {
@@ -2254,6 +3358,7 @@ class KelpAppController(
 
     companion object {
         private const val ONBOARDING_COMPLETED_CACHE_KEY = "kelp_onboarding_completed_v1"
+        private const val LIVE_TV_CACHE_TTL_MS = 4L * 3600L * 1000L
 
         fun defaultHomeWidgets(s: KelpStrings = KelpI18n.current): List<HomeWidgetConfig> = listOf(
             HomeWidgetConfig(id = "hero", title = s.homeRowHeroBanner, dataSource = DataSourceType.TMDB_TRENDING, visualType = WidgetVisualType.HERO),

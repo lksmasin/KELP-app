@@ -32,6 +32,15 @@ import page.kelp.core.model.TvShow
 import page.kelp.core.model.VideoClip
 import page.kelp.core.search.TmdbAliasProvider
 
+data class TmdbMemoryCacheStats(
+    val aliasEntries: Int = 0,
+    val clearLogoEntries: Int = 0,
+    val seasonCountEntries: Int = 0
+) {
+    val totalEntries: Int
+        get() = aliasEntries + clearLogoEntries + seasonCountEntries
+}
+
 class TmdbApiClient(
     private val httpClient: HttpClient,
     var language: String = "cs-CZ",
@@ -43,6 +52,22 @@ class TmdbApiClient(
     private val aliasCache = LinkedHashMap<String, List<String>>(64, 0.75f, true)
     private val clearLogoCache = LinkedHashMap<String, String?>(128, 0.75f, true)
     private val seasonCountCache = LinkedHashMap<Int, Int?>(128, 0.75f, true)
+
+    fun getMemoryCacheStats(): TmdbMemoryCacheStats = synchronized(cacheLock) {
+        TmdbMemoryCacheStats(
+            aliasEntries = aliasCache.size,
+            clearLogoEntries = clearLogoCache.size,
+            seasonCountEntries = seasonCountCache.size
+        )
+    }
+
+    fun clearMemoryCaches(): Int = synchronized(cacheLock) {
+        val count = aliasCache.size + clearLogoCache.size + seasonCountCache.size
+        aliasCache.clear()
+        clearLogoCache.clear()
+        seasonCountCache.clear()
+        count
+    }
 
     fun hasCachedClearLogo(mediaType: MediaType, tmdbId: Int): Boolean = synchronized(cacheLock) {
         clearLogoCache.containsKey("${mediaType.name}:$tmdbId")

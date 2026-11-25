@@ -154,7 +154,27 @@ fun MobilePlayerScreen(
         }
     }
 
-    // Up Next 12s auto-play countdown
+    // Up Next auto-play countdown & skip intro auto mode
+    val seekStepSec = settings.seekStepSeconds.coerceIn(5, 60)
+    val seekStepMs = seekStepSec * 1_000L
+    val configuredCountdown = settings.upNextCountdownSeconds.coerceIn(5, 30)
+    val skipIntroMode = settings.effectiveSkipIntroMode
+    var autoSkippedIntroStartSec by remember(stream.id) { mutableStateOf<Double?>(null) }
+
+    LaunchedEffect(stream.id, skipIntroMode, playerState.activeIntroChapter?.startSeconds) {
+        val intro = playerState.activeIntroChapter
+        if (!isInPip &&
+            skipIntroMode == "auto" &&
+            intro != null &&
+            intro.endSeconds != null &&
+            playerState.errorMessage == null &&
+            autoSkippedIntroStartSec?.let { abs(it - intro.startSeconds) < 3.0 } != true
+        ) {
+            autoSkippedIntroStartSec = intro.startSeconds
+            controller.playerBackend.skipIntro()
+        }
+    }
+
     val shouldShowUpNext = settings.upNextPopupEnabled &&
         selectedMedia?.type == MediaType.SERIES &&
         (playerState.showUpNextPrompt || playerState.isCompleted) &&
@@ -163,9 +183,9 @@ fun MobilePlayerScreen(
         !isInPip
     val latestIsPlaying by rememberUpdatedState(playerState.isPlaying)
     val latestIsCompleted by rememberUpdatedState(playerState.isCompleted)
-    LaunchedEffect(stream.id, shouldShowUpNext, settings.autoPlayNextEpisodeEnabled) {
+    LaunchedEffect(stream.id, shouldShowUpNext, settings.autoPlayNextEpisodeEnabled, configuredCountdown) {
         if (shouldShowUpNext) {
-            upNextCountdown = 12
+            upNextCountdown = configuredCountdown
             if (settings.autoPlayNextEpisodeEnabled) {
                 while (upNextCountdown > 0 && !upNextDismissed) {
                     delay(1_000L)
@@ -215,14 +235,14 @@ fun MobilePlayerScreen(
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 when {
                                     offset.x < w * 0.35f -> {
-                                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                                        controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                                         gestureHudIcon = KelpIconType.SKIP_BACK
-                                        gestureHudLabel = "-10 s"
+                                        gestureHudLabel = "-$seekStepSec s"
                                     }
                                     offset.x > w * 0.65f -> {
-                                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                                        controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                                         gestureHudIcon = KelpIconType.SKIP_FORWARD
-                                        gestureHudLabel = "+10 s"
+                                        gestureHudLabel = "+$seekStepSec s"
                                     }
                                     else -> {
                                         controller.playerBackend.togglePlayPause()
@@ -332,6 +352,9 @@ fun MobilePlayerScreen(
         // 3. External Subtitles Overlay
         val activeSub = playerState.activeSubtitleText
         if (!activeSub.isNullOrBlank()) {
+            val subFontSize = settings.subtitleFontSizeSp.coerceIn(14, 34)
+            val subPadH = settings.subtitlePaddingDp.coerceIn(6, 24).dp
+            val subPadV = (settings.subtitlePaddingDp / 2).coerceIn(4, 14).dp
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -341,12 +364,13 @@ fun MobilePlayerScreen(
                     )
                     .clip(RoundedCornerShape(6.dp))
                     .background(parseHexColorSafe(settings.subtitleBgColorHex, Color.Black).copy(alpha = settings.subtitleBgOpacity.coerceIn(0f, 1f)))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = subPadH, vertical = subPadV)
             ) {
                 Text(
                     text = activeSub,
                     color = parseHexColorSafe(settings.subtitleColorHex, Color.White),
-                    fontSize = (settings.subtitleFontSizeSp.coerceIn(14, 34)).sp,
+                    fontSize = subFontSize.sp,
+                    lineHeight = (subFontSize * settings.subtitleLineHeightMultiplier.coerceIn(1.05f, 1.8f)).sp,
                     fontWeight = if (settings.subtitleFontWeight == "bold") FontWeight.Bold else FontWeight.Normal,
                     textAlign = TextAlign.Center
                 )
@@ -390,7 +414,7 @@ fun MobilePlayerScreen(
         val activeIntro = playerState.activeIntroChapter
         val isCurrentIntroDismissed = activeIntro != null &&
             dismissedIntroStartSec?.let { abs(it - activeIntro.startSeconds) < 3.0 } == true
-        if (!isInPip && !isLocked && settings.skipIntroEnabled && activeIntro != null &&
+        if (!isInPip && !isLocked && skipIntroMode == "button" && activeIntro != null &&
             activeIntro.endSeconds != null && !isCurrentIntroDismissed && !shouldShowUpNext
         ) {
             val isRecap = activeIntro.title.contains("recap", ignoreCase = true) ||
@@ -552,7 +576,7 @@ fun MobilePlayerScreen(
                             size = 48.dp,
                             iconSize = 22.dp,
                             onClick = {
-                                controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                                controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                                 lastInteractionTick++
                             }
                         )
@@ -578,7 +602,7 @@ fun MobilePlayerScreen(
                             size = 48.dp,
                             iconSize = 22.dp,
                             onClick = {
-                                controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                                controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                                 lastInteractionTick++
                             }
                         )
@@ -745,6 +769,39 @@ fun MobilePlayerScreen(
 
                     MobilePlayerModal.SUBTITLES -> {
                         Text(s.playerSubtitles, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = s.playerSubDelayTitle(s.settingsSubDelayValue(playerState.subtitleDelayMs)),
+                                color = MobilePalette.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MobilePill(
+                                text = "-0,25 s",
+                                selected = false,
+                                onClick = {
+                                    controller.playerBackend.setSubtitleDelayMs(playerState.subtitleDelayMs - 250)
+                                }
+                            )
+                            MobilePill(
+                                text = "0 s",
+                                selected = playerState.subtitleDelayMs == 0,
+                                onClick = {
+                                    controller.playerBackend.setSubtitleDelayMs(0)
+                                }
+                            )
+                            MobilePill(
+                                text = "+0,25 s",
+                                selected = false,
+                                onClick = {
+                                    controller.playerBackend.setSubtitleDelayMs(playerState.subtitleDelayMs + 250)
+                                }
+                            )
+                        }
                         MobileSheetActionRow(
                             title = s.commonOff,
                             trailingIcon = if (playerState.selectedSubtitleIndex < 0) KelpIconType.CHECK else null,

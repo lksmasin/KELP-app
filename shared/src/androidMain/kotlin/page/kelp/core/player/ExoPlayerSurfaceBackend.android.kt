@@ -1,5 +1,6 @@
 package page.kelp.core.player
 
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -27,10 +28,12 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
@@ -74,8 +77,16 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     var videoResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
         private set
 
+    private var engineConfig: PlayerEngineConfig = PlayerEngineConfig()
+    private var subtitleDelayMs: Int = 0
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+
     private var loadedCues: List<SubtitleCue> = emptyList()
     private var isTvEpisodeMode: Boolean = false
+    private var isLiveStreamMode: Boolean = false
+    private var builtForLiveMode: Boolean = false
+    private var liveReconnectAttempts: Int = 0
+    private var liveReconnectRunnable: Runnable? = null
     private var rawExternalChapters: List<VideoChapter> = emptyList()
     private var containerChapters: List<VideoChapter> = emptyList()
     private var detectedVideoFrameRate: Float = 0f
@@ -92,6 +103,143 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     private var lastOpenHeaders: Map<String, String> = emptyMap()
     private var lastOpenSubs: List<ExternalSubtitleTrack> = emptyList()
     private var lastOpenChapters: List<VideoChapter> = emptyList()
+
+    private fun mapResizeModeSetting(mode: String): Int = when (mode.lowercase()) {
+        "zoom", "crop" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        "fill", "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+
+    override fun applyEngineConfig(config: PlayerEngineConfig) {
+        val prev = engineConfig
+        engineConfig = config
+        autoFrameRateEnabled = config.autoFrameRateEnabled
+        preferSoftwareDecoders = config.decoderMode.equals("sw", ignoreCase = true)
+        subtitleDelayMs = config.subtitleDelayMs.coerceIn(-5_000, 5_000)
+
+        val needsRebuildWhenIdle = prev.bufferProfile != config.bufferProfile ||
+            prev.decoderMode != config.decoderMode ||
+            prev.tunnelingEnabled != config.tunnelingEnabled ||
+            prev.audioPassthroughEnabled != config.audioPassthroughEnabled
+
+        runOnMain {
+            val player = exoPlayer
+            if (player != null) {
+                if (needsRebuildWhenIdle && !player.isPlaying && lastOpenUrl.isBlank()) {
+                    releaseLoudnessEnhancer()
+                    attachedPlayerView?.player = null
+                    player.stop()
+                    player.release()
+                    exoPlayer = null
+                } else {
+                    applyTrackSelectionPreferences(player)
+                    applyLoudnessNormalization(player)
+                }
+            }
+            _state.value = _state.value.copy(subtitleDelayMs = subtitleDelayMs)
+        }
+    }
+
+    override fun setSubtitleDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(-5_000, 5_000)
+        subtitleDelayMs = clamped
+        runOnMain {
+            val cur = _state.value
+            val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
+                SubtitleParser.findActiveSubtitleText(loadedCues, (cur.positionMs - clamped).coerceAtLeast(0L))
+            } else {
+                cur.activeSubtitleText
+            }
+            _state.value = cur.copy(subtitleDelayMs = clamped, activeSubtitleText = activeCue)
+        }
+    }
+
+    override fun clearBlacklistedDecoders(): Int {
+        val count = blacklistedDecoders.size
+        blacklistedDecoders.clear()
+        decoderRetryCount = 0
+        preferSoftwareDecoders = engineConfig.decoderMode.equals("sw", ignoreCase = true)
+        return count
+    }
+
+    override fun getDiagnosticSummary(): String =
+        "$backendName  •  ${engineConfig.decoderMode.uppercase()}  •  buffer=${engineConfig.bufferProfile}  •  blacklist=${blacklistedDecoders.size}"
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        }
+        loudnessEnhancer = null
+    }
+
+    private fun applyLoudnessNormalization(player: ExoPlayer) {
+        if (!engineConfig.audioLoudnessNormEnabled) {
+            releaseLoudnessEnhancer()
+            return
+        }
+        runCatching {
+            val sessionId = player.audioSessionId
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                releaseLoudnessEnhancer()
+                loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                    setTargetGain(600) // +6 dB gentle dialog boost
+                    enabled = true
+                }
+            }
+        }
+    }
+
+    private fun applyTrackSelectionPreferences(player: ExoPlayer) {
+        val audioLangs = engineConfig.resolvedAudioLanguageCodes()
+        val subLangs = engineConfig.resolvedSubtitleLanguageCodes()
+        val offloadMode = if (engineConfig.audioPassthroughEnabled) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        val builder = player.trackSelectionParameters
+            .buildUpon()
+            .setMaxAudioChannelCount(if (engineConfig.audioChannelMode.equals("stereo", ignoreCase = true)) 2 else Int.MAX_VALUE)
+            .setAudioOffloadPreferences(
+                TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(offloadMode)
+                    .build()
+            )
+        if (audioLangs.isNotEmpty()) {
+            builder.setPreferredAudioLanguages(*audioLangs.toTypedArray())
+        } else {
+            builder.setPreferredAudioLanguages()
+        }
+        if (subLangs.isEmpty()) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            builder.setPreferredTextLanguages(*subLangs.toTypedArray())
+        }
+        player.trackSelectionParameters = builder.build()
+    }
+
+    private fun buildLoadControl(forLive: Boolean): DefaultLoadControl {
+        if (forLive) {
+            return DefaultLoadControl.Builder()
+                .setBufferDurationsMs(3_000, 15_000, 1_000, 2_000)
+                .setTargetBufferBytes(16 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
+        val (minMs, maxMs, playMs, rebufMs, targetBytes) = when (engineConfig.bufferProfile.lowercase()) {
+            "low" -> listOf(10_000, 25_000, 1_500, 3_000, 32 * 1024 * 1024)
+            "high" -> listOf(30_000, 90_000, 3_000, 6_000, 128 * 1024 * 1024)
+            "max" -> listOf(45_000, 120_000, 4_000, 8_000, 256 * 1024 * 1024)
+            else -> listOf(15_000, 50_000, 2_500, 5_000, 64 * 1024 * 1024)
+        }
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(minMs, maxMs, playMs, rebufMs)
+            .setTargetBufferBytes(targetBytes)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
 
     private val progressRunnable = object : Runnable {
         override fun run() {
@@ -166,6 +314,13 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                                 lower.startsWith("c2.android.") ||
                                 lower.startsWith("omx.google.")
                         }
+                    } else if (engineConfig.decoderMode.equals("hw", ignoreCase = true)) {
+                        candidates.sortedByDescending { info ->
+                            val lower = info.name.lowercase()
+                            !info.softwareOnly &&
+                                !lower.startsWith("c2.android.") &&
+                                !lower.startsWith("omx.google.")
+                        }
                     } else {
                         candidates
                     }
@@ -177,20 +332,52 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     }
 
     fun ensurePlayerInitialized(): ExoPlayer? {
-        exoPlayer?.let { return it }
+        val existing = exoPlayer
+        if (existing != null && builtForLiveMode == isLiveStreamMode) return existing
+        if (existing != null) {
+            releaseLoudnessEnhancer()
+            attachedPlayerView?.player = null
+            existing.stop()
+            existing.release()
+            exoPlayer = null
+        }
         val ctx = AndroidSqlDriverContext.appContext ?: return null
+        builtForLiveMode = isLiveStreamMode
 
         val renderersFactory = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setMediaCodecSelector(buildResilientCodecSelector())
 
+        val audioLangs = engineConfig.resolvedAudioLanguageCodes()
+        val subLangs = engineConfig.resolvedSubtitleLanguageCodes()
+        val offloadMode = if (engineConfig.audioPassthroughEnabled) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
         val trackSelector = DefaultTrackSelector(ctx).apply {
-            parameters = buildUponParameters()
+            val builder = buildUponParameters()
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true)
                 .setExceedAudioConstraintsIfNecessary(true)
-                .build()
+                .setTunnelingEnabled(engineConfig.tunnelingEnabled)
+                .setMaxAudioChannelCount(if (engineConfig.audioChannelMode.equals("stereo", ignoreCase = true)) 2 else Int.MAX_VALUE)
+                .setAudioOffloadPreferences(
+                    TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(offloadMode)
+                        .build()
+                )
+            if (audioLangs.isNotEmpty()) {
+                builder.setPreferredAudioLanguages(*audioLangs.toTypedArray())
+            }
+            if (subLangs.isEmpty()) {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            } else {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                builder.setPreferredTextLanguages(*subLangs.toTypedArray())
+            }
+            parameters = builder.build()
         }
 
         val audioAttributes = AudioAttributes.Builder()
@@ -200,10 +387,12 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
         return ExoPlayer.Builder(ctx, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setLoadControl(buildLoadControl(forLive = isLiveStreamMode))
             .setAudioAttributes(audioAttributes, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .build()
             .also { player ->
+                applyLoudnessNormalization(player)
                 player.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         syncPlayerState(player)
@@ -258,8 +447,34 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                             }
                             preferSoftwareDecoders = true
                             decoderRetryCount++
-                            val resumePos = player.currentPosition.coerceAtLeast(_state.value.positionMs)
+                            val resumePos = if (isLiveStreamMode) 0L else player.currentPosition.coerceAtLeast(_state.value.positionMs)
                             retryWithFallbackDecoderOnMain(resumePos)
+                            return
+                        }
+
+                        // Resilient auto-reconnect for Live TV streams on transient network/EOF drops
+                        if (isLiveStreamMode && !isDecoderError && liveReconnectAttempts < 2 && lastOpenUrl.isNotBlank()) {
+                            liveReconnectAttempts++
+                            val backoffMs = if (liveReconnectAttempts == 1) 1_500L else 3_000L
+                            _state.value = _state.value.copy(
+                                isPlaying = false,
+                                isBuffering = true,
+                                isReconnecting = true,
+                                errorMessage = null
+                            )
+                            cancelPendingLiveReconnect()
+                            val reconnectTask = Runnable {
+                                if (isLiveStreamMode && lastOpenUrl.isNotBlank()) {
+                                    prepareAndPlayOnMain(
+                                        url = lastOpenUrl,
+                                        headers = lastOpenHeaders,
+                                        startPositionMs = 0L,
+                                        validExternalSubs = lastOpenSubs
+                                    )
+                                }
+                            }
+                            liveReconnectRunnable = reconnectTask
+                            mainHandler.postDelayed(reconnectTask, backoffMs)
                             return
                         }
 
@@ -269,6 +484,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                         _state.value = _state.value.copy(
                             isPlaying = false,
                             isBuffering = false,
+                            isReconnecting = false,
                             errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrPlayback(detailMsg)
                         )
                     }
@@ -276,6 +492,11 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 exoPlayer = player
                 attachedPlayerView?.player = player
             }
+    }
+
+    private fun cancelPendingLiveReconnect() {
+        liveReconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        liveReconnectRunnable = null
     }
 
     private fun retryWithFallbackDecoderOnMain(resumePositionMs: Long) {
@@ -313,10 +534,11 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 ?: throw IllegalStateException(page.kelp.core.i18n.KelpI18n.current.playerErrAppContextUnavailable)
 
             val safeHeaders = headers.filterKeys { it.isNotBlank() }
+            val timeoutMs = (engineConfig.networkTimeoutSec.coerceIn(10, 120)) * 1_000
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
+                .setConnectTimeoutMs(timeoutMs)
+                .setReadTimeoutMs(timeoutMs)
                 .setUserAgent(safeHeaders["User-Agent"] ?: "KELP/2.0 (Android TV; ExoPlayer)")
                 .setDefaultRequestProperties(safeHeaders)
 
@@ -345,14 +567,25 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 .createMediaSource(mediaItemBuilder.build())
 
             attachedPlayerView?.player = player
+            val targetResize = mapResizeModeSetting(engineConfig.defaultResizeMode)
+            videoResizeMode = targetResize
+            attachedPlayerView?.resizeMode = targetResize
+            val targetSpeed = if (isLiveStreamMode) 1.0f else engineConfig.defaultPlaybackSpeed.coerceIn(0.25f, 3.0f)
             player.stop()
             player.clearMediaItems()
             player.setMediaSource(mediaSource)
+            player.setPlaybackSpeed(targetSpeed)
+            applyTrackSelectionPreferences(player)
+            applyLoudnessNormalization(player)
             player.prepare()
-            if (startPositionMs > 0L) {
+            if (!isLiveStreamMode && startPositionMs > 0L) {
                 player.seekTo(startPositionMs)
             }
             player.playWhenReady = true
+            _state.value = _state.value.copy(
+                playbackSpeed = targetSpeed,
+                subtitleDelayMs = subtitleDelayMs
+            )
             mainHandler.removeCallbacks(progressRunnable)
             mainHandler.post(progressRunnable)
         }.onFailure { err ->
@@ -371,7 +604,8 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         startPositionMs: Long,
         externalSubtitles: List<ExternalSubtitleTrack>,
         chapters: List<VideoChapter>,
-        isTvEpisode: Boolean
+        isTvEpisode: Boolean,
+        isLiveStream: Boolean
     ) {
         val validExternalSubs = externalSubtitles.filter { sub ->
             sub.url.startsWith("http://", ignoreCase = true) ||
@@ -395,7 +629,10 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         val trimmedUrl = url.trim()
 
         withContext(Dispatchers.Main.immediate) {
+            cancelPendingLiveReconnect()
             isTvEpisodeMode = isTvEpisode
+            isLiveStreamMode = isLiveStream
+            liveReconnectAttempts = 0
             loadedCues = emptyList()
             decoderRetryCount = 0
             rawExternalChapters = chapters
@@ -413,6 +650,8 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 _state.value = PlayerState(
                     isPlaying = false,
                     isBuffering = false,
+                    isLiveStream = isLiveStream,
+                    isSeekable = !isLiveStream,
                     errorMessage = page.kelp.core.i18n.KelpI18n.current.playerErrResolveStreamCheckSettings
                 )
                 return@withContext
@@ -421,21 +660,24 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             _state.value = PlayerState(
                 isPlaying = false,
                 isBuffering = true,
-                positionMs = startPositionMs,
+                positionMs = if (isLiveStream) 0L else startPositionMs,
                 subtitleTracks = mappedSubs,
-                chapters = chapters,
-                activeIntroChapter = ChapterDetector.findActiveIntroChapter(
+                chapters = if (isLiveStream) emptyList() else chapters,
+                activeIntroChapter = if (isLiveStream) null else ChapterDetector.findActiveIntroChapter(
                     chapters = chapters,
                     currentPositionSeconds = startPositionMs / 1000.0,
                     isTvEpisode = isTvEpisode
                 ),
+                isLiveStream = isLiveStream,
+                isSeekable = !isLiveStream,
+                isReconnecting = false,
                 errorMessage = null
             )
 
             prepareAndPlayOnMain(
                 url = trimmedUrl,
                 headers = headers,
-                startPositionMs = startPositionMs,
+                startPositionMs = if (isLiveStream) 0L else startPositionMs,
                 validExternalSubs = validExternalSubs
             )
         }
@@ -465,7 +707,14 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     override fun play() {
         runOnMain {
             val player = exoPlayer ?: return@runOnMain
-            if (player.playbackState == Player.STATE_ENDED) {
+            if (isLiveStreamMode && !_state.value.canSeek &&
+                (player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) &&
+                lastOpenUrl.isNotBlank()
+            ) {
+                prepareAndPlayOnMain(lastOpenUrl, lastOpenHeaders, 0L, lastOpenSubs)
+                return@runOnMain
+            }
+            if (player.playbackState == Player.STATE_ENDED && !isLiveStreamMode) {
                 player.seekTo(0L)
             }
             player.play()
@@ -485,10 +734,13 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
     override fun stop() {
         runOnMain {
+            cancelPendingLiveReconnect()
             mainHandler.removeCallbacks(progressRunnable)
             exoPlayer?.stop()
             exoPlayer?.clearMediaItems()
             loadedCues = emptyList()
+            isLiveStreamMode = false
+            liveReconnectAttempts = 0
             lastOpenUrl = ""
             lastOpenHeaders = emptyMap()
             lastOpenSubs = emptyList()
@@ -517,7 +769,10 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     override fun seekTo(positionMs: Long) {
         runOnMain {
             val player = exoPlayer ?: return@runOnMain
-            val duration = player.duration.takeIf { it > 0L } ?: _state.value.durationMs
+            if (isLiveStreamMode && !_state.value.canSeek) {
+                return@runOnMain
+            }
+            val duration = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _state.value.durationMs
             val clamped = if (duration > 0L) {
                 positionMs.coerceIn(0L, duration)
             } else {
@@ -525,6 +780,23 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             }
             player.seekTo(clamped)
             updatePositionEvaluations(clamped)
+        }
+    }
+
+    override fun seekToLiveEdge() {
+        runOnMain {
+            cancelPendingLiveReconnect()
+            val player = exoPlayer
+            if (player != null && player.isCurrentMediaItemSeekable && player.playbackState == Player.STATE_READY) {
+                player.seekToDefaultPosition()
+                player.play()
+                mainHandler.removeCallbacks(progressRunnable)
+                mainHandler.post(progressRunnable)
+            } else if (lastOpenUrl.isNotBlank()) {
+                liveReconnectAttempts = 0
+                _state.value = _state.value.copy(isBuffering = true, isReconnecting = false, errorMessage = null)
+                prepareAndPlayOnMain(lastOpenUrl, lastOpenHeaders, 0L, lastOpenSubs)
+            }
         }
     }
 
@@ -620,7 +892,9 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 
     override fun release() {
         runOnMain {
+            cancelPendingLiveReconnect()
             mainHandler.removeCallbacks(progressRunnable)
+            releaseLoudnessEnhancer()
             attachedPlayerView?.player = null
             attachedPlayerView = null
             exoPlayer?.stop()
@@ -695,20 +969,41 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
     private fun syncPlayerState(player: ExoPlayer) {
         val cur = _state.value
         val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.takeIf { it > 0L } ?: cur.durationMs
-        val videoFps = player.videoFormat?.frameRate ?: 0f
+        val rawDur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val mediaLive = player.isCurrentMediaItemLive
+        val mediaSeekable = player.isCurrentMediaItemSeekable
+        val mediaDynamic = player.isCurrentMediaItemDynamic
+        val effectiveLive = isLiveStreamMode || mediaLive
+
+        val seekableWindowMs = if (effectiveLive && mediaSeekable && rawDur > 15_000L) rawDur else 0L
+        val effectiveSeekable = if (effectiveLive) seekableWindowMs > 15_000L else (mediaSeekable || rawDur > 0L)
+        val effectiveDur = if (effectiveLive) seekableWindowMs else (rawDur.takeIf { it > 0L } ?: cur.durationMs)
+        val liveOffset = if (effectiveLive && effectiveSeekable) {
+            player.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+                ?: (seekableWindowMs - pos).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val vFmt = player.videoFormat
+        val aFmt = player.audioFormat
+        val videoFps = vFmt?.frameRate?.takeIf { it > 1f } ?: 0f
         if (videoFps > 1f && abs(videoFps - detectedVideoFrameRate) >= 0.05f) {
             detectedVideoFrameRate = videoFps
         }
-        val isCompleted = player.playbackState == Player.STATE_ENDED
+        val isReadyAndPlaying = player.playbackState == Player.STATE_READY && player.isPlaying
+        if (isReadyAndPlaying) {
+            liveReconnectAttempts = 0
+        }
+        val isCompleted = !effectiveLive && player.playbackState == Player.STATE_ENDED
         val sec = pos / 1000.0
-        val durSec = dur / 1000.0
-        val effectiveChapters = resolveChaptersIfNeeded(cur.chapters, durSec)
-        val intro = ChapterDetector.findActiveIntroChapter(effectiveChapters, sec, isTvEpisodeMode)
-        val outroStart = ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
-        val showUpNext = isTvEpisodeMode && (isCompleted || (outroStart != null && sec >= outroStart))
+        val durSec = effectiveDur / 1000.0
+        val effectiveChapters = if (effectiveLive) emptyList() else resolveChaptersIfNeeded(cur.chapters, durSec)
+        val intro = if (effectiveLive) null else ChapterDetector.findActiveIntroChapter(effectiveChapters, sec, isTvEpisodeMode)
+        val outroStart = if (effectiveLive) null else ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
+        val showUpNext = !effectiveLive && isTvEpisodeMode && (isCompleted || (outroStart != null && sec >= outroStart))
         val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
-            SubtitleParser.findActiveSubtitleText(loadedCues, pos)
+            SubtitleParser.findActiveSubtitleText(loadedCues, (pos - subtitleDelayMs).coerceAtLeast(0L))
         } else {
             null
         }
@@ -717,11 +1012,23 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
             isCompleted = isCompleted,
             positionMs = pos,
-            durationMs = dur,
+            durationMs = effectiveDur,
             chapters = effectiveChapters,
             activeIntroChapter = intro,
             showUpNextPrompt = showUpNext,
-            activeSubtitleText = activeCue
+            activeSubtitleText = activeCue,
+            isLiveStream = effectiveLive,
+            isSeekable = effectiveSeekable,
+            isDynamicLiveWindow = effectiveLive && mediaDynamic,
+            liveWindowDurationMs = seekableWindowMs,
+            liveOffsetMs = liveOffset,
+            streamVideoWidth = vFmt?.width?.takeIf { it > 0 } ?: cur.streamVideoWidth,
+            streamVideoHeight = vFmt?.height?.takeIf { it > 0 } ?: cur.streamVideoHeight,
+            streamVideoFps = videoFps.takeIf { it > 1f } ?: cur.streamVideoFps,
+            streamVideoCodec = vFmt?.sampleMimeType?.substringAfter('/')?.takeIf { it.isNotBlank() } ?: cur.streamVideoCodec,
+            streamAudioCodec = aFmt?.sampleMimeType?.substringAfter('/')?.takeIf { it.isNotBlank() } ?: cur.streamAudioCodec,
+            streamAudioChannels = aFmt?.channelCount?.takeIf { it > 0 } ?: cur.streamAudioChannels,
+            isReconnecting = if (isReadyAndPlaying) false else cur.isReconnecting
         )
     }
 
@@ -734,7 +1041,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
         val outroStart = ChapterDetector.findOutroStartSeconds(effectiveChapters, durSec, isTvEpisodeMode)
         val showUpNext = isTvEpisodeMode && (cur.isCompleted || (outroStart != null && sec >= outroStart))
         val activeCue = if (loadedCues.isNotEmpty() && cur.selectedSubtitleIndex >= 0) {
-            SubtitleParser.findActiveSubtitleText(loadedCues, positionMs)
+            SubtitleParser.findActiveSubtitleText(loadedCues, (positionMs - subtitleDelayMs).coerceAtLeast(0L))
         } else {
             null
         }

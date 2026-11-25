@@ -84,7 +84,11 @@ object KeyEvent {
     const val KEYCODE_ENTER = 66
     const val KEYCODE_SEARCH = 84
     const val KEYCODE_MEDIA_PLAY_PAUSE = 85
+    const val KEYCODE_PAGE_UP = 92
+    const val KEYCODE_PAGE_DOWN = 93
     const val KEYCODE_ESCAPE = 111
+    const val KEYCODE_CHANNEL_UP = 166
+    const val KEYCODE_CHANNEL_DOWN = 167
     const val KEYCODE_TV = 170
     const val KEYCODE_GUIDE = 172
 }
@@ -109,8 +113,11 @@ val Any.keyCode: Int
             java.awt.event.KeyEvent.VK_ENTER -> KeyEvent.KEYCODE_ENTER
             java.awt.event.KeyEvent.VK_ESCAPE -> KeyEvent.KEYCODE_ESCAPE
             java.awt.event.KeyEvent.VK_SPACE -> KeyEvent.KEYCODE_SPACE
+            java.awt.event.KeyEvent.VK_PAGE_UP -> KeyEvent.KEYCODE_PAGE_UP
+            java.awt.event.KeyEvent.VK_PAGE_DOWN -> KeyEvent.KEYCODE_PAGE_DOWN
             java.awt.event.KeyEvent.VK_F3 -> KeyEvent.KEYCODE_SEARCH
             java.awt.event.KeyEvent.VK_F4 -> KeyEvent.KEYCODE_TV
+            java.awt.event.KeyEvent.VK_G -> KeyEvent.KEYCODE_GUIDE
             else -> KeyEvent.KEYCODE_UNKNOWN
         }
         else -> KeyEvent.KEYCODE_UNKNOWN

@@ -17,3 +17,7 @@ actual fun createKelpSqlDriver(dbName: String, inMemory: Boolean): SqlDriver {
     KelpDatabaseSchema.create(driver)
     return driver
 }
+
+actual fun getKelpDatabaseFilePath(dbName: String): String? = runCatching {
+    File(getAppDataDirectoryPath(), dbName).absolutePath
+}.getOrNull()

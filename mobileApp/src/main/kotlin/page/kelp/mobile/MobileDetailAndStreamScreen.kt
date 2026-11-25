@@ -368,7 +368,12 @@ fun MobileMediaDetailScreen(
                                 MobileDetailCompactAction(
                                     icon = KelpIconType.LINK,
                                     label = s.detailOtherSources,
-                                    onClick = { controller.openStreamSelectModal(mode = StreamPickerMode.PLAY) },
+                                    onClick = {
+                                        controller.openStreamSelectModal(
+                                            mode = StreamPickerMode.PLAY,
+                                            forceManualPicker = true
+                                        )
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -767,7 +772,12 @@ fun MobileMediaDetailScreen(
                         icon = KelpIconType.PLAY,
                         onClick = {
                             activeEpisodeActionSheet = null
-                            controller.openStreamSelectModal(detail.selectedSeason, ep.episodeNumber, StreamPickerMode.PLAY)
+                            controller.openStreamSelectModal(
+                                season = detail.selectedSeason,
+                                episode = ep.episodeNumber,
+                                mode = StreamPickerMode.PLAY,
+                                forceManualPicker = true
+                            )
                         }
                     )
                     when {

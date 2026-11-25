@@ -292,10 +292,15 @@ Všechny 3 kroky (`OVERVIEW`, `SEASONS`, `EPISODES`) sdílí celoobrazovkový ba
   - Levý scrollovatelný panel `248.dp`: kategorie s živými počty (`Všechny tituly`, `Filmy`, `Seriály`), `"Nedávná vyhledávání"` + `"Vymazat"`, volitelné rozbalení `"Klávesnice na obrazovce"` (ve výchozím stavu skryto).
   - Pravá plocha: skutečné editovatelné podtržené pole `BasicTextField` (`max 760.dp`, `20.sp SemiBold`, podtržení `1.5.dp White@85%` ve fokusu, tlačítko `"Vymazat"`) a responzivní mřížka **`GridCells.Adaptive(minSize = 260.dp)` karet `16:9`** (`aspectRatio(16f/9f)`, `10.dp` rohy, odznaky typu a hodnocení v horních rozích, název a rok/žánr pod kartou — nikdy duplicitní text přes plakát).
 
-### 8.6 Živá TV & EPG (`TvLiveTvScreen`)
-- Horní řada pilulek skupin kanálů (`38.dp`, `RoundedCornerShape(50)`) + `"Zdroje (N)"` a `"Obnovit"`.
-- Prázdný stav: čistá výzva se 3 akčními pilulkami (`+ Přidat M3U playlist`, `+ Připojit Xtream Codes`, `+ Přidat EPG (XMLTV)`).
-- Dvousloupcový průvodce (`32.dp` mezera): vlevo seznam kanálů (`390.dp`, `38.dp` monogram box, název + `ARCHIV` + běžící pořad + `2.dp` průběh), vpravo detail kanálu (`32.sp`, `"Spustit živě"`, popis, časová osa EPG od `-12 h` s podporou catchup/archivu). Správa zdrojů používá 6×8 OSK (TV) / `BasicTextField` + `Ctrl+V` (Desktop).
+### 8.6 Živá TV & EPG (`KelpTvLiveTvScreen.kt` / `MobileLiveTvScreen.kt`)
+- **Horní řada:** Chytré pilulky skupin (`Oblíbené`, `Naposledy`, `Všechny kanály` + neskryté skupiny ze zdrojů), vyhledávání (OSK na TV / inline `BasicTextField` na Desktopu a Mobilu, filtruje kanály i běžící/nadcházející EPG pořady), přepínač zobrazení **`Průvodce ↔ Časová mřížka`**, `"Zdroje (N)"` a `"Obnovit"` (včetně tenké `2.dp` bílé linky průběhu a stavového kroku při načítání).
+- **Prázdný stav:** Čistá výzva se 3 akčními pilulkami (`+ Přidat M3U playlist`, `+ Připojit Xtream Codes`, `+ Přidat EPG (XMLTV)`).
+- **Zobrazení 1 — Dvousloupcový průvodce kanálů (výchozí):**
+  - Vlevo seznam kanálů (`396.dp` TV / `390.dp` Desktop / `340.dp` Tablet) s reálnými logy (`KelpAsyncImage` + monogram fallback), číslem kanálu, hvězdičkou oblíbených, odznakem `ARCHIV`, právě vysílaným pořadem a živým `2.dp` ukazatelem průběhu (aktualizovaným přes `controller.nowEpochSeconds`). Android TV při přechodu doleva z EPG vždy vrací focus na **přesně vybraný kanál**; dlouhé podržení OK / `MENU` / `INFO` otevírá `TvTrappedSideSheetDialog` s možnostmi kanálu (oblíbený, ruční přiřazení EPG kanálu, časový posun EPG, skrytí).
+  - Vpravo hlavička kanálu (`Spustit živě`, `Oblíbený`, `Další`), souhrn právě běžícího pořadu, **výběr dne (`Včera / Dnes / Zítra / …`)** a EPG časová osa s automatickým posunem na právě běžící pořad. Kliknutí na pořad otevírá detailní modál (plný popis, kategorie, díl, hodnocení) s kontextovou akcí (*Spustit živě* / *Přehrát z archivu* / *Přepnout na kanál*).
+- **Zobrazení 2 — 2D EPG časová mřížka (`isTimelineMode`):**
+  - Horní náhledový pruh právě vybraného/hoverovaného pořadu, přepínač dnů + tlačítko `Teď` + posun `-2 h / +2 h`, levý sloupec kanálů synchronizovaný s časovou osou (3h okno s časově ukotveným D-padem na TV; 24h plynulý `desktopHorizontalScroll` / `horizontalScroll` na Desktopu a Mobilu) a jasná svislá bílá linie aktuálního času („Teď“).
+- **Správa zdrojů:** Zobrazuje diagnostiku každého zdroje (`X kanálů • Y s EPG`, `Vypnuto`, nebo konkrétní chybu), podporuje úpravu existujícího zdroje, povolení/zakázání, volbu výstupního formátu Xtream (`TS` / `HLS .m3u8`), vlastní `User-Agent`, časový posun EPG, obnovení skrytých kanálů a bezpečné smazání s **potvrzovacím dialogem**. Podporuje streamované XMLTV i komprimované `.xml.gz` s perzistentní SQLite cache pro okamžitý start.
 
 ### 8.7 Rozšířená knihovna (`KelpTvExtendedLibraryScreen.kt`)
 - 4 sekce v levém panelu: **Rozkoukané** (`PLAY`), **Kolekce** (`COLLECTION`, výchozí *Oblíbené* + libovolné vlastní), **Stažené** (`DOWNLOAD`), **Historie** (`TIMELINE_LIST`) + spodní nefokusovatelná karta statistik profilu a offline úložiště (`#101010`, `10.dp` rohy).
@@ -303,15 +308,22 @@ Všechny 3 kroky (`OVERVIEW`, `SEASONS`, `EPISODES`) sdílí celoobrazovkový ba
 - **Android TV:** levý rail `226.dp` (ztmavuje se na `0.55f` při práci vpravo), vpravo fokusovaná hlavička + 2 cyklovací pilulky (`Filtr`, `Řadit`) + **`GridCells.Fixed(4)` vertikálních plakátů `148×216.dp`** (unfocused `0.48f`, bílý `OFFLINE` vlevo nahoře, `S1:E2`/`ZHLÉDNUTO` vpravo nahoře, `4.dp` progress dole). Dlouhé podržení OK otevírá 3krokový `TvTrappedSideSheetDialog` (Akce → Kolekce → Nová kolekce s presety i virtuální klávesnicí). Záložka *Stažené* je zploštělý 1sloupcový `LazyColumn` s akcemi v side-sheetu.
 - **Desktop:** levý rail `234.dp` bez ztmavení, kompaktní živý textový filtr (`190.dp` `BasicTextField`), přejmenování kolekcí v modálu, **`GridCells.Fixed(3)` širokoúhlých karet (`height = 168.dp`)** s přímým tlačítkem `⋮` (`MORE_VERT`) pro boční šuplík, a v záložce *Stažené* seskupený rozbalovací manažer s `92×54.dp` náhledy, `4.dp` progress bary a přímými inline tlačítky (Pozastavit/Pokračovat/Zkusit znovu/Přehrát offline/Smazat).
 
-### 8.8 Přehrávač videa a OSD (`KelpTvPlayerScreen.kt`)
-- **Spodní OSD (auto-skrytí po `5 s` při přehrávání):**
+### 8.8 Přehrávač videa a OSD (`KelpTvPlayerScreen.kt` + dedikovaný `KelpTvLivePlayerScreen.kt` / `MobileLivePlayerScreen.kt`)
+- **VOD přehrávač — Spodní OSD (auto-skrytí po `5 s` při přehrávání):**
   - **Řada 1:** vlevo podtitulek (`S1, E1  •  Název epizody` nebo `Rok  •  4K  •  HEVC`, `14.sp`) + velký titul (`30.sp Bold`); vpravo 2 kruhová tlačítka (`44.dp`, `SUBTITLES`, `AUDIO_WAVE`).
   - **Řada 2 (Časová osa Canvas `16.dp`):** lišta `5.dp` (`7.dp` ve fokusu), tmavé `2.5.dp` mezery kapitol, vertikální playhead `2×11.dp` (`3×15.dp` ve fokusu). Pod lištou se po ose posouvá aktuální čas (`13.sp Bold`) + `18.dp` kroužek Play/Pause + aktivní kapitola; vpravo zbývající čas (`-MM:SS`). Desktop podporuje kliknutí na osu (seek).
   - **Řada 3 (Transportní šuplík):** `-10 s`, `Pauza/Přehrát`, `+10 s`, `Stop`, `Díly` (u seriálů), `Možnosti přehrávače`. Na Android TV řada vykukuje zespodu (`offsetY = 22.dp`, `alpha = 0.42f`) a při přechodu dolů plynule vyjede nahoru (`220 ms`).
-- **Plovoucí překryvy (`BottomEnd`, `end = 56.dp`, nad OSD ve výšce `224.dp`, jinak `48–52.dp`):**
+- **Dedikovaný přehrávač Živé TV (`KelpTvLivePlayerScreen` / `MobileLivePlayerScreen`):**
+  - Striktně oddělený od VOD (nikdy neznečišťuje `watched_items`, žádný falešný Up Next ani Skip Intro).
+  - **3 režimy OSD řízené reálnou schopností streamu (`PlayerState.canSeek`, `isLiveStream`, `isDynamicLiveWindow`):**
+    1. **Nepřetáčitelný živý stream (`LIVE` + `!canSeek`):** **Žádný interaktivní seekbar, žádná tlačítka `±10 s` ani rychlost přehrávání.** Místo toho čistě informativní monochromatická hlavička s logem kanálu, bílým štítkem `ŽIVĚ`, právě vysílaným pořadem, neinteraktivní `3.dp` linkou průběhu EPG pořadu (`HH:mm – HH:mm`) a řádkem `Následuje: HH:mm • …`.
+    2. **Živý DVR / Timeshift stream (`LIVE` + `canSeek`):** Časová osa v rozsahu dostupného DVR okna, štítek `ŽIVĚ` / `Zpožděno (-MM:SS)` a přímé tlačítko `Na živě`.
+    3. **Archiv / Catchup (`CATCHUP`):** Plná přetáčitelná časová osa pořadu, štítek `ARCHIV`, tlačítko `Přepnout na živě` a přechod na další pořad v archivu.
+  - **Přepínání kanálů (Zapping) a in-player průvodce:** `CH+/CH-` (`PageUp/PageDown`, na TV i `UP/DOWN` při skrytém OSD), numerické přepínání (`0–9` s plovoucím číselníkem), rychlý kompaktní zapping banner (`3.5 s`), boční in-player overlay `Kanály a EPG` bez přerušení přehrávání, a čistě monochromatická technická hlavička (reálné rozlišení + FPS + video/audio kodek) a chybová obrazovka s `Zkusit znovu` / `Další kanál` / `Zpět do průvodce`.
+- **Plovoucí překryvy VOD (`BottomEnd`, `end = 56.dp`, nad OSD ve výšce `224.dp`, jinak `48–52.dp`):**
   - **Skip Intro / Recap:** plovoucí pilulka `"Přeskočit intro"` / `"Přeskočit shrnutí"`.
   - **Další díl (Up Next):** karta `380–520.dp` (`#141414@96%`, `14.dp` rohy, `1.dp White@28%`) s **12s odpočtem** a tlačítky `"Přehrát (Xs)"`, `"Jiný stream"`, `"Zrušit"`.
-- **4 modály (`AUDIO`, `SUBTITLES`, `EPISODES`, `OPTIONS`):** centrované `max 580.dp` přes `Black@90%`, `ListItem` řádky s označením `"Aktivní"`.
+- **4 modály (`AUDIO`, `SUBTITLES`, `EPISODES`/`CHANNELS`, `OPTIONS`):** centrované `max 580.dp` přes `Black@90%`, `ListItem` řádky s označením `"Aktivní"`.
 - **Externí titulky:** dole uprostřed (`72.dp H`, vertikálně `210.dp` při OSD / `subtitleBottomOffsetDp` bez OSD), `6.dp` rohy, `Black@subtitleBgOpacity`, velikost `18–42.sp`.
 
 ### 8.9 Nastavení (`KelpTvSettingsScreen.kt`)
@@ -344,7 +356,7 @@ Mobilní aplikace sdílí 100 % vizuální identity KELP (čistá OLED černá `
   - **Tablet / Foldable (`>= 600.dp`):** Levý `NavigationRail` (`78.dp`) + adaptivní mřížky (`GridCells.Adaptive`).
 - **Domů:** Pilulkový přepínač *Vše / Filmy / Seriály*, celoširoká Hero spotlight karta s Clear Art logem, Pull-to-Refresh (obnoví katalog i spustí synchronizaci), širokoúhlé `16:9` karty *Pokračovat ve sledování* a řady `2:3` plakátů (`118×177.dp`).
 - **Detail & Stream Picker:** Jedna vertikálně scrollovatelná obrazovka (backdrop, Clear Art, celoširoké bílé CTA, kompaktní akční řada včetně tlačítka *Na TV* při spárování v LAN, inline pilulky sérií a seznam epizod s `16:9` náhledy). Výběr streamů běží v `ModalBottomSheet` při přísném zachování oddělení `PLAY` vs. `DOWNLOAD_*`.
-- **Přehrávač (`MobilePlayerScreen`):** Dotyková gesta (dvojklik `±10 s`, tah vlevo = jas, tah vpravo = hlasitost, horizontální tah = scrub, dlouhé podržení = `2×` rychlost, pinch-to-zoom `Přizpůsobit / Vyplnit`), zámek obrazovky, Picture-in-Picture s ovládacími tlačítky, Media3 `MediaSession`, Canvas časová osa s kapitolami a `ModalBottomSheet` panely pro Audio/Titulky/Rychlost/Díly.
+- **Přehrávač (`MobilePlayerScreen` + `MobileLivePlayerScreen`):** Dotyková gesta (dvojklik `±10 s` a horizontální scrub **pouze** u přetáčitelných VOD/Archiv/DVR streamů — u nepřetáčitelné Živé TV blokováno; tah vlevo = jas, tah vpravo = hlasitost, dlouhé podržení = `2×` rychlost u VOD/Archivu, pinch-to-zoom `Přizpůsobit / Vyplnit`), zámek obrazovky, adaptivní Picture-in-Picture (při nepřetáčitelné Živé TV nabízí `Předchozí kanál / Pauza / Další kanál`, jinak `±10 s`), Media3 `MediaSession`, in-player `ModalBottomSheet` přepínač kanálů a EPG, a panely pro Audio/Titulky/Možnosti.
 - **Synchronizace (sdílená napříč Mobile, TV i Desktopem):** V *Nastavení → Synchronizace* je vektorový QR kód (`KelpQrCodeCanvas`), 6znakový jednorázový párovací kód, CameraX + ZXing QR skener (v `:mobileApp`), seznam LAN zařízení a přepínače LAN/Relay/Doplňky/Živá TV.
 
 ---

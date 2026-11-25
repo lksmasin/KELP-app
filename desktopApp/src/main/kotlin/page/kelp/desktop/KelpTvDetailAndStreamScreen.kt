@@ -334,7 +334,7 @@ fun TvMediaDetailScreen(
                                 }
                             },
                             onOpenStreamsOtherSources = {
-                                controller.openStreamSelectModal()
+                                controller.openStreamSelectModal(forceManualPicker = true)
                             },
                             onOpenCollections = {
                                 showCollectionModal = true
@@ -400,7 +400,8 @@ fun TvMediaDetailScreen(
                             onOpenEpisodeSources = { ep ->
                                 controller.openStreamSelectModal(
                                     season = currentDetail.selectedSeason,
-                                    episode = ep.episodeNumber
+                                    episode = ep.episodeNumber,
+                                    forceManualPicker = true
                                 )
                             },
                             onEpisodeOfflineAction = { ep ->

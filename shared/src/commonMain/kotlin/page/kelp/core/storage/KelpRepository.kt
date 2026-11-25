@@ -17,9 +17,15 @@ import page.kelp.core.addon.InstalledAddonEntry
 import page.kelp.core.addon.StremioAddonClient
 import page.kelp.core.model.AppProfile
 import page.kelp.core.model.CompletionThresholds
+import page.kelp.core.model.DatabaseDiagnostics
+import page.kelp.core.model.DatabaseIntegrityResult
+import page.kelp.core.model.EpgProgram
 import page.kelp.core.model.LibraryBackupBundle
 import page.kelp.core.model.LibraryCollectionBackup
 import page.kelp.core.model.LibraryImportSummary
+import page.kelp.core.model.LiveChannel
+import page.kelp.core.model.LiveChannelEpgChannelMeta
+import page.kelp.core.model.LiveChannelPreference
 import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaListType
 import page.kelp.core.model.MediaSummary
@@ -40,7 +46,7 @@ import page.kelp.core.sync.SyncProfileSnapshot
 import page.kelp.core.sync.SyncTombstone
 
 object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
-    override val version: Long = 3L
+    override val version: Long = 4L
 
     override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
         driver.execute(
@@ -243,6 +249,66 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
 
         driver.execute(
             null,
+            """
+            CREATE TABLE IF NOT EXISTS live_tv_channels_cache (
+                source_id TEXT NOT NULL,
+                channel_id TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (source_id, channel_id)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS live_tv_epg_cache (
+                channel_key TEXT NOT NULL,
+                start_sec INTEGER NOT NULL,
+                stop_sec INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (channel_key, start_sec, stop_sec)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS live_tv_channel_prefs (
+                profile_id TEXT NOT NULL,
+                channel_key TEXT NOT NULL,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                favorite_order INTEGER NOT NULL DEFAULT 0,
+                is_hidden INTEGER NOT NULL DEFAULT 0,
+                last_watched_at_ms INTEGER NOT NULL DEFAULT 0,
+                epg_override_id TEXT,
+                epg_shift_minutes INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (profile_id, channel_key)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
+            """
+            CREATE TABLE IF NOT EXISTS live_tv_group_prefs (
+                profile_id TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                is_hidden INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (profile_id, group_name)
+            );
+            """.trimIndent(),
+            0
+        )
+
+        driver.execute(
+            null,
             "CREATE INDEX IF NOT EXISTS idx_watched_profile_updated ON watched_items (profile_id, updated_at_ms DESC);",
             0
         )
@@ -274,6 +340,21 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
         driver.execute(
             null,
             "CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted ON sync_tombstones (deleted_at_ms);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_live_channels_sort ON live_tv_channels_cache (sort_order ASC);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_live_epg_channel_stop ON live_tv_epg_cache (channel_key, stop_sec);",
+            0
+        )
+        driver.execute(
+            null,
+            "CREATE INDEX IF NOT EXISTS idx_live_prefs_profile_recent ON live_tv_channel_prefs (profile_id, last_watched_at_ms DESC);",
             0
         )
 
@@ -341,6 +422,12 @@ class KelpStorageRepository(
 
     private val _offlineDownloads = MutableStateFlow<List<OfflineDownloadItem>>(emptyList())
     val offlineDownloads: StateFlow<List<OfflineDownloadItem>> = _offlineDownloads.asStateFlow()
+
+    private val _liveTvChannelPrefs = MutableStateFlow<Map<String, LiveChannelPreference>>(emptyMap())
+    val liveTvChannelPrefs: StateFlow<Map<String, LiveChannelPreference>> = _liveTvChannelPrefs.asStateFlow()
+
+    private val _hiddenLiveTvGroups = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenLiveTvGroups: StateFlow<Set<String>> = _hiddenLiveTvGroups.asStateFlow()
 
     init {
         synchronized(dbLock) {
@@ -445,6 +532,12 @@ class KelpStorageRepository(
                 bindString(0, profileId)
             }
             driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) {
+                bindString(0, profileId)
+            }
+            driver.execute(null, "DELETE FROM live_tv_channel_prefs WHERE profile_id = ?;", 1) {
+                bindString(0, profileId)
+            }
+            driver.execute(null, "DELETE FROM live_tv_group_prefs WHERE profile_id = ?;", 1) {
                 bindString(0, profileId)
             }
             recordTombstoneLocked(SyncEntityType.PROFILE, "", profileId, currentTimeMillis())
@@ -1413,6 +1506,246 @@ class KelpStorageRepository(
         driver.execute(null, "DELETE FROM sync_remote_etags;", 0)
     }
 
+    // ==================== DATABASE DIAGNOSTICS, MAINTENANCE & RESET ====================
+
+    private fun countTableRowsLocked(tableName: String): Int {
+        var count = 0
+        runCatching {
+            driver.executeQuery(
+                null,
+                "SELECT COUNT(*) FROM $tableName;",
+                mapper = { cursor ->
+                    if (cursor.next().value) {
+                        count = (cursor.getLong(0) ?: 0L).toInt()
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 0
+            )
+        }
+        return count
+    }
+
+    private fun countTransientMetadataCacheLocked(): Int {
+        var count = 0
+        runCatching {
+            driver.executeQuery(
+                null,
+                """
+                SELECT COUNT(*) FROM metadata_cache
+                WHERE cache_key NOT IN (
+                    'kelp_app_settings',
+                    'kelp_search_history',
+                    'kelp_livetv_sources',
+                    'kelp_sync_config_v1',
+                    'kelp_onboarding_completed_v1'
+                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%';
+                """.trimIndent(),
+                mapper = { cursor ->
+                    if (cursor.next().value) {
+                        count = (cursor.getLong(0) ?: 0L).toInt()
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 0
+            )
+        }
+        return count
+    }
+
+    fun getDatabaseDiagnostics(
+        databasePath: String = "",
+        databaseSizeBytes: Long = 0L
+    ): DatabaseDiagnostics = synchronized(dbLock) {
+        DatabaseDiagnostics(
+            databasePath = databasePath,
+            databaseSizeBytes = databaseSizeBytes,
+            profileCount = countTableRowsLocked("user_profiles"),
+            watchedCount = countTableRowsLocked("watched_items"),
+            collectionCount = countTableRowsLocked("media_lists"),
+            collectionItemCount = countTableRowsLocked("media_list_items"),
+            addonCount = countTableRowsLocked("installed_addons"),
+            offlineCount = countTableRowsLocked("offline_downloads"),
+            metadataCacheCount = countTableRowsLocked("metadata_cache"),
+            transientCacheCount = countTransientMetadataCacheLocked(),
+            syncQueueCount = countTableRowsLocked("sync_queue"),
+            syncTombstoneCount = countTableRowsLocked("sync_tombstones"),
+            syncPeerCount = countTableRowsLocked("sync_peers")
+        )
+    }
+
+    /**
+     * Deletes transient metadata cache entries (e.g. Intro/Outro segments, expired entries)
+     * while preserving persisted app settings, search history, Live TV sources, sync config,
+     * onboarding completion, and hidden Up Next flags.
+     */
+    fun clearTransientMetadataCache(): Int = synchronized(dbLock) {
+        val before = countTransientMetadataCacheLocked()
+        runCatching {
+            driver.execute(
+                null,
+                """
+                DELETE FROM metadata_cache
+                WHERE cache_key NOT IN (
+                    'kelp_app_settings',
+                    'kelp_search_history',
+                    'kelp_livetv_sources',
+                    'kelp_sync_config_v1',
+                    'kelp_onboarding_completed_v1'
+                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%';
+                """.trimIndent(),
+                0
+            )
+        }
+        val after = countTransientMetadataCacheLocked()
+        (before - after).coerceAtLeast(0)
+    }
+
+    /**
+     * Runs SQLite WAL checkpoint (best-effort), VACUUM, and ANALYZE to reclaim freed disk pages
+     * and refresh query planner statistics.
+     */
+    fun vacuumAndAnalyze(): Boolean = synchronized(dbLock) {
+        runCatching {
+            runCatching {
+                driver.executeQuery(
+                    null,
+                    "PRAGMA wal_checkpoint(TRUNCATE);",
+                    mapper = { cursor ->
+                        while (cursor.next().value) { /* drain */ }
+                        QueryResult.Unit
+                    },
+                    parameters = 0
+                )
+            }
+            driver.execute(null, "VACUUM;", 0)
+            driver.execute(null, "ANALYZE;", 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Runs SQLite `PRAGMA integrity_check;` and returns whether the database passed cleanly.
+     */
+    fun checkIntegrity(): DatabaseIntegrityResult = synchronized(dbLock) {
+        val messages = mutableListOf<String>()
+        val ok = runCatching {
+            driver.executeQuery(
+                null,
+                "PRAGMA integrity_check;",
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { messages.add(it) }
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 0
+            )
+            messages.size == 1 && messages.first().equals("ok", ignoreCase = true)
+        }.getOrElse { err ->
+            messages.add(err.message ?: err::class.simpleName.orEmpty())
+            false
+        }
+        DatabaseIntegrityResult(
+            ok = ok,
+            details = messages.joinToString("; ").ifBlank { if (ok) "ok" else "error" }
+        )
+    }
+
+    /**
+     * Prunes expired sync tombstones, clears stale sync_queue entries and remote ETag cache so
+     * the next multi-device sync runs cleanly from fresh state.
+     */
+    fun pruneSyncMaintenanceData(tombstoneMaxAgeMs: Long = 90L * 24L * 3600L * 1000L): Int = synchronized(dbLock) {
+        val cutoff = currentTimeMillis() - tombstoneMaxAgeMs
+        val before = countTableRowsLocked("sync_tombstones") +
+            countTableRowsLocked("sync_queue") +
+            countTableRowsLocked("sync_remote_etags")
+        runCatching {
+            driver.execute(null, "DELETE FROM sync_tombstones WHERE deleted_at_ms < ?;", 1) {
+                bindLong(0, cutoff)
+            }
+            driver.execute(null, "DELETE FROM sync_queue;", 0)
+            driver.execute(null, "DELETE FROM sync_remote_etags;", 0)
+        }
+        val after = countTableRowsLocked("sync_tombstones") +
+            countTableRowsLocked("sync_queue") +
+            countTableRowsLocked("sync_remote_etags")
+        (before - after).coerceAtLeast(0)
+    }
+
+    /**
+     * Clears watched history, custom collections, favorites items, hidden Up Next entries,
+     * sync queue, and offline records for the currently active profile while keeping the profile itself.
+     */
+    fun clearAllDataForActiveProfile() {
+        synchronized(dbLock) {
+            val profileId = _activeProfile.value.id
+            val now = currentTimeMillis()
+            _watchedItems.value.forEach { recordTombstoneLocked(SyncEntityType.WATCHED, profileId, it.id, now) }
+            _mediaLists.value.forEach { list ->
+                if (list.id != FAVORITES_LIST_ID) {
+                    recordTombstoneLocked(SyncEntityType.COLLECTION, profileId, list.id, now)
+                }
+            }
+            _mediaListItemsByListId.value.forEach { (listId, items) ->
+                items.forEach { item ->
+                    recordTombstoneLocked(SyncEntityType.COLLECTION_ITEM, profileId, "$listId:${item.id}", now)
+                }
+            }
+            driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM watchlist_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM media_list_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM media_lists WHERE profile_id = ? AND id != ?;", 2) {
+                bindString(0, profileId)
+                bindString(1, FAVORITES_LIST_ID)
+            }
+            driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM live_tv_channel_prefs WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM live_tv_group_prefs WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            saveHiddenUpNextKeysLocked(profileId, emptySet())
+            reloadProfileStateLocked()
+        }
+        notifySyncMutation()
+    }
+
+    /**
+     * Complete factory reset of all SQLite tables, followed by VACUUM and recreation of a fresh
+     * default main profile. Suppresses sync mutation hooks so a wiped device never broadcasts deletions.
+     */
+    fun factoryResetEntireDatabase() = synchronized(dbLock) {
+        suppressSyncMutationHook = true
+        try {
+            val tables = listOf(
+                "user_profiles",
+                "watched_items",
+                "sync_queue",
+                "metadata_cache",
+                "installed_addons",
+                "watchlist_items",
+                "media_lists",
+                "media_list_items",
+                "offline_downloads",
+                "sync_tombstones",
+                "sync_peers",
+                "sync_remote_etags",
+                "live_tv_channels_cache",
+                "live_tv_epg_cache",
+                "live_tv_channel_prefs",
+                "live_tv_group_prefs"
+            )
+            tables.forEach { table ->
+                runCatching { driver.execute(null, "DELETE FROM $table;", 0) }
+            }
+            runCatching { driver.execute(null, "VACUUM;", 0) }
+            ensureDefaultProfileLocked()
+            reloadProfileStateLocked()
+        } finally {
+            suppressSyncMutationHook = false
+        }
+    }
+
     fun getRemoteEtag(deviceId: String): String? = synchronized(dbLock) {
         var result: String? = null
         driver.executeQuery(
@@ -1656,6 +1989,7 @@ class KelpStorageRepository(
         migrateLegacyWatchlistIfNeededLocked(profileId)
         reloadCollectionsLocked(profileId)
         reloadOfflineDownloadsLocked(profileId)
+        reloadLiveTvPrefsLocked(profileId)
     }
 
     private fun reloadWatchedStateLocked(profileId: String) {
@@ -1895,6 +2229,277 @@ class KelpStorageRepository(
         if (key in current) {
             saveHiddenUpNextKeysLocked(profileId, current - key)
         }
+    }
+
+    // ==================== LIVE TV CACHE & PER-PROFILE CHANNEL PREFERENCES ====================
+
+    fun saveLiveTvChannelsCache(channels: List<LiveChannel>, updatedAtMs: Long) = synchronized(dbLock) {
+        runCatching {
+            driver.execute(null, "BEGIN TRANSACTION;", 0)
+            try {
+                driver.execute(null, "DELETE FROM live_tv_channels_cache;", 0)
+                channels.forEachIndexed { idx, ch ->
+                    val payload = json.encodeToString(LiveChannel.serializer(), ch)
+                    driver.execute(
+                        null,
+                        """
+                        INSERT OR REPLACE INTO live_tv_channels_cache (
+                            source_id, channel_id, sort_order, payload_json, updated_at_ms
+                        ) VALUES (?, ?, ?, ?, ?);
+                        """.trimIndent(),
+                        5
+                    ) {
+                        bindString(0, ch.sourceId)
+                        bindString(1, ch.id)
+                        bindLong(2, idx.toLong())
+                        bindString(3, payload)
+                        bindLong(4, updatedAtMs)
+                    }
+                }
+                driver.execute(null, "COMMIT;", 0)
+            } catch (e: Throwable) {
+                runCatching { driver.execute(null, "ROLLBACK;", 0) }
+                throw e
+            }
+        }
+    }
+
+    fun loadLiveTvChannelsCache(): Pair<List<LiveChannel>, Long> = synchronized(dbLock) {
+        val out = mutableListOf<LiveChannel>()
+        var latestUpdated = 0L
+        runCatching {
+            driver.executeQuery(
+                null,
+                "SELECT payload_json, updated_at_ms FROM live_tv_channels_cache ORDER BY sort_order ASC;",
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        val raw = cursor.getString(0) ?: continue
+                        val upd = cursor.getLong(1) ?: 0L
+                        if (upd > latestUpdated) latestUpdated = upd
+                        runCatching { json.decodeFromString(LiveChannel.serializer(), raw) }
+                            .getOrNull()?.let { out.add(it) }
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 0
+            )
+        }
+        out to latestUpdated
+    }
+
+    fun saveLiveTvEpgCache(
+        epgByChannel: Map<String, List<EpgProgram>>,
+        aliases: Map<String, String>,
+        channelsMeta: List<LiveChannelEpgChannelMeta>,
+        updatedAtMs: Long
+    ) = synchronized(dbLock) {
+        runCatching {
+            driver.execute(null, "BEGIN TRANSACTION;", 0)
+            try {
+                driver.execute(null, "DELETE FROM live_tv_epg_cache;", 0)
+                for ((channelKey, programs) in epgByChannel) {
+                    for (prog in programs) {
+                        val payload = json.encodeToString(EpgProgram.serializer(), prog)
+                        driver.execute(
+                            null,
+                            """
+                            INSERT OR REPLACE INTO live_tv_epg_cache (
+                                channel_key, start_sec, stop_sec, payload_json
+                            ) VALUES (?, ?, ?, ?);
+                            """.trimIndent(),
+                            4
+                        ) {
+                            bindString(0, channelKey)
+                            bindLong(1, prog.startEpochSeconds)
+                            bindLong(2, prog.stopEpochSeconds)
+                            bindString(3, payload)
+                        }
+                    }
+                }
+                driver.execute(null, "COMMIT;", 0)
+            } catch (e: Throwable) {
+                runCatching { driver.execute(null, "ROLLBACK;", 0) }
+                throw e
+            }
+
+            val ttl = 14L * 24 * 3600 * 1000
+            putCachedMetadataLocked(
+                "kelp_livetv_epg_aliases",
+                json.encodeToString(MapSerializer(String.serializer(), String.serializer()), aliases),
+                ttl
+            )
+            putCachedMetadataLocked(
+                "kelp_livetv_epg_meta",
+                json.encodeToString(ListSerializer(LiveChannelEpgChannelMeta.serializer()), channelsMeta.take(6000)),
+                ttl
+            )
+            putCachedMetadataLocked("kelp_livetv_epg_updated_ms", updatedAtMs.toString(), ttl)
+        }
+    }
+
+    data class CachedLiveTvEpgBundle(
+        val epgByChannel: Map<String, List<EpgProgram>>,
+        val aliases: Map<String, String>,
+        val channelsMeta: List<LiveChannelEpgChannelMeta>,
+        val updatedAtMs: Long
+    )
+
+    fun loadLiveTvEpgCache(minStopEpochSec: Long): CachedLiveTvEpgBundle = synchronized(dbLock) {
+        val epgMap = mutableMapOf<String, MutableList<EpgProgram>>()
+        runCatching {
+            driver.executeQuery(
+                null,
+                """
+                SELECT channel_key, payload_json
+                FROM live_tv_epg_cache
+                WHERE stop_sec >= ?
+                ORDER BY channel_key ASC, start_sec ASC;
+                """.trimIndent(),
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        val chKey = cursor.getString(0) ?: continue
+                        val raw = cursor.getString(1) ?: continue
+                        runCatching { json.decodeFromString(EpgProgram.serializer(), raw) }
+                            .getOrNull()?.let { prog ->
+                                epgMap.getOrPut(chKey) { mutableListOf() }.add(prog)
+                            }
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 1
+            ) {
+                bindLong(0, minStopEpochSec)
+            }
+        }
+
+        val aliases = getCachedMetadataLocked("kelp_livetv_epg_aliases")?.let { raw ->
+            runCatching {
+                json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
+            }.getOrNull()
+        }.orEmpty()
+
+        val channelsMeta = getCachedMetadataLocked("kelp_livetv_epg_meta")?.let { raw ->
+            runCatching {
+                json.decodeFromString(ListSerializer(LiveChannelEpgChannelMeta.serializer()), raw)
+            }.getOrNull()
+        }.orEmpty()
+
+        val updatedAtMs = getCachedMetadataLocked("kelp_livetv_epg_updated_ms")?.toLongOrNull() ?: 0L
+
+        CachedLiveTvEpgBundle(
+            epgByChannel = epgMap,
+            aliases = aliases,
+            channelsMeta = channelsMeta,
+            updatedAtMs = updatedAtMs
+        )
+    }
+
+    fun clearLiveTvCache() = synchronized(dbLock) {
+        runCatching { driver.execute(null, "DELETE FROM live_tv_channels_cache;", 0) }
+        runCatching { driver.execute(null, "DELETE FROM live_tv_epg_cache;", 0) }
+        deleteCachedMetadataLocked("kelp_livetv_epg_aliases")
+        deleteCachedMetadataLocked("kelp_livetv_epg_meta")
+        deleteCachedMetadataLocked("kelp_livetv_epg_updated_ms")
+    }
+
+    fun saveLiveTvChannelPreference(pref: LiveChannelPreference) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        driver.execute(
+            null,
+            """
+            INSERT OR REPLACE INTO live_tv_channel_prefs (
+                profile_id, channel_key, is_favorite, favorite_order,
+                is_hidden, last_watched_at_ms, epg_override_id, epg_shift_minutes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """.trimIndent(),
+            8
+        ) {
+            bindString(0, profileId)
+            bindString(1, pref.channelKey)
+            bindLong(2, if (pref.isFavorite) 1L else 0L)
+            bindLong(3, pref.favoriteOrder.toLong())
+            bindLong(4, if (pref.isHidden) 1L else 0L)
+            bindLong(5, pref.lastWatchedAtMs)
+            bindString(6, pref.epgOverrideChannelId)
+            bindLong(7, pref.epgShiftMinutes.toLong())
+        }
+        reloadLiveTvPrefsLocked(profileId)
+    }
+
+    fun setLiveTvGroupHidden(groupName: String, hidden: Boolean) = synchronized(dbLock) {
+        val profileId = _activeProfile.value.id
+        if (hidden) {
+            driver.execute(
+                null,
+                "INSERT OR REPLACE INTO live_tv_group_prefs (profile_id, group_name, is_hidden) VALUES (?, ?, 1);",
+                2
+            ) {
+                bindString(0, profileId)
+                bindString(1, groupName)
+            }
+        } else {
+            driver.execute(
+                null,
+                "DELETE FROM live_tv_group_prefs WHERE profile_id = ? AND group_name = ?;",
+                2
+            ) {
+                bindString(0, profileId)
+                bindString(1, groupName)
+            }
+        }
+        reloadLiveTvPrefsLocked(profileId)
+    }
+
+    private fun reloadLiveTvPrefsLocked(profileId: String) {
+        val prefs = mutableMapOf<String, LiveChannelPreference>()
+        runCatching {
+            driver.executeQuery(
+                null,
+                """
+                SELECT channel_key, is_favorite, favorite_order, is_hidden,
+                       last_watched_at_ms, epg_override_id, epg_shift_minutes
+                FROM live_tv_channel_prefs
+                WHERE profile_id = ?;
+                """.trimIndent(),
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        val key = cursor.getString(0) ?: continue
+                        prefs[key] = LiveChannelPreference(
+                            channelKey = key,
+                            isFavorite = (cursor.getLong(1) ?: 0L) != 0L,
+                            favoriteOrder = (cursor.getLong(2) ?: 0L).toInt(),
+                            isHidden = (cursor.getLong(3) ?: 0L) != 0L,
+                            lastWatchedAtMs = cursor.getLong(4) ?: 0L,
+                            epgOverrideChannelId = cursor.getString(5)?.takeIf { it.isNotBlank() },
+                            epgShiftMinutes = (cursor.getLong(6) ?: 0L).toInt()
+                        )
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 1
+            ) {
+                bindString(0, profileId)
+            }
+        }
+        _liveTvChannelPrefs.value = prefs
+
+        val hiddenGroups = mutableSetOf<String>()
+        runCatching {
+            driver.executeQuery(
+                null,
+                "SELECT group_name FROM live_tv_group_prefs WHERE profile_id = ? AND is_hidden != 0;",
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { hiddenGroups.add(it) }
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 1
+            ) {
+                bindString(0, profileId)
+            }
+        }
+        _hiddenLiveTvGroups.value = hiddenGroups
     }
 
     companion object {

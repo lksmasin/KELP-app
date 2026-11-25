@@ -32,6 +32,31 @@ actual fun currentClockHmString(offsetSeconds: Long): String {
     return SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
 }
 
+actual fun localTimeZoneOffsetSecondsAt(epochSeconds: Long): Long =
+    java.util.TimeZone.getDefault().getOffset(epochSeconds * 1000L) / 1000L
+
+actual fun formatEpochClockHm(epochSeconds: Long): String {
+    if (epochSeconds <= 0L) return ""
+    return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochSeconds * 1000L))
+}
+
+actual fun formatEpochDayShort(epochSeconds: Long): String {
+    if (epochSeconds <= 0L) return ""
+    return SimpleDateFormat("EEE d. M.", Locale.getDefault()).format(Date(epochSeconds * 1000L))
+}
+
+actual fun localMidnightEpochSeconds(dayOffsetFromToday: Int): Long {
+    val cal = java.util.Calendar.getInstance()
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    if (dayOffsetFromToday != 0) {
+        cal.add(java.util.Calendar.DAY_OF_YEAR, dayOffsetFromToday)
+    }
+    return cal.timeInMillis / 1000L
+}
+
 actual fun decodeImageBitmapOrNull(bytes: ByteArray): ImageBitmap? = runCatching {
     if (bytes.isEmpty()) return null
     val boundsOpts = BitmapFactory.Options().apply {

@@ -25,6 +25,14 @@ expect fun currentTimeMillis(): Long
 
 expect fun currentClockHmString(offsetSeconds: Long = 0L): String
 
+expect fun localTimeZoneOffsetSecondsAt(epochSeconds: Long): Long
+
+expect fun formatEpochClockHm(epochSeconds: Long): String
+
+expect fun formatEpochDayShort(epochSeconds: Long): String
+
+expect fun localMidnightEpochSeconds(dayOffsetFromToday: Int = 0): Long
+
 expect fun decodeImageBitmapOrNull(bytes: ByteArray): ImageBitmap?
 
 expect fun getAppDataDirectoryPath(): String

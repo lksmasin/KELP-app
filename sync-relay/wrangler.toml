@@ -4,4 +4,4 @@ compatibility_date = "2026-01-01"
 
 [[kv_namespaces]]
 binding = "KELP_SYNC_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "b40fe1c45e7c4a5c8bb45f8852108b8c"

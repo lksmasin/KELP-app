@@ -461,6 +461,31 @@ class OfflineDownloadManager(
         }
     }
 
+    /**
+     * Cancels all active downloads and removes every offline package directory across all profiles
+     * (used during full application factory reset).
+     */
+    fun deleteAllDownloadsAcrossAllProfilesSync() {
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        _liveProgress.value = emptyMap()
+        storage.offlineDownloads.value.forEach { item ->
+            if (item.localDirPath.isNotBlank()) {
+                deleteFileOrDirectory(item.localDirPath)
+            }
+        }
+        val activeRoot = resolveStorageRootDir()
+        if (activeRoot.isNotBlank()) {
+            deleteFileOrDirectory(activeRoot)
+        }
+        val defaultRoot = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/offline"
+        if (defaultRoot != activeRoot) {
+            deleteFileOrDirectory(defaultRoot)
+        }
+        storage.clearOfflineDownloadsForActiveProfile()
+        refreshStorageStats()
+    }
+
     fun getCompletedOfflineItem(
         mediaType: MediaType,
         tmdbId: Int,

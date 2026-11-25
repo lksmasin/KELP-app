@@ -99,7 +99,20 @@ data class PlayerState(
     val showUpNextPrompt: Boolean = false,
     val upNextCountdownSeconds: Int = 10,
     val playbackSpeed: Float = 1.0f,
-    val errorMessage: String? = null
+    val subtitleDelayMs: Int = 0,
+    val errorMessage: String? = null,
+    val isLiveStream: Boolean = false,
+    val isSeekable: Boolean = true,
+    val isDynamicLiveWindow: Boolean = false,
+    val liveWindowDurationMs: Long = 0L,
+    val liveOffsetMs: Long = 0L,
+    val streamVideoWidth: Int = 0,
+    val streamVideoHeight: Int = 0,
+    val streamVideoFps: Float = 0f,
+    val streamVideoCodec: String = "",
+    val streamAudioCodec: String = "",
+    val streamAudioChannels: Int = 0,
+    val isReconnecting: Boolean = false
 ) {
     val progress: Double
         get() = if (durationMs > 0L) (positionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
@@ -109,6 +122,78 @@ data class PlayerState(
 
     val durationSeconds: Int
         get() = (durationMs / 1000L).toInt()
+
+    val canSeek: Boolean
+        get() = if (isLiveStream) {
+            isSeekable && (liveWindowDurationMs > 15_000L || durationMs > 15_000L)
+        } else {
+            isSeekable && durationMs > 0L
+        }
+
+    val isBehindLiveEdge: Boolean
+        get() = isLiveStream && canSeek && liveOffsetMs > 15_000L
+
+    val detectedResolutionLabel: String
+        get() = when {
+            streamVideoHeight >= 2000 || streamVideoWidth >= 3600 -> "4K"
+            streamVideoHeight >= 1350 || streamVideoWidth >= 2400 -> "1440p"
+            streamVideoHeight >= 1000 || streamVideoWidth >= 1800 -> "1080p"
+            streamVideoHeight >= 680 || streamVideoWidth >= 1200 -> "720p"
+            streamVideoHeight >= 520 -> "576p"
+            streamVideoHeight >= 400 -> "480p"
+            streamVideoHeight > 0 -> "${streamVideoHeight}p"
+            else -> ""
+        }
+
+    val technicalSummaryLine: String
+        get() {
+            val resPart = buildString {
+                if (detectedResolutionLabel.isNotEmpty()) {
+                    append(detectedResolutionLabel)
+                    if (streamVideoFps >= 20f) {
+                        append(" ")
+                        append(streamVideoFps.roundToInt())
+                        append("fps")
+                    }
+                }
+            }
+            val vCodec = formatShortCodecLabel(streamVideoCodec)
+            val aCodec = buildString {
+                val shortA = formatShortCodecLabel(streamAudioCodec)
+                if (shortA.isNotEmpty()) {
+                    append(shortA)
+                    when {
+                        streamAudioChannels >= 8 -> append(" 7.1")
+                        streamAudioChannels >= 6 -> append(" 5.1")
+                        streamAudioChannels == 2 -> append(" 2.0")
+                    }
+                }
+            }
+            return listOf(resPart, vCodec, aCodec).filter { it.isNotEmpty() }.joinToString("  •  ")
+        }
+
+    companion object {
+        fun formatShortCodecLabel(raw: String): String {
+            val lower = raw.trim().lowercase()
+            if (lower.isEmpty()) return ""
+            return when {
+                lower.contains("hevc") || lower.contains("h265") || lower.contains("h.265") -> "HEVC"
+                lower.contains("avc") || lower.contains("h264") || lower.contains("h.264") -> "H.264"
+                lower.contains("av01") || lower.contains("av1") -> "AV1"
+                lower.contains("vp9") -> "VP9"
+                lower.contains("mpeg2") || lower.contains("mp2v") -> "MPEG-2"
+                lower.contains("eac3") || lower.contains("ec-3") -> "DD+"
+                lower.contains("ac3") || lower.contains("ac-3") -> "AC3"
+                lower.contains("mp4a") || lower.contains("aac") -> "AAC"
+                lower.contains("mp2") || lower.contains("mpeg-l2") -> "MP2"
+                lower.contains("opus") -> "Opus"
+                lower.contains("dts") -> "DTS"
+                lower.contains("truehd") -> "TrueHD"
+                lower.contains("flac") -> "FLAC"
+                else -> raw.trim().uppercase().take(10)
+            }
+        }
+    }
 }
 
 /**
@@ -958,6 +1043,55 @@ object SubtitleParser {
 }
 
 /**
+ * Platform-neutral player engine configuration pushed from `KelpAppSettings` into ExoPlayer / libmpv.
+ */
+data class PlayerEngineConfig(
+    val autoFrameRateEnabled: Boolean = false,
+    val decoderMode: String = "auto",              // "auto", "hw", "sw"
+    val tunnelingEnabled: Boolean = false,          // Android TV Media3 tunneling
+    val bufferProfile: String = "balanced",         // "low", "balanced", "high", "max"
+    val networkTimeoutSec: Int = 25,                // 15, 25, 45
+    val preferredAudioLanguage: String = "app",     // "app", "cs", "sk", "en", "original"
+    val preferredSubtitleLanguage: String = "off",  // "off", "app", "cs", "sk", "en"
+    val appLanguageCode: String = "cs-CZ",
+    val audioChannelMode: String = "auto",          // "auto", "stereo"
+    val audioPassthroughEnabled: Boolean = false,
+    val audioExclusiveEnabled: Boolean = false,     // Desktop libmpv
+    val audioLoudnessNormEnabled: Boolean = false,
+    val deinterlaceMode: String = "auto",           // "auto", "yes", "no" (Desktop libmpv)
+    val desktopRenderResolution: String = "720p",   // "720p", "1080p" (Desktop libmpv)
+    val defaultResizeMode: String = "fit",          // "fit", "zoom", "fill"
+    val defaultPlaybackSpeed: Float = 1.0f,         // 0.75..2.0
+    val subtitleDelayMs: Int = 0                    // -5000..+5000 ms
+) {
+    fun resolvedAudioLanguageCodes(): List<String> =
+        resolveLanguageCodes(preferredAudioLanguage, appLanguageCode)
+
+    fun resolvedSubtitleLanguageCodes(): List<String> =
+        if (preferredSubtitleLanguage.equals("off", ignoreCase = true)) {
+            emptyList()
+        } else {
+            resolveLanguageCodes(preferredSubtitleLanguage, appLanguageCode)
+        }
+
+    companion object {
+        fun resolveLanguageCodes(pref: String, appLanguageCode: String): List<String> {
+            val effective = when (pref.trim().lowercase()) {
+                "original", "none", "off" -> return emptyList()
+                "app", "" -> appLanguageCode.trim().lowercase().substringBefore('-')
+                else -> pref.trim().lowercase()
+            }
+            return when (effective) {
+                "cs", "cz", "ces", "cze" -> listOf("cs", "ces", "cze", "sk", "slk", "slo")
+                "sk", "slk", "slo" -> listOf("sk", "slk", "slo", "cs", "ces", "cze")
+                "en", "eng" -> listOf("en", "eng")
+                else -> listOf(effective)
+            }
+        }
+    }
+}
+
+/**
  * Multiplatform player backend contract (ExoPlayer on Android/TV, libmpv via JNA on Desktop).
  */
 interface MediaPlayerBackend {
@@ -970,8 +1104,14 @@ interface MediaPlayerBackend {
         startPositionMs: Long = 0L,
         externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
         chapters: List<VideoChapter> = emptyList(),
-        isTvEpisode: Boolean = false
+        isTvEpisode: Boolean = false,
+        isLiveStream: Boolean = false
     )
+
+    fun applyEngineConfig(config: PlayerEngineConfig) {}
+    fun setSubtitleDelayMs(delayMs: Int) {}
+    fun clearBlacklistedDecoders(): Int = 0
+    fun getDiagnosticSummary(): String = backendName
 
     fun setExternalChapters(chapters: List<VideoChapter>) {}
     fun play()
@@ -981,6 +1121,7 @@ interface MediaPlayerBackend {
     }
     fun togglePlayPause()
     fun seekTo(positionMs: Long)
+    fun seekToLiveEdge() {}
     fun skipIntro()
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)

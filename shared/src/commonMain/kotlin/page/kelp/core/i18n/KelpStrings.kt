@@ -1200,4 +1200,229 @@ interface KelpStrings {
     val localStorageName: String
     val localStorageDesc: String
     val webDavDesc: String
+
+    // =========================================================================
+    // 15. Advanced Settings: Player, Streams, Memory, Database & Resets
+    // =========================================================================
+    val settingsCatStreams: String
+    val settingsCatStorageDb: String
+    val settingsHubStreamsDesc: String
+    val settingsHubStorageDbDesc: String
+    val settingsSectionPlayback: String
+    val settingsSectionAudioLang: String
+    val settingsSectionDecodingBuffer: String
+    val settingsSectionLocalFolders: String
+    val settingsSectionMemoryCache: String
+    val settingsSectionDatabase: String
+    val settingsSectionBackups: String
+    val settingsSectionOffline: String
+    val settingsSectionDiagnostics: String
+    val settingsSectionResetZone: String
+
+    val settingsSeekStepTitle: String
+    fun settingsSeekStepOption(seconds: Int): String
+    val settingsDefaultResizeTitle: String
+    val settingsSkipIntroModeTitle: String
+    val settingsSkipIntroModeOff: String
+    val settingsSkipIntroModeButton: String
+    val settingsSkipIntroModeAuto: String
+    val settingsUpNextCountdownTitle: String
+    val settingsResumePlaybackTitle: String
+    val settingsResumePlaybackDesc: String
+    val settingsDefaultSpeedTitle: String
+    val settingsPreferredAudioLangTitle: String
+    val settingsPreferredSubLangTitle: String
+    val settingsLangFollowApp: String
+    val settingsLangOriginal: String
+    val settingsLangCzech: String
+    val settingsLangSlovak: String
+    val settingsLangEnglish: String
+    val settingsAudioChannelsTitle: String
+    val settingsAudioChannelsAuto: String
+    val settingsAudioChannelsStereo: String
+    val settingsLoudnessNormTitle: String
+    val settingsLoudnessNormDesc: String
+    val settingsAudioPassthroughTitle: String
+    val settingsAudioPassthroughDesc: String
+    val settingsAudioExclusiveTitle: String
+    val settingsAudioExclusiveDesc: String
+    val settingsDecoderModeTitle: String
+    val settingsDecoderAuto: String
+    val settingsDecoderHw: String
+    val settingsDecoderSw: String
+    val settingsDecoderDesktopCpu: String
+    val settingsDecoderDesktopHwCopy: String
+    val settingsResetCodecsTitle: String
+    val settingsResetCodecsDesc: String
+    fun settingsResetCodecsDone(count: Int): String
+    val settingsTunnelingTitle: String
+    val settingsTunnelingDesc: String
+    val settingsDesktopRenderResTitle: String
+    val settingsDesktopRenderRes720: String
+    val settingsDesktopRenderRes1080: String
+    val settingsDeinterlaceTitle: String
+    val settingsBufferProfileTitle: String
+    val settingsBufferLow: String
+    val settingsBufferBalanced: String
+    val settingsBufferHigh: String
+    val settingsBufferMax: String
+    val settingsNetworkTimeoutTitle: String
+    val settingsSubDelayTitle: String
+    fun settingsSubDelayValue(delayMs: Int): String
+    fun playerSubDelayTitle(label: String): String
+    val playerSubDelayDesc: String
+    fun playerSpeedOptionTitle(speedLabel: String): String
+    val playerSpeedOptionDesc: String
+
+    val settingsSubBgColorTitle: String
+    val settingsSubBgBlack: String
+    val settingsSubBgDarkGray: String
+    val settingsSubBgNavy: String
+    val settingsSubPaddingTitle: String
+    val settingsSubPaddingCompact: String
+    val settingsSubPaddingStandard: String
+    val settingsSubPaddingSpacious: String
+
+    val settingsStreamAutoSelectTitle: String
+    val settingsStreamAutoSelectDesc: String
+    val settingsStreamLangProfileTitle: String
+    val settingsStreamLangCzSkEn: String
+    val settingsStreamLangSkCzEn: String
+    val settingsStreamLangEnCzSk: String
+    val settingsStreamDefaultSortTitle: String
+    val settingsStreamExcludeCamTitle: String
+    val settingsStreamExcludeCamDesc: String
+    val settingsStreamExclude3dTitle: String
+    val settingsStreamExclude3dDesc: String
+    val settingsStreamHdrModeTitle: String
+    val settingsStreamHdrAll: String
+    val settingsStreamHdrSdrOnly: String
+    val settingsStreamHdrOnly: String
+    val settingsStreamMinResTitle: String
+    val settingsStreamMinResAny: String
+    val settingsStreamMaxSizeTitle: String
+
+    val settingsLocalFoldersToggleTitle: String
+    val settingsLocalFoldersToggleDesc: String
+    val settingsLocalFolderAddTitle: String
+    val settingsLocalFolderAddDesc: String
+    val settingsLocalFolderAddPrompt: String
+    fun settingsLocalFolderAddedToast(path: String): String
+    fun settingsLocalFolderRemovedToast(path: String): String
+    val settingsLocalFolderRemoveAction: String
+
+    val settingsDiagMemoryTitle: String
+    fun settingsDiagMemorySummary(imgUsed: String, imgMax: String, imgCount: Int, tmdbEntries: Int): String
+    val settingsDiagDbTitle: String
+    fun settingsDiagDbSummary(dbSize: String, profiles: Int, watched: Int, collections: Int, addons: Int, cacheRows: Int): String
+    val settingsDiagRuntimeTitle: String
+    val settingsImageCacheLimitTitle: String
+    val settingsImageCacheLow: String
+    val settingsImageCacheStandard: String
+    val settingsImageCacheHigh: String
+    val settingsClearMemoryCacheTitle: String
+    val settingsClearMemoryCacheDesc: String
+    fun settingsClearMemoryCacheToast(freed: String): String
+    val settingsClearMetadataCacheTitle: String
+    fun settingsClearMetadataCacheDesc(count: Int): String
+    fun settingsClearMetadataCacheToast(count: Int): String
+    val settingsVacuumDbTitle: String
+    fun settingsVacuumDbDesc(sizeLabel: String): String
+    fun settingsVacuumDbToast(before: String, after: String): String
+    val settingsIntegrityDbTitle: String
+    val settingsIntegrityDbDesc: String
+    val settingsIntegrityDbOkToast: String
+    fun settingsIntegrityDbFailToast(details: String): String
+    val settingsPruneSyncDbTitle: String
+    fun settingsPruneSyncDbDesc(tombstones: Int, queue: Int): String
+    fun settingsPruneSyncDbToast(count: Int): String
+    val settingsFullBackupExportTitle: String
+    val settingsFullBackupExportDesc: String
+    val settingsFullBackupImportTitle: String
+    fun settingsFullBackupImportDesc(path: String): String
+    fun settingsFullBackupImportSuccess(profiles: Int, addons: Int, liveTv: Int): String
+    val settingsRefreshDiagnostics: String
+    val settingsOptimizeAction: String
+    val settingsVerifyAction: String
+
+    val settingsDiscordRpcTitle: String
+    val settingsDiscordRpcDesc: String
+    val settingsResetDefaultsTitle: String
+    val settingsResetDefaultsDesc: String
+    val settingsResetDefaultsDoneToast: String
+    val settingsClearProfileDataTitle: String
+    fun settingsClearProfileDataDesc(profileName: String): String
+    fun settingsClearProfileDataDoneToast(profileName: String): String
+    val settingsFactoryResetTitle: String
+    val settingsFactoryResetDesc: String
+    val settingsFactoryResetConfirmTitle: String
+    val settingsFactoryResetConfirmBody: String
+    val settingsConfirmProceed: String
+    val settingsResetAction: String
+    val settingsFactoryResetAction: String
+    fun settingsClearAllOfflineConfirmBody(count: Int, size: String): String
+    fun settingsClearWatchHistoryConfirmBody(profileName: String): String
+    val settingsDisconnectSyncConfirmBody: String
+    val settingsResetDefaultsConfirmBody: String
+    fun settingsClearProfileDataConfirmBody(profileName: String): String
+
+    // =========================================================================
+    // 10. Live TV v2 — EPG Timeline, Channel Controls, Source Diagnostics & Live Player
+    // =========================================================================
+    val liveTvFavoritesGroup: String
+    val liveTvRecentGroup: String
+    val liveTvViewGuide: String
+    val liveTvViewTimeline: String
+    val liveTvSearchPlaceholder: String
+    val liveTvDayYesterday: String
+    val liveTvDayToday: String
+    val liveTvDayTomorrow: String
+    val liveTvJumpToNow: String
+    val liveTvLiveBadge: String
+    val liveTvBehindLiveBadge: String
+    fun liveTvBehindLiveOffset(offsetClock: String): String
+    val liveTvGoLive: String
+    val liveTvNextUpPrefix: String
+    fun liveTvNextUpLine(start: String, title: String): String
+    val liveTvPrevChannel: String
+    val liveTvNextChannel: String
+    val liveTvChannelsAndEpg: String
+    val liveTvResumeLive: String
+    val liveTvReconnecting: String
+    val liveTvAddToFavorites: String
+    val liveTvRemoveFromFavorites: String
+    val liveTvHideChannel: String
+    val liveTvShowHiddenChannels: String
+    val liveTvChannelOptionsTitle: String
+    val liveTvChannelLongPressHint: String
+    val liveTvEpgMapChannelTitle: String
+    val liveTvEpgMapAuto: String
+    val liveTvEpgShiftTitle: String
+    fun liveTvEpgShiftValue(minutes: Int): String
+    val liveTvEditSourceTitle: String
+    val liveTvSourceEnabledTitle: String
+    val liveTvSourceDisabledBadge: String
+    val liveTvDeleteSourceConfirmTitle: String
+    fun liveTvDeleteSourceConfirmBody(name: String): String
+    fun liveTvSourceStatsLine(channels: Int, epgMatched: Int): String
+    fun liveTvEpgSourceStatsLine(programs: Int): String
+    val liveTvXtreamFormatTitle: String
+    val liveTvUserAgentTitle: String
+    val liveTvUserAgentOptional: String
+    val liveTvProgramDetailTitle: String
+    val liveTvPlayFromArchive: String
+    val liveTvSwitchToChannel: String
+    val liveTvProgramNotStartedYet: String
+    val liveTvProgramEndedNoArchive: String
+    val liveTvNoSearchMatches: String
+    val liveTvLoadingPlaylistsStep: String
+    val liveTvLoadingEpgStep: String
+    val liveTvCacheLoadedHint: String
+    val liveTvNextInArchive: String
+    val liveTvPlayerOptionsLiveDesc: String
+    val liveTvDeinterlaceTitle: String
+    val liveTvErrorPlaybackTitle: String
+    val liveTvErrorBackToGuide: String
+    val pipPrevChannel: String
+    val pipNextChannel: String
 }

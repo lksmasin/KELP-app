@@ -52,6 +52,7 @@ fun KelpMobileRootApp(
 ) {
     val detailState by controller.detailState.collectAsState()
     val activeStream by controller.activeStream.collectAsState()
+    val activeLiveSession by controller.activeLiveSession.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
@@ -253,8 +254,16 @@ fun KelpMobileRootApp(
                         }
                     }
 
-                    // 4. Fullscreen Touch Gesture Video Player
-                    activeStream?.let { stream ->
+                    // 4. Fullscreen Touch Gesture Video Player (Dedicated Live TV Player vs. VOD Player)
+                    if (activeLiveSession != null) {
+                        MobileLivePlayerScreen(
+                            controller = controller,
+                            session = activeLiveSession!!,
+                            onRequestEnterPip = onRequestEnterPip,
+                            onToggleOrientation = onToggleOrientation,
+                            onSetWindowBrightness = onSetWindowBrightness
+                        )
+                    } else activeStream?.let { stream ->
                         MobilePlayerScreen(
                             controller = controller,
                             stream = stream,

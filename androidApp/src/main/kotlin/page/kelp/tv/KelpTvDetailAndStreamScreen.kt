@@ -480,7 +480,7 @@ fun TvMediaDetailScreen(
                                 icon = KelpIconType.PLAY
                             ) {
                                 showMoreSheet = false
-                                controller.openStreamSelectModal()
+                                controller.openStreamSelectModal(forceManualPicker = true)
                             }
                         )
                     }
@@ -690,7 +690,11 @@ fun TvMediaDetailScreen(
                             icon = KelpIconType.PLAY
                         ) {
                             longPressedEpisode = null
-                            controller.openStreamSelectModal(season = seasonNum, episode = ep.episodeNumber)
+                            controller.openStreamSelectModal(
+                                season = seasonNum,
+                                episode = ep.episodeNumber,
+                                forceManualPicker = true
+                            )
                         }
                     )
                 } else {

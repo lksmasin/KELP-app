@@ -91,7 +91,13 @@ enum class KelpIconType {
     SPEED,
     COPY,
     PASTE,
-    SHARE
+    SHARE,
+    EPG_GRID,
+    CLOCK,
+    ARCHIVE,
+    EDIT,
+    EYE_OFF,
+    RADIO_LIVE
 }
 
 @Composable
@@ -1102,6 +1108,112 @@ fun KelpIcon(
                 drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.72f, h * 0.76f), style = stroke)
                 drawLine(color, Offset(w * 0.35f, h * 0.45f), Offset(w * 0.63f, h * 0.29f), strokeWidth)
                 drawLine(color, Offset(w * 0.35f, h * 0.55f), Offset(w * 0.63f, h * 0.71f), strokeWidth)
+            }
+
+            KelpIconType.EPG_GRID -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.12f, h * 0.16f),
+                    size = Size(w * 0.76f, h * 0.68f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = stroke
+                )
+                drawLine(color, Offset(w * 0.12f, h * 0.38f), Offset(w * 0.88f, h * 0.38f), strokeWidth)
+                drawLine(color, Offset(w * 0.12f, h * 0.61f), Offset(w * 0.88f, h * 0.61f), strokeWidth)
+                drawLine(color, Offset(w * 0.36f, h * 0.16f), Offset(w * 0.36f, h * 0.84f), strokeWidth)
+                drawLine(color, Offset(w * 0.64f, h * 0.38f), Offset(w * 0.64f, h * 0.61f), strokeWidth)
+            }
+
+            KelpIconType.CLOCK -> {
+                drawCircle(color, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+                drawLine(color, Offset(w * 0.50f, h * 0.28f), Offset(w * 0.50f, h * 0.50f), strokeWidth, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.68f, h * 0.58f), strokeWidth, StrokeCap.Round)
+            }
+
+            KelpIconType.ARCHIVE -> {
+                drawArc(
+                    color = color,
+                    startAngle = -50f,
+                    sweepAngle = 275f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.16f, h * 0.16f),
+                    size = Size(w * 0.68f, h * 0.68f),
+                    style = stroke
+                )
+                val arrow = Path().apply {
+                    moveTo(w * 0.14f, h * 0.22f)
+                    lineTo(w * 0.16f, h * 0.42f)
+                    lineTo(w * 0.34f, h * 0.36f)
+                }
+                drawPath(arrow, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.50f, h * 0.34f), Offset(w * 0.50f, h * 0.52f), strokeWidth, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.50f, h * 0.52f), Offset(w * 0.64f, h * 0.58f), strokeWidth, StrokeCap.Round)
+            }
+
+            KelpIconType.EDIT -> {
+                val pen = Path().apply {
+                    moveTo(w * 0.20f, h * 0.80f)
+                    lineTo(w * 0.26f, h * 0.60f)
+                    lineTo(w * 0.68f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.32f)
+                    lineTo(w * 0.40f, h * 0.74f)
+                    close()
+                }
+                drawPath(pen, color = color, style = stroke)
+            }
+
+            KelpIconType.EYE_OFF -> {
+                val topArc = Path().apply {
+                    moveTo(w * 0.12f, h * 0.50f)
+                    cubicTo(w * 0.30f, h * 0.22f, w * 0.70f, h * 0.22f, w * 0.88f, h * 0.50f)
+                }
+                val bottomArc = Path().apply {
+                    moveTo(w * 0.12f, h * 0.50f)
+                    cubicTo(w * 0.30f, h * 0.78f, w * 0.70f, h * 0.78f, w * 0.88f, h * 0.50f)
+                }
+                drawPath(topArc, color = color, style = stroke)
+                drawPath(bottomArc, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.18f, h * 0.18f), Offset(w * 0.82f, h * 0.82f), strokeWidth, StrokeCap.Round)
+            }
+
+            KelpIconType.RADIO_LIVE -> {
+                drawCircle(color, radius = w * 0.12f, center = Offset(w * 0.50f, h * 0.50f))
+                drawArc(
+                    color = color,
+                    startAngle = -45f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.26f, h * 0.26f),
+                    size = Size(w * 0.48f, h * 0.48f),
+                    style = stroke
+                )
+                drawArc(
+                    color = color,
+                    startAngle = 135f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.26f, h * 0.26f),
+                    size = Size(w * 0.48f, h * 0.48f),
+                    style = stroke
+                )
+                drawArc(
+                    color = color,
+                    startAngle = -52f,
+                    sweepAngle = 104f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.10f, h * 0.10f),
+                    size = Size(w * 0.80f, h * 0.80f),
+                    style = stroke
+                )
+                drawArc(
+                    color = color,
+                    startAngle = 128f,
+                    sweepAngle = 104f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.10f, h * 0.10f),
+                    size = Size(w * 0.80f, h * 0.80f),
+                    style = stroke
+                )
             }
         }
     }
