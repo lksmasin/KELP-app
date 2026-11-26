@@ -332,8 +332,18 @@ Všechny 3 kroky (`OVERVIEW`, `SEASONS`, `EPISODES`) sdílí celoobrazovkový ba
 ### 8.9 Nastavení (`KelpTvSettingsScreen.kt`)
 - Horní navigační lišta je **skrytá**, aby šipka Nahoru nikdy neodešla na jinou záložku.
 - Dva sloupce (`56.dp H × 36.dp V`, mezera `56.dp`): vlevo `280.dp` kategorie (`26.sp SemiBold` hlavička; Desktop přidává tlačítko `"Zpět"`), vpravo volby nebo panel zadávání textu.
-- Pouze **5 plně zapojených kategorií**: *Doplňky*, *Přehrávač* (AFR, Skip Intro, Up Next, Auto-play), *Titulky* (5 voleb stylu), *Offline a záloha* (souběžnost, limit GB, auto-mazání, JSON export/import, vyčištění `.part`, smazání vše; Desktop přidává vlastní složku), *Vzhled a aplikace* (měřítko UI včetně živé diagnostiky `LocalUiScaleDiagnostics`, měřítko písma, jazyk TMDb, vymazání historie).
+- Kategorie obsahují pouze plně zapojené volby (*Doplňky*, *Synchronizace*, *Přehrávač*, *Titulky*, *Streamy*, *Úložiště a DB*, *Vzhled a aplikace* včetně sekce **Spořič obrazovky**).
 - Android TV ztmavuje neaktivní sloupec (`0.42f` / `0.38f`); Desktop neztmavuje (kromě režimu textového vstupu `0.35f`).
+
+### 8.10 Spořič obrazovky a přehrávač při pauze (pouze Android TV & Desktop)
+- **Spořič v menu (`TvMenuScreensaverDialog` / `DesktopMenuScreensaverOverlay`):**
+  - Spouští se při nečinnosti mimo přehrávání (výchozí **3 min**, volitelné `Vypnuto / 1–15 min`), respektuje dětský profil (`isKids`) a offline fallback ze stažených titulů (případně čistě černé OLED plátno s logem `KELP` a hodinami).
+  - Celoobrazovkové `16:9` backdrop snímky (`w1280`) se střídají po **8 s** (volitelné `5–20 s`) přes `Crossfade (1000 ms)` s jemným Ken Burns pohybem (`1.00× → 1.06×`), přednačtením dalšího snímku a periodickým OLED pixel-shiftem (`±10 dp`).
+  - Vpravo nahoře oficiální `KelpBrandLogo(30.dp)` + volitelné hodiny (`HH:mm`); vlevo dole volitelné Clear Art logo (`max 320×84.dp`) nebo název (`32.sp Bold`) a jednořádková metadata. První probouzecí klávesa / klik / pohyb myši (`>= 8 px`) spořič bezpečně zavře a pohltí událost.
+- **Spořič v přehrávači při pauze (`TvVodPauseShowcaseOverlay` / `DesktopVodPauseShowcaseOverlay` + `Live` varianta):**
+  - Při pozastaveném přehrávání a nečinnosti (výchozí **15 s**, volitelné `Vypnuto / 10–60 s`) skryje spodní OSD i titulky a přes dvojitý kinematografický gradient zobrazí Clear Art logo (`max 360×104.dp`), název epizody, technická metadata, synopsi, subtilní `3.dp` průběh se zbývajícím časem a odhadovaným časem konce, plus vpravo nahoře tlumené `KelpBrandLogo(22.dp)` a hodiny.
+  - Při dlouhé pauze (min. 5 min, pokud je zapnutý spořič v menu) automaticky eskaluje do celoobrazovkového spořiče menu pro ochranu OLED panelů.
+  - Šipky / `Zpět` / `Esc` / pohyb myši (`>= 8 px`) vrátí klasické OSD v pauze; `Play/Pause` / `Mezerník` (nebo klik na Desktopu) rovnou obnoví přehrávání.
 
 ---
 

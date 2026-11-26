@@ -138,7 +138,8 @@ private enum class TvWorkingCategory(
 @Composable
 fun TvSettingsScreen(
     controller: KelpAppController,
-    onOpenProfileManager: () -> Unit = {}
+    onOpenProfileManager: () -> Unit = {},
+    onPreviewScreensaver: () -> Unit = {}
 ) {
     val s = kelpStrings()
     val settings by controller.appSettings.collectAsState()
@@ -197,7 +198,7 @@ fun TvSettingsScreen(
         TvWorkingCategory.SUBTITLES -> 8
         TvWorkingCategory.STREAMS -> 8
         TvWorkingCategory.OFFLINE -> 16
-        TvWorkingCategory.APP -> 11
+        TvWorkingCategory.APP -> 17
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -1612,6 +1613,28 @@ fun TvSettingsScreen(
                             PROFILE_STARTUP_PROMPT_ALWAYS to s.profileStartupPromptAlways,
                             PROFILE_STARTUP_PROMPT_NEVER to s.profileStartupPromptNever
                         )
+                        val menuScreensaverOptions = listOf(
+                            "0" to s.commonOff,
+                            "1" to s.screensaverMinutesOption(1),
+                            "3" to s.screensaverMinutesOption(3),
+                            "5" to s.screensaverMinutesOption(5),
+                            "10" to s.screensaverMinutesOption(10),
+                            "15" to s.screensaverMinutesOption(15)
+                        )
+                        val slideIntervalOptions = listOf(
+                            "5" to s.screensaverSecondsOption(5),
+                            "8" to s.screensaverSecondsOption(8),
+                            "12" to s.screensaverSecondsOption(12),
+                            "15" to s.screensaverSecondsOption(15),
+                            "20" to s.screensaverSecondsOption(20)
+                        )
+                        val playerPauseScreensaverOptions = listOf(
+                            "0" to s.commonOff,
+                            "10" to s.screensaverSecondsOption(10),
+                            "15" to s.screensaverSecondsOption(15),
+                            "30" to s.screensaverSecondsOption(30),
+                            "60" to s.screensaverSecondsOption(60)
+                        )
 
                         LazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
@@ -1706,6 +1729,85 @@ fun TvSettingsScreen(
                                 )
                             }
 
+                            item { TvMonochromeSectionHeader(s.settingsSectionScreensaver) }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = s.settingsScreensaverMenuDelayTitle,
+                                    options = menuScreensaverOptions,
+                                    selectedValue = settings.menuScreensaverMinutes.toString(),
+                                    subtitleOverride = s.settingsScreensaverMenuDelayDesc,
+                                    onSelect = { raw ->
+                                        val mins = raw.toIntOrNull()?.coerceIn(0, 60) ?: 3
+                                        controller.updateSettings { it.copy(menuScreensaverMinutes = mins) }
+                                    },
+                                    index = 6,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = s.settingsScreensaverSlideIntervalTitle,
+                                    options = slideIntervalOptions,
+                                    selectedValue = settings.screensaverSlideIntervalSeconds.toString(),
+                                    subtitleOverride = s.settingsScreensaverSlideIntervalDesc,
+                                    onSelect = { raw ->
+                                        val sec = raw.toIntOrNull()?.coerceIn(5, 30) ?: 8
+                                        controller.updateSettings { it.copy(screensaverSlideIntervalSeconds = sec) }
+                                    },
+                                    index = 7,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = s.settingsScreensaverPlayerPauseTitle,
+                                    options = playerPauseScreensaverOptions,
+                                    selectedValue = settings.playerPauseScreensaverSeconds.toString(),
+                                    subtitleOverride = s.settingsScreensaverPlayerPauseDesc,
+                                    onSelect = { raw ->
+                                        val sec = raw.toIntOrNull()?.coerceIn(0, 300) ?: 15
+                                        controller.updateSettings { it.copy(playerPauseScreensaverSeconds = sec) }
+                                    },
+                                    index = 8,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = s.settingsScreensaverShowClockTitle,
+                                    subtitle = s.settingsScreensaverShowClockDesc,
+                                    checked = settings.screensaverShowClock,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(screensaverShowClock = !it.screensaverShowClock) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(9, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = s.settingsScreensaverShowInfoTitle,
+                                    subtitle = s.settingsScreensaverShowInfoDesc,
+                                    checked = settings.screensaverShowMediaInfo,
+                                    onToggle = {
+                                        controller.updateSettings { it.copy(screensaverShowMediaInfo = !it.screensaverShowMediaInfo) }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(10, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = s.settingsScreensaverPreviewTitle,
+                                    subtitle = s.settingsScreensaverPreviewDesc,
+                                    trailingText = s.settingsScreensaverPreviewAction,
+                                    icon = KelpIconType.CLOCK,
+                                    onClick = onPreviewScreensaver,
+                                    modifier = Modifier.tvSettingsRightItemNav(11, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+
                             item { TvMonochromeSectionHeader(s.settingsSectionDiagnostics) }
                             item {
                                 TvRuntimeAboutDiagnosticsCard(
@@ -1726,7 +1828,7 @@ fun TvSettingsScreen(
                                         controller.clearSearchHistory()
                                         statusBanner = s.settingsClearSearchHistoryToast
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(6, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(12, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1747,7 +1849,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(7, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(13, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1768,7 +1870,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(8, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(14, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1789,7 +1891,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(9, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(15, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1808,7 +1910,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(10, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(16, rightRequesters, returnToLeftColumn)
                                 )
                             }
                         }

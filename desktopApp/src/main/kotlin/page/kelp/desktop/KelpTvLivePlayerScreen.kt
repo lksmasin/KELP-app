@@ -1,8 +1,11 @@
 package page.kelp.desktop
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -82,6 +85,7 @@ import page.kelp.ui.KelpIconType
 import page.kelp.ui.LivePlaybackMode
 import page.kelp.ui.LivePlaybackSession
 import page.kelp.ui.LiveTvViewState
+import page.kelp.ui.ScreensaverEngine
 import kotlin.math.abs
 
 private enum class DesktopLivePlayerModal {
@@ -121,7 +125,9 @@ private const val LIVE_RESIZE_FILL = 2
 @Composable
 fun TvLivePlayerScreen(
     controller: KelpAppController,
-    session: LivePlaybackSession
+    session: LivePlaybackSession,
+    isGlobalScreensaverActive: Boolean = false,
+    onEscalatePauseToScreensaver: () -> Unit = {}
 ) {
     val s = LocalKelpStrings.current
     val playerState by controller.playerBackend.state.collectAsState()
@@ -147,6 +153,9 @@ fun TvLivePlayerScreen(
     }
 
     var osdVisible by remember { mutableStateOf(true) }
+    var isPauseShowcaseActive by remember(channel.id, isCatchup) { mutableStateOf(false) }
+    var wasGlobalScreensaverActive by remember { mutableStateOf(false) }
+    var lastPointerPos by remember(channel.id, isCatchup) { mutableStateOf<Offset?>(null) }
     var osdRevealedByPointerMoveAtMs by remember { mutableLongStateOf(0L) }
     var scrubbingFraction by remember(channel.id, isCatchup) { mutableStateOf<Float?>(null) }
     var activeModal by remember { mutableStateOf(DesktopLivePlayerModal.NONE) }
@@ -169,6 +178,11 @@ fun TvLivePlayerScreen(
     BackHandler {
         when {
             activeModal != DesktopLivePlayerModal.NONE -> activeModal = DesktopLivePlayerModal.NONE
+            isPauseShowcaseActive -> {
+                isPauseShowcaseActive = false
+                osdVisible = true
+                lastInteractionTick++
+            }
             osdVisible && playerState.errorMessage == null -> osdVisible = false
             else -> controller.stopPlaybackAndSaveProgress()
         }
@@ -179,6 +193,46 @@ fun TvLivePlayerScreen(
             delay(5_000L)
             osdVisible = false
         }
+    }
+
+    val pauseScreensaverSec = settings.playerPauseScreensaverSeconds
+    val canEnterPauseShowcase = pauseScreensaverSec > 0 &&
+        !playerState.isPlaying &&
+        !playerState.isBuffering &&
+        !playerState.isReconnecting &&
+        playerState.errorMessage == null &&
+        activeModal == DesktopLivePlayerModal.NONE &&
+        scrubbingFraction == null &&
+        !isGlobalScreensaverActive
+
+    LaunchedEffect(canEnterPauseShowcase, pauseScreensaverSec, lastInteractionTick) {
+        if (!canEnterPauseShowcase) {
+            isPauseShowcaseActive = false
+        } else {
+            delay(pauseScreensaverSec.coerceIn(5, 300) * 1_000L)
+            isPauseShowcaseActive = true
+            osdVisible = false
+        }
+    }
+
+    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
+        menuScreensaverMinutes = settings.menuScreensaverMinutes,
+        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
+    )
+    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
+        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
+            delay(longPauseEscalationSec * 1_000L)
+            onEscalatePauseToScreensaver()
+        }
+    }
+
+    LaunchedEffect(isGlobalScreensaverActive) {
+        if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {
+            isPauseShowcaseActive = false
+            osdVisible = true
+            lastInteractionTick++
+        }
+        wasGlobalScreensaverActive = isGlobalScreensaverActive
     }
 
     val bottomControls = remember(
@@ -320,11 +374,32 @@ fun TvLivePlayerScreen(
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
-            .onPointerEvent(PointerEventType.Move) {
-                lastInteractionTick++
-                if (!osdVisible && playerState.errorMessage == null && activeModal == DesktopLivePlayerModal.NONE) {
-                    osdVisible = true
-                    osdRevealedByPointerMoveAtMs = System.currentTimeMillis()
+            .onPointerEvent(PointerEventType.Move) { pointerEvent ->
+                val pos = pointerEvent.changes.firstOrNull()?.position
+                val significantMove = if (pos == null) {
+                    true
+                } else {
+                    val prev = lastPointerPos
+                    if (prev == null) {
+                        lastPointerPos = pos
+                        false
+                    } else if (ScreensaverEngine.isPointerMovementWake(pos.x - prev.x, pos.y - prev.y)) {
+                        lastPointerPos = pos
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (significantMove) {
+                    lastInteractionTick++
+                    if (isPauseShowcaseActive) {
+                        isPauseShowcaseActive = false
+                        osdVisible = true
+                        osdRevealedByPointerMoveAtMs = System.currentTimeMillis()
+                    } else if (!osdVisible && playerState.errorMessage == null && activeModal == DesktopLivePlayerModal.NONE) {
+                        osdVisible = true
+                        osdRevealedByPointerMoveAtMs = System.currentTimeMillis()
+                    }
                 }
             }
             .onPreviewKeyEvent { event ->
@@ -338,6 +413,19 @@ fun TvLivePlayerScreen(
                         return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
+                }
+
+                if (isPauseShowcaseActive) {
+                    isPauseShowcaseActive = false
+                    if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                        if (!playerState.isPlaying && !isCatchup && !canSeek) {
+                            controller.switchLiveSessionToLiveEdge()
+                        } else {
+                            controller.playerBackend.togglePlayPause()
+                        }
+                    }
+                    osdVisible = true
+                    return@onPreviewKeyEvent true
                 }
 
                 when (keyCode) {
@@ -420,7 +508,7 @@ fun TvLivePlayerScreen(
 
         // 2. External / DVB Subtitles
         val subtitleText = playerState.activeSubtitleText
-        if (!subtitleText.isNullOrBlank()) {
+        if (!subtitleText.isNullOrBlank() && !isPauseShowcaseActive) {
             val subFontSize = settings.subtitleFontSizeSp.coerceIn(18, 42)
             val subPadH = settings.subtitlePaddingDp.coerceIn(6, 28).dp
             val subPadV = (settings.subtitlePaddingDp / 2).coerceIn(4, 16).dp
@@ -524,7 +612,7 @@ fun TvLivePlayerScreen(
         }
 
         // 4. Bottom-Gradient Desktop Live TV OSD
-        if (osdVisible && playerState.errorMessage == null) {
+        if (osdVisible && !isPauseShowcaseActive && playerState.errorMessage == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -806,6 +894,35 @@ fun TvLivePlayerScreen(
                     }
                 }
             }
+        }
+
+        // 4b. Desktop Live TV Pause Showcase (Channel + EPG details on pause inactivity)
+        AnimatedVisibility(
+            visible = isPauseShowcaseActive && !isGlobalScreensaverActive && playerState.errorMessage == null && activeModal == DesktopLivePlayerModal.NONE,
+            enter = fadeIn(animationSpec = tween(durationMillis = 450)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            DesktopLivePauseShowcaseOverlay(
+                controller = controller,
+                channel = channel,
+                isCatchup = isCatchup,
+                canSeek = canSeek,
+                currentProgram = currentLiveProg,
+                nextProgram = nextProg,
+                playerState = playerState,
+                showClock = settings.screensaverShowClock,
+                onResumePlayback = {
+                    lastInteractionTick++
+                    isPauseShowcaseActive = false
+                    osdVisible = true
+                    if (!playerState.isPlaying && !isCatchup && !canSeek) {
+                        controller.switchLiveSessionToLiveEdge()
+                    } else {
+                        controller.playerBackend.togglePlayPause()
+                    }
+                }
+            )
         }
 
         // 5. In-Player Channels & Mini-EPG Overlay

@@ -395,6 +395,12 @@ data class KelpAppSettings(
     val autoSelectBestStreamEnabled: Boolean = false,
     // Paměť a cache
     val imageMemoryCacheProfile: String = "standard",   // "low", "standard", "high"
+    // Spořič obrazovky (Android TV & Desktop)
+    val menuScreensaverMinutes: Int = 3,                 // 0 = off, 1, 3, 5, 10, 15
+    val screensaverSlideIntervalSeconds: Int = 8,        // 5, 8, 12, 15, 20
+    val playerPauseScreensaverSeconds: Int = 15,         // 0 = off, 10, 15, 30, 60
+    val screensaverShowClock: Boolean = true,
+    val screensaverShowMediaInfo: Boolean = true,
     // Profily
     val profileStartupPromptMode: String = PROFILE_STARTUP_PROMPT_MULTI, // "multi_only", "always", "never"
     // Sync metadata timestamp pro sdílená nastavení

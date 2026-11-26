@@ -2,6 +2,8 @@ package page.kelp
 
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +17,7 @@ import page.kelp.core.platform.AndroidAppContextHolder
 import page.kelp.core.platform.PlatformRuntimeHints
 import page.kelp.core.storage.AndroidSqlDriverContext
 import page.kelp.tv.KelpTvRootApp
+import page.kelp.tv.TvScreensaverActivityTracker
 import page.kelp.ui.KelpAppController
 
 /**
@@ -47,5 +50,35 @@ class MainActivity : ComponentActivity() {
 
             KelpTvRootApp(controller = controller)
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        TvScreensaverActivityTracker.notifyInteraction()
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        TvScreensaverActivityTracker.notifyInteraction()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        TvScreensaverActivityTracker.notifyInteraction()
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        TvScreensaverActivityTracker.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        TvScreensaverActivityTracker.onActivityResumed(true)
+    }
+
+    override fun onPause() {
+        TvScreensaverActivityTracker.onActivityResumed(false)
+        super.onPause()
     }
 }

@@ -82,6 +82,11 @@ fun KelpTvRootApp(
     var remoteOpenToast by remember { mutableStateOf<String?>(null) }
     var profileOverlayMode by remember { mutableStateOf<String?>(null) } // "picker" or "manage"
     var pendingPinGate by remember { mutableStateOf<TvRootPinGate?>(null) }
+    var isMenuScreensaverActive by remember { mutableStateOf(false) }
+
+    val lastActivityTick by TvScreensaverActivityTracker.lastInteractionTick.collectAsState()
+    val hasActivityWindowFocus by TvScreensaverActivityTracker.hasActivityWindowFocus.collectAsState()
+    val isActivityResumed by TvScreensaverActivityTracker.isActivityResumed.collectAsState()
 
     fun openParentalProtected(action: () -> Unit) {
         if (controller.requiresParentalPinForProtectedAction()) {
@@ -121,6 +126,7 @@ fun KelpTvRootApp(
 
     LaunchedEffect(incomingRemoteOpen) {
         val cmd = incomingRemoteOpen ?: return@LaunchedEffect
+        isMenuScreensaverActive = false
         controller.syncCoordinator.consumeIncomingRemoteOpen()
         if (activeStream != null) {
             controller.stopPlaybackAndSaveProgress()
@@ -141,7 +147,31 @@ fun KelpTvRootApp(
     }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
-    val isMainChromeActive = activeStream == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null
+    val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive
+
+    // Dismiss active screensaver when app moves to background
+    LaunchedEffect(isActivityResumed) {
+        if (!isActivityResumed) {
+            isMenuScreensaverActive = false
+        }
+    }
+
+    // Automatic ambient menu screensaver after configured inactivity timeout
+    val canAutoStartMenuScreensaver = settings.menuScreensaverMinutes > 0 &&
+        !showOnboarding &&
+        !isMenuScreensaverActive &&
+        activeStream == null &&
+        activeLiveSession == null &&
+        !isStreamDialogOpen &&
+        pendingPinGate == null &&
+        hasActivityWindowFocus &&
+        isActivityResumed
+    LaunchedEffect(canAutoStartMenuScreensaver, settings.menuScreensaverMinutes, lastActivityTick) {
+        if (canAutoStartMenuScreensaver) {
+            delay(settings.menuScreensaverMinutes.coerceIn(1, 60) * 60_000L)
+            isMenuScreensaverActive = true
+        }
+    }
 
     // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
     BoxWithConstraints(
@@ -305,6 +335,9 @@ fun KelpTvRootApp(
                                     controller.refreshProfileStats()
                                     profileOverlayMode = "manage"
                                 }
+                            },
+                            onPreviewScreensaver = {
+                                isMenuScreensaverActive = true
                             }
                         )
                     }
@@ -323,12 +356,16 @@ fun KelpTvRootApp(
                 if (activeLiveSession != null) {
                     TvLivePlayerScreen(
                         controller = controller,
-                        session = activeLiveSession!!
+                        session = activeLiveSession!!,
+                        isGlobalScreensaverActive = isMenuScreensaverActive,
+                        onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
                     )
                 } else if (activeStream != null) {
                     TvPlayerScreen(
                         controller = controller,
-                        stream = activeStream!!
+                        stream = activeStream!!,
+                        isGlobalScreensaverActive = isMenuScreensaverActive,
+                        onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
                     )
                 }
 
@@ -353,6 +390,17 @@ fun KelpTvRootApp(
                         onVerifyPin = gate.verify,
                         onSuccess = gate.onUnlocked,
                         onDismiss = { pendingPinGate = null }
+                    )
+                }
+
+                // 6. Full-screen Ambient Menu Screensaver (isolated OS Dialog = zero focus leak)
+                if (isMenuScreensaverActive) {
+                    TvMenuScreensaverDialog(
+                        controller = controller,
+                        onDismiss = {
+                            isMenuScreensaverActive = false
+                            TvScreensaverActivityTracker.notifyInteraction()
+                        }
                     )
                 }
 

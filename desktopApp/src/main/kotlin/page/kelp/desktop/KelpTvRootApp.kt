@@ -1,5 +1,9 @@
 package page.kelp.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -12,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -28,6 +34,9 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +50,7 @@ import page.kelp.core.model.MediaType
 import page.kelp.core.model.PinVerifyResult
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.LocalUiScaleDiagnostics
+import page.kelp.ui.ScreensaverEngine
 import page.kelp.ui.UiScaleCalculator
 import kotlin.math.roundToInt
 
@@ -59,7 +69,8 @@ private data class DesktopRootPinGate(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun KelpTvRootApp(
-    controller: KelpAppController
+    controller: KelpAppController,
+    isWindowMinimized: Boolean = false
 ) {
     val backDispatcher = remember { DesktopBackDispatcher() }
     val detailState by controller.detailState.collectAsState()
@@ -87,6 +98,8 @@ fun KelpTvRootApp(
     var zoomToastMessage by remember { mutableStateOf<String?>(null) }
     var profileOverlayMode by remember { mutableStateOf<String?>(null) } // "picker" or "manage"
     var pendingPinGate by remember { mutableStateOf<DesktopRootPinGate?>(null) }
+    var lastActivityTick by remember { mutableLongStateOf(0L) }
+    var isMenuScreensaverActive by remember { mutableStateOf(false) }
 
     fun openParentalProtected(action: () -> Unit) {
         if (controller.requiresParentalPinForProtectedAction()) {
@@ -126,6 +139,7 @@ fun KelpTvRootApp(
 
     LaunchedEffect(incomingRemoteOpen) {
         val cmd = incomingRemoteOpen ?: return@LaunchedEffect
+        isMenuScreensaverActive = false
         controller.syncCoordinator.consumeIncomingRemoteOpen()
         if (activeStream != null) {
             controller.stopPlaybackAndSaveProgress()
@@ -148,7 +162,32 @@ fun KelpTvRootApp(
 
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
-    val isMainChromeActive = activeStream == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null
+    val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive
+
+    LaunchedEffect(isWindowMinimized) {
+        if (isWindowMinimized) {
+            isMenuScreensaverActive = false
+        } else {
+            lastActivityTick++
+        }
+    }
+
+    val canAutoStartMenuScreensaver = settings.menuScreensaverMinutes > 0 &&
+        !showOnboarding &&
+        !isMenuScreensaverActive &&
+        !isWindowMinimized &&
+        activeStream == null &&
+        activeLiveSession == null &&
+        !isStreamDialogOpen &&
+        pendingPinGate == null &&
+        DesktopScreensaverSuppressor.activeModalCount == 0
+
+    LaunchedEffect(canAutoStartMenuScreensaver, settings.menuScreensaverMinutes, lastActivityTick) {
+        if (canAutoStartMenuScreensaver) {
+            delay(settings.menuScreensaverMinutes.coerceIn(1, 60) * 60_000L)
+            isMenuScreensaverActive = true
+        }
+    }
 
     // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
     BoxWithConstraints(
@@ -217,7 +256,39 @@ fun KelpTvRootApp(
                         .fillMaxSize()
                         .background(TvPalette.Background)
                         .trackDesktopInputMode()
+                        .pointerInput(Unit) {
+                            var lastPointerPos: Offset? = null
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val pos = event.changes.firstOrNull()?.position
+                                    when (event.type) {
+                                        PointerEventType.Press, PointerEventType.Scroll -> {
+                                            lastActivityTick++
+                                        }
+                                        PointerEventType.Move -> {
+                                            if (pos != null) {
+                                                val prev = lastPointerPos
+                                                if (prev == null) {
+                                                    lastPointerPos = pos
+                                                } else if (ScreensaverEngine.isPointerMovementWake(pos.x - prev.x, pos.y - prev.y)) {
+                                                    lastPointerPos = pos
+                                                    lastActivityTick++
+                                                }
+                                            }
+                                        }
+                                        else -> {}
+                                    }
+                                }
+                            }
+                        }
                         .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                lastActivityTick++
+                            }
+                            if (isMenuScreensaverActive) {
+                                return@onPreviewKeyEvent false
+                            }
                             // Instant UI zoom shortcuts: Ctrl + '+', Ctrl + '-', Ctrl + '0' (Auto)
                             if (event.type == KeyEventType.KeyDown && (event.isCtrlPressed || event.isMetaPressed)) {
                                 when (event.key) {
@@ -367,6 +438,9 @@ fun KelpTvRootApp(
                                         controller.refreshProfileStats()
                                         profileOverlayMode = "manage"
                                     }
+                                },
+                                onPreviewScreensaver = {
+                                    isMenuScreensaverActive = true
                                 }
                             )
                         }
@@ -385,12 +459,16 @@ fun KelpTvRootApp(
                     if (activeLiveSession != null) {
                         TvLivePlayerScreen(
                             controller = controller,
-                            session = activeLiveSession!!
+                            session = activeLiveSession!!,
+                            isGlobalScreensaverActive = isMenuScreensaverActive,
+                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
                         )
                     } else if (activeStream != null) {
                         TvPlayerScreen(
                             controller = controller,
-                            stream = activeStream!!
+                            stream = activeStream!!,
+                            isGlobalScreensaverActive = isMenuScreensaverActive,
+                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
                         )
                     }
 
@@ -418,6 +496,22 @@ fun KelpTvRootApp(
                         )
                     }
                 }
+
+                    // 6. Full-screen Ambient Menu Screensaver overlay
+                    AnimatedVisibility(
+                        visible = isMenuScreensaverActive,
+                        enter = fadeIn(animationSpec = tween(durationMillis = 450)),
+                        exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        DesktopMenuScreensaverOverlay(
+                            controller = controller,
+                            onDismiss = {
+                                isMenuScreensaverActive = false
+                                lastActivityTick++
+                            }
+                        )
+                    }
 
                     // 4. Subtle non-focusable Zoom Feedback Toast (Ctrl +/-/0)
                     zoomToastMessage?.let { msg ->

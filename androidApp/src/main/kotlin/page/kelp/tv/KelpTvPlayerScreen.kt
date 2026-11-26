@@ -2,9 +2,12 @@ package page.kelp.tv
 
 import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -83,6 +86,7 @@ import page.kelp.core.player.PlatformVideoSurface
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.ScreensaverEngine
 
 private enum class TvPlayerModal {
     NONE,
@@ -129,7 +133,9 @@ private data class TvBottomControlItem(
 @Composable
 fun TvPlayerScreen(
     controller: KelpAppController,
-    stream: ResolvedStream
+    stream: ResolvedStream,
+    isGlobalScreensaverActive: Boolean = false,
+    onEscalatePauseToScreensaver: () -> Unit = {}
 ) {
     val s = LocalKelpStrings.current
     val playerState by controller.playerBackend.state.collectAsState()
@@ -166,6 +172,8 @@ fun TvPlayerScreen(
     }
 
     var osdVisible by remember { mutableStateOf(true) }
+    var isPauseShowcaseActive by remember(stream.id) { mutableStateOf(false) }
+    var wasGlobalScreensaverActive by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(TvPlayerModal.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
     var resizeMode by remember {
@@ -210,6 +218,7 @@ fun TvPlayerScreen(
         activeIntro != null &&
         activeIntro.endSeconds != null &&
         !isCurrentIntroDismissed &&
+        !isPauseShowcaseActive &&
         playerState.errorMessage == null &&
         activeModal == TvPlayerModal.NONE
 
@@ -273,8 +282,52 @@ fun TvPlayerScreen(
         }
     }
 
-    // Focus management when switching between hidden OSD, visible OSD, error state, Skip Intro, Up Next, and modal
-    LaunchedEffect(osdVisible, activeModal, playerState.errorMessage != null, showSkipIntroButton, showUpNextCard) {
+    // Pause Showcase (player screensaver) when paused and inactive: hides OSD & displays Clear Art + synopsis
+    val pauseScreensaverSec = settings.playerPauseScreensaverSeconds
+    val canEnterPauseShowcase = pauseScreensaverSec > 0 &&
+        !playerState.isPlaying &&
+        !playerState.isBuffering &&
+        !playerState.isCompleted &&
+        playerState.errorMessage == null &&
+        activeModal == TvPlayerModal.NONE &&
+        !showUpNextCard &&
+        !isGlobalScreensaverActive
+
+    LaunchedEffect(canEnterPauseShowcase, pauseScreensaverSec, lastInteractionTick) {
+        if (!canEnterPauseShowcase) {
+            isPauseShowcaseActive = false
+        } else {
+            delay(pauseScreensaverSec.coerceIn(5, 300) * 1_000L)
+            isPauseShowcaseActive = true
+            osdVisible = false
+            focusedBottomIndex = -1
+        }
+    }
+
+    // OLED protection: escalate a long-paused player into the ambient menu slideshow
+    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
+        menuScreensaverMinutes = settings.menuScreensaverMinutes,
+        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
+    )
+    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
+        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
+            delay(longPauseEscalationSec * 1_000L)
+            onEscalatePauseToScreensaver()
+        }
+    }
+
+    // Waking back from long-pause ambient screensaver restores paused OSD cleanly
+    LaunchedEffect(isGlobalScreensaverActive) {
+        if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {
+            isPauseShowcaseActive = false
+            osdVisible = true
+            lastInteractionTick++
+        }
+        wasGlobalScreensaverActive = isGlobalScreensaverActive
+    }
+
+    // Focus management when switching between hidden OSD, visible OSD, pause showcase, error state, Skip Intro, Up Next, and modal
+    LaunchedEffect(osdVisible, isPauseShowcaseActive, activeModal, playerState.errorMessage != null, showSkipIntroButton, showUpNextCard) {
         delay(40)
         when {
             playerState.errorMessage != null -> {
@@ -282,6 +335,10 @@ fun TvPlayerScreen(
             }
             activeModal != TvPlayerModal.NONE -> {
                 // Modal handles its own internal focus
+            }
+            isPauseShowcaseActive -> {
+                focusedBottomIndex = -1
+                runCatching { rootFocusRequester.requestFocus() }
             }
             showUpNextCard -> {
                 focusedBottomIndex = -1
@@ -441,6 +498,15 @@ fun TvPlayerScreen(
                     return@onPreviewKeyEvent false
                 }
 
+                if (isPauseShowcaseActive) {
+                    isPauseShowcaseActive = false
+                    if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+                        controller.playerBackend.togglePlayPause()
+                    }
+                    osdVisible = true
+                    return@onPreviewKeyEvent true
+                }
+
                 when (keyCode) {
                     KeyEvent.KEYCODE_BACK,
                     KeyEvent.KEYCODE_ESCAPE -> {
@@ -509,7 +575,7 @@ fun TvPlayerScreen(
 
         // 2. External Subtitle Overlay (for custom parsed cues)
         val subtitleText = playerState.activeSubtitleText
-        if (!subtitleText.isNullOrBlank()) {
+        if (!subtitleText.isNullOrBlank() && !isPauseShowcaseActive) {
             val subFontSize = settings.subtitleFontSizeSp.coerceIn(18, 42)
             val subPadH = settings.subtitlePaddingDp.coerceIn(6, 28).dp
             val subPadV = (settings.subtitlePaddingDp / 2).coerceIn(4, 16).dp
@@ -630,7 +696,7 @@ fun TvPlayerScreen(
         }
 
         // 4. Bottom-Gradient OSD (Inspired by Reference + Half-Peeking Bottom Controls Drawer)
-        if (osdVisible && playerState.errorMessage == null) {
+        if (osdVisible && !isPauseShowcaseActive && playerState.errorMessage == null) {
             val drawerSlideOffset by animateDpAsState(
                 targetValue = if (isBottomRowFocused) 0.dp else 22.dp,
                 animationSpec = tween(durationMillis = 220),
@@ -1216,6 +1282,26 @@ fun TvPlayerScreen(
                     }
                 }
             }
+        }
+
+        // 4b. Cinematic Pause Showcase (Clear Art + Synopsis + Technical Details on pause inactivity)
+        AnimatedVisibility(
+            visible = isPauseShowcaseActive && !isGlobalScreensaverActive && playerState.errorMessage == null && activeModal == TvPlayerModal.NONE,
+            enter = fadeIn(animationSpec = tween(durationMillis = 450)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            TvVodPauseShowcaseOverlay(
+                controller = controller,
+                stream = stream,
+                playerState = playerState,
+                selectedMedia = selectedMedia,
+                detail = detail,
+                currentSeason = currentSeason,
+                currentEpisode = currentEpisode,
+                currentEpisodeObj = currentEpisodeObj,
+                showClock = settings.screensaverShowClock
+            )
         }
 
         // 5. Modal Overlay for Audio, Subtitles, Episodes, and Player Options

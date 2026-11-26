@@ -2,9 +2,12 @@ package page.kelp.tv
 
 import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -88,6 +91,7 @@ import page.kelp.ui.KelpIconType
 import page.kelp.ui.LivePlaybackMode
 import page.kelp.ui.LivePlaybackSession
 import page.kelp.ui.LiveTvViewState
+import page.kelp.ui.ScreensaverEngine
 import kotlin.math.abs
 
 private enum class TvLivePlayerModal {
@@ -129,7 +133,9 @@ private data class TvLiveModalEntry(
 @Composable
 fun TvLivePlayerScreen(
     controller: KelpAppController,
-    session: LivePlaybackSession
+    session: LivePlaybackSession,
+    isGlobalScreensaverActive: Boolean = false,
+    onEscalatePauseToScreensaver: () -> Unit = {}
 ) {
     val s = LocalKelpStrings.current
     val playerState by controller.playerBackend.state.collectAsState()
@@ -155,6 +161,8 @@ fun TvLivePlayerScreen(
     }
 
     var osdVisible by remember { mutableStateOf(true) }
+    var isPauseShowcaseActive by remember(channel.id, isCatchup) { mutableStateOf(false) }
+    var wasGlobalScreensaverActive by remember { mutableStateOf(false) }
     var activeModal by remember { mutableStateOf(TvLivePlayerModal.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
     var numericDialBuffer by remember { mutableStateOf("") }
@@ -200,6 +208,48 @@ fun TvLivePlayerScreen(
             osdVisible = false
             focusedBottomIndex = -1
         }
+    }
+
+    // Live TV Pause Showcase when paused (DVR / Timeshift / Archive) and inactive
+    val pauseScreensaverSec = settings.playerPauseScreensaverSeconds
+    val canEnterPauseShowcase = pauseScreensaverSec > 0 &&
+        !playerState.isPlaying &&
+        !playerState.isBuffering &&
+        !playerState.isReconnecting &&
+        playerState.errorMessage == null &&
+        activeModal == TvLivePlayerModal.NONE &&
+        numericDialBuffer.isEmpty() &&
+        !isGlobalScreensaverActive
+
+    LaunchedEffect(canEnterPauseShowcase, pauseScreensaverSec, lastInteractionTick) {
+        if (!canEnterPauseShowcase) {
+            isPauseShowcaseActive = false
+        } else {
+            delay(pauseScreensaverSec.coerceIn(5, 300) * 1_000L)
+            isPauseShowcaseActive = true
+            osdVisible = false
+            focusedBottomIndex = -1
+        }
+    }
+
+    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
+        menuScreensaverMinutes = settings.menuScreensaverMinutes,
+        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
+    )
+    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
+        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
+            delay(longPauseEscalationSec * 1_000L)
+            onEscalatePauseToScreensaver()
+        }
+    }
+
+    LaunchedEffect(isGlobalScreensaverActive) {
+        if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {
+            isPauseShowcaseActive = false
+            osdVisible = true
+            lastInteractionTick++
+        }
+        wasGlobalScreensaverActive = isGlobalScreensaverActive
     }
 
     val bottomControls = remember(
@@ -339,8 +389,8 @@ fun TvLivePlayerScreen(
         List(bottomControls.size) { FocusRequester() }
     }
 
-    // Focus management when switching between hidden OSD, visible OSD, error, and modals
-    LaunchedEffect(osdVisible, activeModal, playerState.errorMessage != null, canSeek, bottomControls.size) {
+    // Focus management when switching between hidden OSD, visible OSD, pause showcase, error, and modals
+    LaunchedEffect(osdVisible, isPauseShowcaseActive, activeModal, playerState.errorMessage != null, canSeek, bottomControls.size) {
         delay(40)
         when {
             playerState.errorMessage != null -> {
@@ -348,6 +398,10 @@ fun TvLivePlayerScreen(
             }
             activeModal != TvLivePlayerModal.NONE -> {
                 // Modal / Dialog manages its own focus
+            }
+            isPauseShowcaseActive -> {
+                focusedBottomIndex = -1
+                runCatching { rootFocusRequester.requestFocus() }
             }
             osdVisible -> {
                 if (canSeek) {
@@ -383,6 +437,19 @@ fun TvLivePlayerScreen(
                         return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
+                }
+
+                if (isPauseShowcaseActive) {
+                    isPauseShowcaseActive = false
+                    if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+                        if (!playerState.isPlaying && !isCatchup && !canSeek) {
+                            controller.switchLiveSessionToLiveEdge()
+                        } else {
+                            controller.playerBackend.togglePlayPause()
+                        }
+                    }
+                    osdVisible = true
+                    return@onPreviewKeyEvent true
                 }
 
                 // Numeric keypad channel zapping (0..9)
@@ -501,7 +568,7 @@ fun TvLivePlayerScreen(
 
         // 2. External / DVB Subtitles
         val subtitleText = playerState.activeSubtitleText
-        if (!subtitleText.isNullOrBlank()) {
+        if (!subtitleText.isNullOrBlank() && !isPauseShowcaseActive) {
             val subFontSize = settings.subtitleFontSizeSp.coerceIn(18, 42)
             val subPadH = settings.subtitlePaddingDp.coerceIn(6, 28).dp
             val subPadV = (settings.subtitlePaddingDp / 2).coerceIn(4, 16).dp
@@ -687,7 +754,7 @@ fun TvLivePlayerScreen(
         }
 
         // 5. Bottom-Gradient Live TV OSD
-        if (osdVisible && playerState.errorMessage == null) {
+        if (osdVisible && !isPauseShowcaseActive && playerState.errorMessage == null) {
             val isBottomFocused = focusedBottomIndex >= 0 || !canSeek
             val drawerSlideOffset by animateDpAsState(
                 targetValue = if (isBottomFocused) 0.dp else 18.dp,
@@ -1102,6 +1169,25 @@ fun TvLivePlayerScreen(
                     }
                 }
             }
+        }
+
+        // 5b. Live TV Pause Showcase (Channel + EPG details on pause inactivity)
+        AnimatedVisibility(
+            visible = isPauseShowcaseActive && !isGlobalScreensaverActive && playerState.errorMessage == null && activeModal == TvLivePlayerModal.NONE,
+            enter = fadeIn(animationSpec = tween(durationMillis = 450)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            TvLivePauseShowcaseOverlay(
+                controller = controller,
+                channel = channel,
+                isCatchup = isCatchup,
+                canSeek = canSeek,
+                currentProgram = currentLiveProg,
+                nextProgram = nextProg,
+                playerState = playerState,
+                showClock = settings.screensaverShowClock
+            )
         }
 
         // 6. In-Player Channels & Mini-EPG Side Sheet Overlay (OS Dialog = 100% trapped focus)

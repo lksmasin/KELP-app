@@ -1495,4 +1495,28 @@ interface KelpStrings {
     val liveTvErrorBackToGuide: String
     val pipPrevChannel: String
     val pipNextChannel: String
+
+    // =========================================================================
+    // 11. Screensaver (Android TV & Desktop)
+    // =========================================================================
+    val settingsSectionScreensaver: String
+    val settingsScreensaverMenuDelayTitle: String
+    val settingsScreensaverMenuDelayDesc: String
+    val settingsScreensaverSlideIntervalTitle: String
+    val settingsScreensaverSlideIntervalDesc: String
+    val settingsScreensaverPlayerPauseTitle: String
+    val settingsScreensaverPlayerPauseDesc: String
+    val settingsScreensaverShowClockTitle: String
+    val settingsScreensaverShowClockDesc: String
+    val settingsScreensaverShowInfoTitle: String
+    val settingsScreensaverShowInfoDesc: String
+    val settingsScreensaverPreviewTitle: String
+    val settingsScreensaverPreviewDesc: String
+    val settingsScreensaverPreviewAction: String
+    fun screensaverMinutesOption(minutes: Int): String
+    fun screensaverSecondsOption(seconds: Int): String
+    val screensaverPausedBadge: String
+    fun screensaverRemainingTime(durationLabel: String): String
+    fun screensaverEndsAt(clock: String): String
+    val screensaverUnderMinute: String
 }

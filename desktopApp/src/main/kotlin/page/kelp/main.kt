@@ -73,6 +73,9 @@ fun main() = application {
                 controller.dispose()
             }
         }
-        KelpTvRootApp(controller = controller)
+        KelpTvRootApp(
+            controller = controller,
+            isWindowMinimized = windowState.isMinimized
+        )
     }
 }

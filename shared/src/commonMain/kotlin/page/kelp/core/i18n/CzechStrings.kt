@@ -1633,4 +1633,29 @@ object CzechStrings : KelpStrings {
     override val liveTvErrorBackToGuide = "Zpět do průvodce"
     override val pipPrevChannel = "Předchozí kanál"
     override val pipNextChannel = "Další kanál"
+
+    override val settingsSectionScreensaver = "Spořič obrazovky"
+    override val settingsScreensaverMenuDelayTitle = "Spořič v menu (nečinnost)"
+    override val settingsScreensaverMenuDelayDesc = "Při nečinnosti v menu promítá přes celou obrazovku náhodné filmy a seriály"
+    override val settingsScreensaverSlideIntervalTitle = "Interval střídání snímků"
+    override val settingsScreensaverSlideIntervalDesc = "Jak dlouho zůstane zobrazen jeden film nebo seriál ve spořiči menu"
+    override val settingsScreensaverPlayerPauseTitle = "Spořič v přehrávači při pauze"
+    override val settingsScreensaverPlayerPauseDesc = "Při nečinnosti v pauze skryje ovládání a zobrazí Clear Art s popiskem a detaily"
+    override val settingsScreensaverShowClockTitle = "Zobrazovat hodiny na spořiči"
+    override val settingsScreensaverShowClockDesc = "V pravém horním rohu vedle loga KELP zobrazí aktuální čas"
+    override val settingsScreensaverShowInfoTitle = "Zobrazovat název a detaily v menu"
+    override val settingsScreensaverShowInfoDesc = "Ve spořiči menu zobrazí Clear Art nebo název a metadata promítaného titulu"
+    override val settingsScreensaverPreviewTitle = "Spustit náhled spořiče"
+    override val settingsScreensaverPreviewDesc = "Okamžitě zobrazí celoobrazovkový spořič menu bez čekání"
+    override val settingsScreensaverPreviewAction = "Náhled"
+    override fun screensaverMinutesOption(minutes: Int) = "$minutes min"
+    override fun screensaverSecondsOption(seconds: Int) = "$seconds s"
+    override val screensaverPausedBadge = "POZASTAVENO"
+    override fun screensaverRemainingTime(durationLabel: String) = "Zbývá $durationLabel"
+    override fun screensaverEndsAt(clock: String): String {
+        val hour = clock.substringBefore(':').toIntOrNull()
+        val prep = if (hour in listOf(2, 3, 4, 12, 13, 14, 20, 21, 22, 23)) "ve" else "v"
+        return "Konec $prep $clock"
+    }
+    override val screensaverUnderMinute = "< 1 min"
 }
