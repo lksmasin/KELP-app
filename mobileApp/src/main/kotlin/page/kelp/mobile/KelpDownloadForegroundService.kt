@@ -144,7 +144,7 @@ class KelpDownloadForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openPi)
@@ -175,6 +175,16 @@ class KelpDownloadForegroundService : Service() {
     private fun stopSelfSafely() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6-hour quota on dataSync foreground services; pause gracefully instead of crashing.
+        MobileAppHolder.getControllerOrNull()?.let { ctrl ->
+            ctrl.offlineDownloads.value
+                .filter { it.isActive }
+                .forEach { ctrl.offlineManager.pauseDownload(it.id) }
+        }
+        stopSelfSafely()
     }
 
     override fun onDestroy() {

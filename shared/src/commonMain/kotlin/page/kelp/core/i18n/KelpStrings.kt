@@ -655,13 +655,14 @@ interface KelpStrings {
     val playerErrInvalidAddress: String
     val playerErrResolveStreamCheckSettings: String
     val playerErrResolveValidUrl: String
+    val playerErrMissingLibmpvLinux: String
+    val playerErrMissingLibmpvWindows: String
     fun playerAudioTrackFallback(index: Int): String
     fun playerTrackFallback(index: Int): String
     fun playerSubtitleTrackFallback(index: Int): String
     val playerOriginalAudioTrack: String
-    val discordPlaying: String
-    val discordPaused: String
-    fun discordMovieYear(year: String): String
+    fun playerVolumeLabel(percent: Int): String
+    val playerMutedLabel: String
 
     // =========================================================================
     // 10. Settings (All Categories)
@@ -1262,11 +1263,6 @@ interface KelpStrings {
     val qrLegacyKeyGenerated: String
     fun qrLegacySuccess(profiles: Int, addons: Int): String
     val qrLegacyError: String
-    val traktGeneratingCode: String
-    fun traktEnterCode(userCode: String, url: String): String
-    val traktApiError: String
-    fun traktExportedCount(count: Int): String
-    val traktImported: String
     val localStorageName: String
     val localStorageDesc: String
     val webDavDesc: String
@@ -1330,6 +1326,10 @@ interface KelpStrings {
     val settingsDesktopRenderResTitle: String
     val settingsDesktopRenderRes720: String
     val settingsDesktopRenderRes1080: String
+    val settingsDesktopRenderRes1440: String
+    val settingsDesktopRenderRes2160: String
+    val settingsAllowInsecureTlsTitle: String
+    val settingsAllowInsecureTlsDesc: String
     val settingsDeinterlaceTitle: String
     val settingsBufferProfileTitle: String
     val settingsBufferLow: String
@@ -1415,8 +1415,6 @@ interface KelpStrings {
     val settingsOptimizeAction: String
     val settingsVerifyAction: String
 
-    val settingsDiscordRpcTitle: String
-    val settingsDiscordRpcDesc: String
     val settingsResetDefaultsTitle: String
     val settingsResetDefaultsDesc: String
     val settingsResetDefaultsDoneToast: String
@@ -1519,4 +1517,59 @@ interface KelpStrings {
     fun screensaverRemainingTime(durationLabel: String): String
     fun screensaverEndsAt(clock: String): String
     val screensaverUnderMinute: String
+
+    // =========================================================================
+    // 12. Release 7 Beta: Updates, Extended Discovery, External Player & Diagnostics
+    // =========================================================================
+    val homeRowUpcomingMovies: String
+    val homeRowOfflineReady: String
+    val homeRowActionAdventure: String
+    val homeRowSciFiFantasy: String
+    val homeRowComedy: String
+    val homeRowFamilyAnimation: String
+    val homeRowCrimeThriller: String
+    val homeRowDrama: String
+    val homeRowGenreAll: String
+    fun homeGenreResultsTitle(genreLabel: String): String
+    val homeGenreLoading: String
+    fun homeAddonCatalogTitle(addonName: String, catalogName: String): String
+
+    val externalPlayerMenuTitle: String
+    val externalPlayerPlayInKelp: String
+    val externalPlayerOpenChooser: String
+    fun externalPlayerOpenWith(playerName: String): String
+    val externalPlayerErrorRescue: String
+    fun externalPlayerLaunching(playerName: String): String
+    val externalPlayerNoneFound: String
+    val streamLongPressExternalHintTv: String
+    val streamLongPressExternalHintDesktop: String
+
+    val settingsSectionUpdates: String
+    val settingsUpdateChannelTitle: String
+    val settingsUpdateChannelBeta: String
+    val settingsUpdateChannelStable: String
+    val settingsAutoCheckUpdatesTitle: String
+    val settingsAutoCheckUpdatesDesc: String
+    val settingsCheckUpdatesNow: String
+    val updateChecking: String
+    val updateUpToDate: String
+    fun updateAvailableTitle(version: String): String
+    fun updateAvailableBanner(version: String): String
+    val updateDownloadAndInstall: String
+    fun updateDownloadingProgress(percent: Int): String
+    val updateInstallNow: String
+    val updateOpenReleasePage: String
+    val updateLater: String
+    val updateChangelogTitle: String
+    fun updateErrorMessage(detail: String): String
+
+    val settingsExportDiagnosticsTitle: String
+    val settingsExportDiagnosticsDesc: String
+    val settingsExportDiagnosticsAction: String
+    fun diagnosticsExportedToast(path: String): String
+    val diagnosticsExportFailedToast: String
+    val crashDialogTitle: String
+    fun crashDialogBody(exceptionType: String): String
+    val crashDialogExport: String
+    val crashDialogDismiss: String
 }

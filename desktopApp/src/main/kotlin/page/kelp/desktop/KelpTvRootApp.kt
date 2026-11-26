@@ -4,12 +4,19 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -48,7 +55,10 @@ import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.PinVerifyResult
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.KelpIcon
+import page.kelp.ui.KelpIconType
 import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.ScreensaverEngine
 import page.kelp.ui.UiScaleCalculator
@@ -70,7 +80,8 @@ private data class DesktopRootPinGate(
 @Composable
 fun KelpTvRootApp(
     controller: KelpAppController,
-    isWindowMinimized: Boolean = false
+    isWindowMinimized: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
 ) {
     val backDispatcher = remember { DesktopBackDispatcher() }
     val detailState by controller.detailState.collectAsState()
@@ -91,11 +102,24 @@ fun KelpTvRootApp(
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
     val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
+    val pendingCrashReport by controller.pendingCrashReport.collectAsState()
+    val updateState by controller.updateState.collectAsState()
+    val updateBannerDismissed by controller.updateBannerDismissed.collectAsState()
+    val libraryStatusMessage by controller.libraryStatusMessage.collectAsState()
+
+    SuppressDesktopScreensaverWhileActive(active = pendingCrashReport != null)
 
     val displayProbe = remember { DesktopDisplayScale.probe() }
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     var zoomToastMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(libraryStatusMessage) {
+        val msg = libraryStatusMessage ?: return@LaunchedEffect
+        zoomToastMessage = msg
+        delay(2600L)
+        controller.clearLibraryStatusMessage()
+    }
     var profileOverlayMode by remember { mutableStateOf<String?>(null) } // "picker" or "manage"
     var pendingPinGate by remember { mutableStateOf<DesktopRootPinGate?>(null) }
     var lastActivityTick by remember { mutableLongStateOf(0L) }
@@ -468,7 +492,8 @@ fun KelpTvRootApp(
                             controller = controller,
                             stream = activeStream!!,
                             isGlobalScreensaverActive = isMenuScreensaverActive,
-                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
+                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true },
+                            onToggleFullscreen = onToggleFullscreen
                         )
                     }
 
@@ -513,8 +538,72 @@ fun KelpTvRootApp(
                         )
                     }
 
-                    // 4. Subtle non-focusable Zoom Feedback Toast (Ctrl +/-/0)
-                    zoomToastMessage?.let { msg ->
+                    // 7. Startup Crash Reporter Dialog (beta testing recovery)
+                    pendingCrashReport?.let { crash ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.78f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 520.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF101010))
+                                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)), RoundedCornerShape(12.dp))
+                                    .padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    KelpIcon(KelpIconType.WARNING, color = Color.White, size = 20.dp)
+                                    Text(
+                                        text = currentStrings.crashDialogTitle,
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = currentStrings.crashDialogBody(crash.exceptionType),
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                                ) {
+                                    TvMonochromeActionButton(
+                                        label = currentStrings.crashDialogDismiss,
+                                        icon = KelpIconType.CLOSE,
+                                        onClick = { controller.dismissPendingCrashReport() }
+                                    )
+                                    TvMonochromeActionButton(
+                                        label = currentStrings.crashDialogExport,
+                                        icon = KelpIconType.FILE_JSON,
+                                        onClick = { controller.exportDiagnosticsReport() }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 8. Subtle non-focusable Zoom / Status Feedback Toast & Update Available Banner
+                    val availableVersion = updateState.availableRelease?.versionName.orEmpty()
+                    val showUpdateBanner = zoomToastMessage == null &&
+                        updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
+                        availableVersion.isNotBlank() &&
+                        !updateBannerDismissed &&
+                        activeStream == null &&
+                        activeLiveSession == null &&
+                        !showOnboarding
+
+                    if (zoomToastMessage != null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -525,11 +614,45 @@ fun KelpTvRootApp(
                                 .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = msg,
+                                text = zoomToastMessage!!,
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    } else if (showUpdateBanner) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 20.dp, end = 28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xF0141414))
+                                .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    controller.dismissUpdateBanner()
+                                    openParentalProtected {
+                                        activeTvTab = TvSectionTab.SETTINGS
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            KelpIcon(KelpIconType.DOWNLOAD, color = Color.White, size = 14.dp)
+                            Text(
+                                text = "${currentStrings.updateAvailableBanner(availableVersion)}  •  ${currentStrings.settingsTitle}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { controller.dismissUpdateBanner() }
+                                    .padding(4.dp)
+                            ) {
+                                KelpIcon(KelpIconType.CLOSE, color = Color.White.copy(alpha = 0.7f), size = 12.dp)
+                            }
                         }
                     }
                 }

@@ -1721,6 +1721,12 @@ fun TvStreamPickerOverlay(
     }
 
     var inspectedStream by remember(displayedStreams) { mutableStateOf(displayedStreams.firstOrNull()) }
+    var externalPlayerTargetStream by remember(pickerMode) { mutableStateOf<ResolvedStream?>(null) }
+
+    BackHandler(enabled = externalPlayerTargetStream != null) {
+        externalPlayerTargetStream = null
+    }
+    SuppressDesktopScreensaverWhileActive(active = externalPlayerTargetStream != null)
 
     val closeButtonFocusRequester = remember { FocusRequester() }
     val filterFocusRequesters = remember(visibleFilters.size) { List(visibleFilters.size) { FocusRequester() } }
@@ -2063,12 +2069,21 @@ fun TvStreamPickerOverlay(
                             isTopRecommended = isTopRecommended,
                             onInspected = { inspectedStream = stream },
                             onClick = { controller.onStreamSelectedInPicker(stream) },
+                            onLongClick = if (pickerMode == StreamPickerMode.PLAY) {
+                                { externalPlayerTargetStream = stream }
+                            } else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(if (index == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier)
                                 .onPreviewKeyEvent { event ->
                                     if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                     when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_MENU -> {
+                                            if (pickerMode == StreamPickerMode.PLAY) {
+                                                externalPlayerTargetStream = stream
+                                                true
+                                            } else false
+                                        }
                                         KeyEvent.KEYCODE_DPAD_UP -> {
                                             if (index == 0) {
                                                 runCatching { filterFocusRequesters[activeFilterIdx].requestFocus() }
@@ -2094,6 +2109,9 @@ fun TvStreamPickerOverlay(
                             add(strings.streamExtSubtitlesShort(current.externalSubtitles.size))
                         }
                         if (current.isVeryHighBitrate) add(strings.streamHighBitrateWarning)
+                        if (pickerMode == StreamPickerMode.PLAY) {
+                            add(strings.streamLongPressExternalHintDesktop)
+                        }
                     }.joinToString("  •  ")
 
                     Column(
@@ -2122,6 +2140,105 @@ fun TvStreamPickerOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // External Player Rescue Side Sheet (right-click, long-press, or Context Menu key in PLAY mode)
+        externalPlayerTargetStream?.let { targetStream ->
+            val installedPlayers = remember(targetStream.id) { controller.getInstalledExternalPlayers() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.68f)),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(420.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFF0E0E0E))
+                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)))
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = strings.externalPlayerMenuTitle,
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = targetStream.title,
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    ListItem(
+                        selected = false,
+                        onClick = {
+                            externalPlayerTargetStream = null
+                            controller.onStreamSelectedInPicker(targetStream)
+                        },
+                        leadingContent = { KelpIcon(KelpIconType.PLAY, color = LocalContentColor.current, size = 16.dp) },
+                        headlineContent = { Text(strings.externalPlayerPlayInKelp, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                        colors = tvMonochromeListItemColors(),
+                        scale = ListItemDefaults.scale(focusedScale = 1.0f)
+                    )
+
+                    installedPlayers.forEach { app ->
+                        ListItem(
+                            selected = false,
+                            onClick = {
+                                externalPlayerTargetStream = null
+                                controller.openStreamInExternalPlayer(
+                                    summary = currentDetail.summary,
+                                    stream = targetStream,
+                                    targetAppId = app.id,
+                                    season = currentDetail.selectedSeason,
+                                    episode = currentDetail.selectedEpisode
+                                )
+                            },
+                            leadingContent = { KelpIcon(KelpIconType.EXTERNAL_OPEN, color = LocalContentColor.current, size = 16.dp) },
+                            headlineContent = { Text(strings.externalPlayerOpenWith(app.displayName), fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = tvMonochromeListItemColors(),
+                            scale = ListItemDefaults.scale(focusedScale = 1.0f)
+                        )
+                    }
+
+                    ListItem(
+                        selected = false,
+                        onClick = {
+                            externalPlayerTargetStream = null
+                            controller.openStreamInExternalPlayer(
+                                summary = currentDetail.summary,
+                                stream = targetStream,
+                                targetAppId = null,
+                                season = currentDetail.selectedSeason,
+                                episode = currentDetail.selectedEpisode
+                            )
+                        },
+                        leadingContent = { KelpIcon(KelpIconType.EXTERNAL_OPEN, color = LocalContentColor.current, size = 16.dp) },
+                        headlineContent = { Text(strings.externalPlayerOpenChooser, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                        colors = tvMonochromeListItemColors(),
+                        scale = ListItemDefaults.scale(focusedScale = 1.0f)
+                    )
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TvMonochromeActionButton(
+                            label = strings.commonClose,
+                            icon = KelpIconType.CLOSE,
+                            onClick = { externalPlayerTargetStream = null }
+                        )
                     }
                 }
             }
@@ -2185,6 +2302,7 @@ private fun DesktopRichStreamCard(
     isTopRecommended: Boolean = false,
     onInspected: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val s = LocalKelpStrings.current
@@ -2238,6 +2356,7 @@ private fun DesktopRichStreamCard(
 
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         shape = ClickableSurfaceDefaults.shape(cardShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (isOfflinePinned) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.06f),
@@ -2396,7 +2515,7 @@ private fun DesktopRichStreamCard(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvMonochromeActionButton(
+internal fun TvMonochromeActionButton(
     label: String,
     icon: KelpIconType,
     onClick: () -> Unit,

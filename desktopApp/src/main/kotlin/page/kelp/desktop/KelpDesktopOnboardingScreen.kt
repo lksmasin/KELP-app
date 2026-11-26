@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -931,7 +932,10 @@ private fun DesktopOnboardingButton(
     ) {
         val fg = if (isActive) activeContent else idleContent
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 14.dp else 18.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .align(Alignment.Center)
+                .padding(horizontal = if (compact) 14.dp else 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {

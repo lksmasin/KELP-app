@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.session.MediaSession
+import page.kelp.core.diagnostics.installKelpCrashReporter
 import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.player.ExoPlayerSurfaceBackend
 
@@ -50,10 +51,6 @@ class MobileActivity : ComponentActivity() {
                     } else {
                         backend.togglePlayPause()
                     }
-                    updatePipParams(
-                        isPlaying = !backend.state.value.isPlaying,
-                        isNonSeekableLive = controller.activeLiveSession.value != null && !backend.state.value.canSeek
-                    )
                 }
                 ACTION_PIP_BACK_10 -> {
                     if (controller.activeLiveSession.value != null && !backend.state.value.canSeek) {
@@ -75,6 +72,7 @@ class MobileActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val controller = MobileAppHolder.getOrCreateController(this)
+        installKelpCrashReporter()
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -123,6 +121,9 @@ class MobileActivity : ComponentActivity() {
                     attachMediaSession(controller.playerBackend as? ExoPlayerSurfaceBackend)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
                     insetsController.show(WindowInsetsCompat.Type.systemBars())
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                     releaseMediaSession()
@@ -136,6 +137,8 @@ class MobileActivity : ComponentActivity() {
                         isPlaying = playerState.isPlaying,
                         isNonSeekableLive = activeLiveSession != null && !playerState.canSeek
                     )
+                } else {
+                    disablePipAutoEnter()
                 }
             }
 
@@ -245,6 +248,18 @@ class MobileActivity : ComponentActivity() {
     private fun updatePipParams(isPlaying: Boolean, isNonSeekableLive: Boolean = false) {
         runCatching {
             setPictureInPictureParams(buildPipParams(isPlaying, isNonSeekableLive))
+        }
+    }
+
+    private fun disablePipAutoEnter() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAutoEnterEnabled(false)
+                        .build()
+                )
+            }
         }
     }
 

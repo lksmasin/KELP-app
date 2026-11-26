@@ -1669,6 +1669,7 @@ fun TvStreamPickerOverlay(
     }
 
     var focusedStream by remember(displayedStreams) { mutableStateOf(displayedStreams.firstOrNull()) }
+    var externalPlayerTargetStream by remember(pickerMode) { mutableStateOf<ResolvedStream?>(null) }
 
     Dialog(
         onDismissRequest = { controller.closeStreamSelectModal() },
@@ -1971,12 +1972,25 @@ fun TvStreamPickerOverlay(
                                 isTopRecommended = isTopRecommended,
                                 onFocused = { focusedStream = stream },
                                 onClick = { controller.onStreamSelectedInPicker(stream) },
+                                onLongClick = if (pickerMode == StreamPickerMode.PLAY) {
+                                    { externalPlayerTargetStream = stream }
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (index == 0) Modifier.focusRequester(firstStreamFocusRequester) else Modifier)
                                     .onPreviewKeyEvent { event ->
                                         if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                         when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_MENU,
+                                            KeyEvent.KEYCODE_INFO,
+                                            KeyEvent.KEYCODE_BOOKMARK -> {
+                                                if (pickerMode == StreamPickerMode.PLAY) {
+                                                    externalPlayerTargetStream = stream
+                                                    true
+                                                } else false
+                                            }
                                             KeyEvent.KEYCODE_DPAD_UP -> {
                                                 if (index == 0) {
                                                     runCatching { filterFocusRequesters[activeFilterIdx].requestFocus() }
@@ -2005,6 +2019,9 @@ fun TvStreamPickerOverlay(
                             }
                             if (current.isVeryHighBitrate) add(s.streamHighBitrateWarning)
                             add(s.streamOkActionHint(if (isOff) s.detailPlayOffline else primaryActionText))
+                            if (pickerMode == StreamPickerMode.PLAY) {
+                                add(s.streamLongPressExternalHintTv)
+                            }
                             add(s.commonBackToClose)
                         }.joinToString("  •  ")
 
@@ -2036,6 +2053,62 @@ fun TvStreamPickerOverlay(
                     }
                 }
             }
+        }
+
+        externalPlayerTargetStream?.let { targetStream ->
+            val installedPlayers = remember(targetStream.id) { controller.getInstalledExternalPlayers() }
+            val sheetActions = buildList {
+                add(
+                    TvSheetAction(
+                        id = "play_kelp",
+                        title = s.externalPlayerPlayInKelp,
+                        icon = KelpIconType.PLAY
+                    ) {
+                        externalPlayerTargetStream = null
+                        controller.onStreamSelectedInPicker(targetStream)
+                    }
+                )
+                installedPlayers.forEach { app ->
+                    add(
+                        TvSheetAction(
+                            id = "ext_${app.id}",
+                            title = s.externalPlayerOpenWith(app.displayName),
+                            icon = KelpIconType.EXTERNAL_OPEN
+                        ) {
+                            externalPlayerTargetStream = null
+                            controller.openStreamInExternalPlayer(
+                                summary = currentDetail.summary,
+                                stream = targetStream,
+                                targetAppId = app.id,
+                                season = currentDetail.selectedSeason,
+                                episode = currentDetail.selectedEpisode
+                            )
+                        }
+                    )
+                }
+                add(
+                    TvSheetAction(
+                        id = "ext_chooser",
+                        title = s.externalPlayerOpenChooser,
+                        icon = KelpIconType.EXTERNAL_OPEN
+                    ) {
+                        externalPlayerTargetStream = null
+                        controller.openStreamInExternalPlayer(
+                            summary = currentDetail.summary,
+                            stream = targetStream,
+                            targetAppId = null,
+                            season = currentDetail.selectedSeason,
+                            episode = currentDetail.selectedEpisode
+                        )
+                    }
+                )
+            }
+            TvTrappedSideSheetDialog(
+                title = s.externalPlayerMenuTitle,
+                subtitle = targetStream.title,
+                actions = sheetActions,
+                onDismiss = { externalPlayerTargetStream = null }
+            )
         }
     }
 }
@@ -2097,6 +2170,7 @@ private fun TvRichStreamCard(
     isTopRecommended: Boolean = false,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val s = kelpStrings()
@@ -2156,6 +2230,7 @@ private fun TvRichStreamCard(
 
     Surface(
         onClick = onClick,
+        onLongClick = onLongClick,
         shape = ClickableSurfaceDefaults.shape(cardShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (isOfflinePinned) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.06f),

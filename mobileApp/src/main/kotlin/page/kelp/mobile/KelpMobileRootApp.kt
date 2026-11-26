@@ -8,13 +8,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +49,10 @@ import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedType
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.KelpIcon
+import page.kelp.ui.KelpIconType
 
 @Composable
 fun KelpMobileRootApp(
@@ -63,6 +74,10 @@ fun KelpMobileRootApp(
     val downloads by controller.offlineDownloads.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
     val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
+    val pendingCrashReport by controller.pendingCrashReport.collectAsState()
+    val updateState by controller.updateState.collectAsState()
+    val updateBannerDismissed by controller.updateBannerDismissed.collectAsState()
+    val libraryStatusMessage by controller.libraryStatusMessage.collectAsState()
 
     val context = LocalContext.current
     var activeTab by rememberSaveable { mutableStateOf(MobileNavTab.HOME) }
@@ -157,6 +172,11 @@ fun KelpMobileRootApp(
             delay(3_000L)
             globalToast = null
         }
+    }
+    LaunchedEffect(libraryStatusMessage) {
+        val msg = libraryStatusMessage ?: return@LaunchedEffect
+        globalToast = msg
+        controller.clearLibraryStatusMessage()
     }
 
     // Measure unscaled viewport in outer BoxWithConstraints BEFORE applying optional font scale override
@@ -384,6 +404,87 @@ fun KelpMobileRootApp(
                             },
                             onClose = { showQrScanner = false }
                         )
+                    }
+
+                    // 5b. Startup Crash Report recovery dialog (Beta testing)
+                    pendingCrashReport?.let { crash ->
+                        AlertDialog(
+                            onDismissRequest = { controller.dismissPendingCrashReport() },
+                            containerColor = Color(0xFF141414),
+                            titleContentColor = Color.White,
+                            textContentColor = Color.White.copy(alpha = 0.82f),
+                            title = {
+                                Text(
+                                    text = strings.crashDialogTitle,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = strings.crashDialogBody(crash.exceptionType),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { controller.exportDiagnosticsReport() }) {
+                                    Text(strings.crashDialogExport, color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { controller.dismissPendingCrashReport() }) {
+                                    Text(strings.crashDialogDismiss, color = Color.White.copy(alpha = 0.70f))
+                                }
+                            }
+                        )
+                    }
+
+                    // 5c. Subtle Update Available banner (tapping opens Settings -> App)
+                    if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
+                        !updateBannerDismissed &&
+                        !showOnboarding &&
+                        activeStream == null &&
+                        activeLiveSession == null &&
+                        settingsPage == null
+                    ) {
+                        val ver = updateState.availableRelease?.versionName.orEmpty()
+                        if (ver.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xF0141414))
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        controller.dismissUpdateBanner()
+                                        openParentalProtected { settingsPage = MobileSettingsPage.APP }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                KelpIcon(KelpIconType.DOWNLOAD, color = Color.White, size = 16.dp)
+                                Text(
+                                    text = strings.updateAvailableBanner(ver),
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { controller.dismissUpdateBanner() }
+                                        .padding(4.dp)
+                                ) {
+                                    KelpIcon(KelpIconType.CLOSE, color = Color.White.copy(alpha = 0.7f), size = 14.dp)
+                                }
+                            }
+                        }
                     }
 
                     // 6. Global Monochrome Toast

@@ -539,7 +539,10 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(timeoutMs)
                 .setReadTimeoutMs(timeoutMs)
-                .setUserAgent(safeHeaders["User-Agent"] ?: "KELP/2.0 (Android TV; ExoPlayer)")
+                .setUserAgent(
+                    safeHeaders["User-Agent"]
+                        ?: "${page.kelp.KelpVersion.USER_AGENT_PRODUCT} (${page.kelp.core.platform.currentPlatformKind()}; ExoPlayer)"
+                )
                 .setDefaultRequestProperties(safeHeaders)
 
             val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
@@ -763,6 +766,23 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             } else {
                 play()
             }
+        }
+    }
+
+    override fun setVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        runOnMain {
+            exoPlayer?.volume = clamped / 100f
+            _state.value = _state.value.copy(volumePercent = clamped, isMuted = clamped == 0)
+        }
+    }
+
+    override fun toggleMute() {
+        runOnMain {
+            val cur = _state.value
+            val nextMuted = !cur.isMuted
+            exoPlayer?.volume = if (nextMuted) 0f else (cur.volumePercent.coerceIn(1, 100) / 100f)
+            _state.value = cur.copy(isMuted = nextMuted)
         }
     }
 

@@ -97,7 +97,8 @@ enum class KelpIconType {
     ARCHIVE,
     EDIT,
     EYE_OFF,
-    RADIO_LIVE
+    RADIO_LIVE,
+    EXTERNAL_OPEN
 }
 
 @Composable
@@ -1214,6 +1215,24 @@ fun KelpIcon(
                     size = Size(w * 0.80f, h * 0.80f),
                     style = stroke
                 )
+            }
+
+            KelpIconType.EXTERNAL_OPEN -> {
+                val boxPath = Path().apply {
+                    moveTo(w * 0.52f, h * 0.22f)
+                    lineTo(w * 0.22f, h * 0.22f)
+                    lineTo(w * 0.22f, h * 0.78f)
+                    lineTo(w * 0.78f, h * 0.78f)
+                    lineTo(w * 0.78f, h * 0.48f)
+                }
+                drawPath(boxPath, color = color, style = stroke)
+                val arrowHead = Path().apply {
+                    moveTo(w * 0.56f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.44f)
+                }
+                drawPath(arrowHead, color = color, style = stroke)
+                drawLine(color, Offset(w * 0.46f, h * 0.54f), Offset(w * 0.80f, h * 0.20f), strokeWidth, StrokeCap.Round)
             }
         }
     }

@@ -811,7 +811,7 @@ fun TvChromeScaffold(
                             alpha = 0.85f
                         )
                         Text(
-                            text = "v2.0.0",
+                            text = page.kelp.KelpVersion.DISPLAY,
                             color = TvPalette.TextMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
@@ -897,7 +897,7 @@ private fun TvAboutAppModal(
                     .background(TvPalette.Divider)
             )
 
-            TvAboutInfoRow(label = s.aboutVersionLabel, value = "2.0.0 (Android TV)")
+            TvAboutInfoRow(label = s.aboutVersionLabel, value = "${page.kelp.KelpVersion.NAME} (Android TV)")
             TvAboutInfoRow(label = s.profileActiveAccount, value = activeProfileName)
             TvAboutInfoRow(label = s.aboutPlayerLabel, value = s.aboutTvPlayerValue)
             TvAboutInfoRow(label = s.aboutUiLabel, value = s.aboutTvUiValue)

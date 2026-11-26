@@ -1,10 +1,13 @@
 package page.kelp.core.sync
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.storage.AndroidSqlDriverContext
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
@@ -62,7 +65,18 @@ private class JvmSocketLanSyncTransport(
             }
         }
 
-        // 2. UDP Multicast / Broadcast discovery listener
+        // 2. Acquire Android Wi-Fi MulticastLock so the Wi-Fi chip does not drop UDP discovery packets
+        val multicastLock = runCatching {
+            val wm = AndroidSqlDriverContext.appContext
+                ?.applicationContext
+                ?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.createMulticastLock("kelp-lan-sync")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
+        // 2b. UDP Multicast / Broadcast discovery listener
         val multicastSocket = runCatching {
             MulticastSocket(LanSyncTransport.DEFAULT_LAN_BEACON_PORT).apply {
                 reuseAddress = true
@@ -139,6 +153,7 @@ private class JvmSocketLanSyncTransport(
                 if (running.compareAndSet(true, false)) {
                     runCatching { serverSocket.close() }
                     runCatching { multicastSocket?.close() }
+                    runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
                     runCatching { executor.shutdownNow() }
                 }
             }

@@ -155,6 +155,9 @@ class TmdbApiClient(
     suspend fun fetchNowPlayingMovies(page: Int = 1): List<Movie> =
         fetchMovieList("$BASE_URL/movie/now_playing", mapOf("language" to language, "page" to page.toString()))
 
+    suspend fun fetchUpcomingMovies(page: Int = 1): List<Movie> =
+        fetchMovieList("$BASE_URL/movie/upcoming", mapOf("language" to language, "page" to page.toString()))
+
     suspend fun fetchTopRatedMovies(page: Int = 1): List<Movie> =
         fetchMovieList("$BASE_URL/movie/top_rated", mapOf("language" to language, "page" to page.toString()))
 
@@ -166,6 +169,59 @@ class TmdbApiClient(
 
     suspend fun fetchOnTheAirTv(page: Int = 1): List<TvShow> =
         fetchTvList("$BASE_URL/tv/on_the_air", mapOf("language" to language, "page" to page.toString()))
+
+    suspend fun discoverMoviesByGenre(
+        genreId: Int?,
+        sortBy: String = "popularity.desc",
+        page: Int = 1,
+        isKids: Boolean = false,
+        maxAgeRating: Int = 12
+    ): List<Movie> = fetchMovieList(
+        "$BASE_URL/discover/movie",
+        buildMap {
+            put("language", language)
+            put("page", page.toString())
+            put("include_adult", "false")
+            put("include_video", "false")
+            put("sort_by", sortBy)
+            if (isKids) {
+                put("with_genres", genreId?.toString() ?: "16|10751")
+                put("without_genres", KIDS_BLOCKED_GENRE_IDS_CSV)
+                put("certification_country", "US")
+                put("certification.lte", if (maxAgeRating <= 7) "G" else "PG")
+            } else if (genreId != null && genreId > 0) {
+                put("with_genres", genreId.toString())
+            }
+            if (sortBy == "vote_average.desc") {
+                put("vote_count.gte", "200")
+            }
+        }
+    )
+
+    suspend fun discoverTvByGenre(
+        genreId: Int?,
+        sortBy: String = "popularity.desc",
+        page: Int = 1,
+        isKids: Boolean = false,
+        maxAgeRating: Int = 12
+    ): List<TvShow> = fetchTvList(
+        "$BASE_URL/discover/tv",
+        buildMap {
+            put("language", language)
+            put("page", page.toString())
+            put("include_adult", "false")
+            put("sort_by", sortBy)
+            if (isKids) {
+                put("with_genres", genreId?.toString() ?: if (maxAgeRating <= 7) "10762|16" else "10762|16|10751")
+                put("without_genres", KIDS_BLOCKED_GENRE_IDS_CSV)
+            } else if (genreId != null && genreId > 0) {
+                put("with_genres", genreId.toString())
+            }
+            if (sortBy == "vote_average.desc") {
+                put("vote_count.gte", "100")
+            }
+        }
+    )
 
     /**
      * Kids-safe movie discovery via TMDb `/discover/movie` with strict adult exclusion,
@@ -230,19 +286,23 @@ class TmdbApiClient(
             }
         }
         val fetched = runCatching {
+            val langOrder = when (language.lowercase().substringBefore('-')) {
+                "en" -> listOf("en", "cs", "sk")
+                "sk" -> listOf("sk", "cs", "en")
+                else -> listOf("cs", "sk", "en")
+            }
             val segment = if (mediaType == MediaType.SERIES) "tv" else "movie"
             val response = httpClient.get("$BASE_URL/$segment/$tmdbId/images") {
                 header(HttpHeaders.Authorization, "Bearer $bearerToken")
-                parameter("include_image_language", "cs,sk,en,null")
+                parameter("include_image_language", (langOrder + "null").joinToString(","))
             }
             if (!response.status.isSuccess()) return@runCatching null
             val obj = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val logos = obj["logos"] as? JsonArray ?: return@runCatching null
             val parsed = logos.mapNotNull { it as? JsonObject }
-            val chosen = parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "cs" }
-                ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "sk" }
-                ?: parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == "en" }
-                ?: parsed.firstOrNull()
+            val chosen = langOrder.firstNotNullOfOrNull { code ->
+                parsed.firstOrNull { it["iso_639_1"]?.jsonPrimitive?.contentOrNull == code }
+            } ?: parsed.firstOrNull()
             val path = chosen?.get("file_path")?.jsonPrimitive?.contentOrNull ?: return@runCatching null
             "https://image.tmdb.org/t/p/w500$path"
         }.getOrNull()
@@ -517,6 +577,9 @@ class TmdbApiClient(
         val externalIds = (obj["external_ids"] as? JsonObject)?.let {
             runCatching { json.decodeFromJsonElement(MediaExternalIds.serializer(), it) }.getOrNull()
         }
+        val videos = ((obj["videos"] as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull {
+            runCatching { json.decodeFromJsonElement(VideoClip.serializer(), it) }.getOrNull()
+        }.orEmpty()
         val cast = ((obj["credits"] as? JsonObject)?.get("cast") as? JsonArray)?.take(15)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(CastMember.serializer(), it) }.getOrNull()
         }.orEmpty()
@@ -536,6 +599,7 @@ class TmdbApiClient(
             isAdult = isAdult,
             seasons = seasons,
             externalIds = externalIds,
+            videos = videos,
             cast = cast
         )
     }

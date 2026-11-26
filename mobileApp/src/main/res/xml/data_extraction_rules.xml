@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- Exclude local SQLite database and app data containing E2EE sync keys, PIN hashes, and addon credentials -->
+    <cloud-backup>
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="kelp_data" />
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="." />
+        <exclude domain="file" path="kelp_data" />
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

@@ -10,7 +10,7 @@ Před jakoukoliv změnou UI v tomto modulu si přečti kompletní designovou spe
 - Používá nativní **Compose Material 3** (`ModalBottomSheet`, `PullToRefreshBox`, `Switch`, adaptivní `MobileLayoutClass`: Compact `< 600.dp`, Medium `600–839.dp`, Expanded `>= 840.dp`).
 - **Sdílený Google Play listing (`page.kelp`):**
   - `applicationId = "page.kelp"` — sdílí stejnou aplikaci a podpisový keystore s `:androidApp`.
-  - **Unikátní `versionCode`:** Mobilní build vždy končí číslicí **`1`** (`baseVersionCode * 10 + 1`, např. `20001`), zatímco Android TV build vždy končí **`2`** (`20002`), aby šly oba AAB balíčky nahrát pod jedinou aplikaci `page.kelp` (standardní track *Telefony a tablety* + dedikovaný track *Pouze Android TV*).
+  - **Unikátní `versionCode`:** Mobilní build vždy končí číslicí **`1`** (`baseVersionCode * 10 + 1`, např. `70001`), zatímco Android TV build vždy končí **`2`** (`70002`), aby šly oba AAB balíčky nahrát pod jedinou aplikaci `page.kelp` (standardní track *Telefony a tablety* + dedikovaný track *Pouze Android TV*).
   - Všechny volitelné hardwarové funkce (`android.hardware.camera`) mají `android:required="false"`.
 
 ---

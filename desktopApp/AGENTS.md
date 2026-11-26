@@ -51,7 +51,7 @@ Desktop sdílí strukturu obrazovek s Android TV přes vlastní shimy v `desktop
 
 ## 4. Balení a ověření
 
-- `desktopApp/build.gradle.kts` definuje `packageName = "page.kelp"` a `mainClass = "page.kelp.MainKt"`. Výstupem `:desktopApp:createDistributable` je adresář `desktopApp/build/compose/binaries/main/app/page.kelp/` (na tuto cestu je navázáno CI `.github/workflows/build.yml`).
+- `desktopApp/build.gradle.kts` definuje `packageName = "KELP"` (pro Linux `.deb`/`.rpm` balík `linux.packageName = "kelp"`), `packageVersion` z `gradle.properties` (`7.0.0`, pro `jpackage` musí být čistě číselné `X.Y.Z`) a `mainClass = "page.kelp.MainKt"`. Výstupem `:desktopApp:createDistributable` je adresář `desktopApp/build/compose/binaries/main/app/KELP/`.
 - Po úpravách ověř:
 ```bash
 ./gradlew :shared:jvmTest :desktopApp:createDistributable

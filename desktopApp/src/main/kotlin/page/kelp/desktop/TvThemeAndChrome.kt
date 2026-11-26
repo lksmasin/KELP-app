@@ -805,7 +805,7 @@ fun TvChromeScaffold(
                             alpha = 0.85f
                         )
                         Text(
-                            text = "v2.0.0",
+                            text = page.kelp.KelpVersion.DISPLAY,
                             color = TvPalette.TextMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
@@ -892,7 +892,7 @@ private fun TvAboutAppModal(
                     .background(TvPalette.Divider)
             )
 
-            TvAboutInfoRow(label = s.aboutVersionLabel, value = "2.0.0 (Desktop)")
+            TvAboutInfoRow(label = s.aboutVersionLabel, value = "${page.kelp.KelpVersion.NAME} (Desktop)")
             TvAboutInfoRow(label = s.profileActiveAccount, value = activeProfileName)
             TvAboutInfoRow(label = s.aboutPlayerLabel, value = "libmpv (JNA FFI) / Compose Desktop")
             TvAboutInfoRow(label = s.aboutUiLabel, value = s.aboutDesktopUiValue)

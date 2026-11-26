@@ -81,18 +81,44 @@ fun MobileHomeScreen(
     val s = LocalKelpStrings.current
     val feed by controller.discoveryFeed.collectAsState()
     val offlineDownloads by controller.offlineDownloads.collectAsState()
-    val watchedItems by controller.storage.watchedItems.collectAsState()
+    val activeProfile by controller.storage.activeProfile.collectAsState()
+    val selectedMoviesGenreId by controller.selectedMoviesGenreId.collectAsState()
+    val selectedSeriesGenreId by controller.selectedSeriesGenreId.collectAsState()
+    val genreFilteredMovies by controller.genreFilteredMovies.collectAsState()
+    val genreFilteredSeries by controller.genreFilteredSeries.collectAsState()
+    val isGenreFilterLoading by controller.isGenreFilterLoading.collectAsState()
     var filter by rememberSaveable { mutableStateOf(MobileHomeCategoryFilter.ALL) }
+
+    val activeFilterMediaType = when (filter) {
+        MobileHomeCategoryFilter.MOVIES -> MediaType.MOVIE
+        MobileHomeCategoryFilter.SERIES -> MediaType.SERIES
+        MobileHomeCategoryFilter.ALL -> null
+    }
+    val selectedGenreId = when (filter) {
+        MobileHomeCategoryFilter.MOVIES -> selectedMoviesGenreId
+        MobileHomeCategoryFilter.SERIES -> selectedSeriesGenreId
+        MobileHomeCategoryFilter.ALL -> null
+    }
+    val genreOptions = remember(activeFilterMediaType, activeProfile.isKids, s) {
+        if (activeFilterMediaType != null) controller.availableGenresFor(activeFilterMediaType, s) else emptyList()
+    }
 
     val offlineKeySet = remember(offlineDownloads) {
         offlineDownloads.filter { it.isCompleted }.map { "${it.mediaType.name}_${it.tmdbId}" }.toSet()
+    }
+    val offlineReadySummaries = remember(offlineDownloads, activeFilterMediaType) {
+        offlineDownloads
+            .filter { it.isCompleted && (activeFilterMediaType == null || it.mediaType == activeFilterMediaType) }
+            .distinctBy { "${it.mediaType.name}_${it.tmdbId}" }
+            .map { it.toMediaSummary() }
+            .take(20)
     }
 
     val heroList = remember(feed, filter) {
         val source = when (filter) {
             MobileHomeCategoryFilter.ALL -> feed.heroItems.ifEmpty { feed.trending }
-            MobileHomeCategoryFilter.MOVIES -> feed.popularMovies.ifEmpty { feed.nowPlayingMovies }
-            MobileHomeCategoryFilter.SERIES -> feed.popularTv.ifEmpty { feed.onTheAirTv }
+            MobileHomeCategoryFilter.MOVIES -> feed.trendingMovies.ifEmpty { feed.popularMovies }.ifEmpty { feed.nowPlayingMovies }
+            MobileHomeCategoryFilter.SERIES -> feed.trendingTv.ifEmpty { feed.popularTv }.ifEmpty { feed.onTheAirTv }
         }
         source.distinctBy { "${it.type.name}_${it.id}" }
     }
@@ -119,29 +145,59 @@ fun MobileHomeScreen(
         }
     }
 
-    val catalogRows: List<Pair<String, List<MediaSummary>>> = remember(feed, filter, s) {
-        when (filter) {
-            MobileHomeCategoryFilter.ALL -> listOf(
-                s.homeRowTrendingWeek to feed.trending,
-                s.homeRowTodaySelection to feed.recommended,
-                s.homeRowPopularMovies to feed.popularMovies,
-                s.homeRowPopularSeries to feed.popularTv,
-                s.homeRowNewlyAdded to feed.newlyAddedFromCatalogs,
-                s.homeRowTopRatedMovies to feed.topRatedMovies,
-                s.homeRowTopRatedSeries to feed.topRatedTv
-            )
-            MobileHomeCategoryFilter.MOVIES -> listOf(
-                s.homeRowNowInTheaters to feed.nowPlayingMovies,
-                s.homeRowPopularMovies to feed.popularMovies,
-                s.homeRowTopRatedMovies to feed.topRatedMovies,
-                s.homeRowTrendingMovies to feed.trending.filter { it.type == MediaType.MOVIE }
-            )
-            MobileHomeCategoryFilter.SERIES -> listOf(
-                s.homeRowOnTheAirSeries to feed.onTheAirTv,
-                s.homeRowPopularSeries to feed.popularTv,
-                s.homeRowTopRatedSeries to feed.topRatedTv,
-                s.homeRowTrendingSeries to feed.trending.filter { it.type == MediaType.SERIES }
-            )
+    val catalogRows: List<Pair<String, List<MediaSummary>>> = remember(
+        feed,
+        filter,
+        offlineReadySummaries,
+        selectedGenreId,
+        genreFilteredMovies,
+        genreFilteredSeries,
+        s
+    ) {
+        buildList {
+            if (selectedGenreId != null && activeFilterMediaType != null) {
+                val filteredGenreItems = if (activeFilterMediaType == MediaType.MOVIE) genreFilteredMovies else genreFilteredSeries
+                if (filteredGenreItems.isNotEmpty()) {
+                    val gName = s.genreName(selectedGenreId).ifBlank { s.commonAll }
+                    add(s.homeGenreResultsTitle(gName) to filteredGenreItems)
+                }
+            }
+            when (filter) {
+                MobileHomeCategoryFilter.ALL -> {
+                    add(s.homeRowTrendingWeek to feed.trending)
+                    if (offlineReadySummaries.isNotEmpty()) add(s.homeRowOfflineReady to offlineReadySummaries)
+                    add(s.homeRowNowInTheaters to feed.nowPlayingMovies)
+                    add(s.homeRowOnTheAirSeries to feed.onTheAirTv)
+                    add(s.homeRowTodaySelection to feed.recommended)
+                    add(s.homeRowPopularMovies to feed.popularMovies)
+                    add(s.homeRowPopularSeries to feed.popularTv)
+                    add(s.homeRowUpcomingMovies to feed.upcomingMovies)
+                    add(s.homeRowTopRatedMovies to feed.topRatedMovies)
+                    add(s.homeRowTopRatedSeries to feed.topRatedTv)
+                    feed.genreShowcaseRows.take(3).forEach { add(it.title to it.items) }
+                    feed.addonCatalogRows.forEach { add(it.title to it.items) }
+                    if (feed.addonCatalogRows.isEmpty()) add(s.homeRowNewlyAdded to feed.newlyAddedFromCatalogs)
+                }
+                MobileHomeCategoryFilter.MOVIES -> {
+                    add(s.homeRowTrendingMovies to feed.trendingMovies.ifEmpty { feed.trending.filter { it.type == MediaType.MOVIE } })
+                    add(s.homeRowNowInTheaters to feed.nowPlayingMovies)
+                    add(s.homeRowPopularMovies to feed.popularMovies)
+                    add(s.homeRowUpcomingMovies to feed.upcomingMovies)
+                    add(s.homeRowTopRatedMovies to feed.topRatedMovies)
+                    if (offlineReadySummaries.isNotEmpty()) add(s.homeRowOfflineReady to offlineReadySummaries)
+                    feed.genreShowcaseRows.filter { it.mediaTypeFilter == MediaType.MOVIE }.forEach { add(it.title to it.items) }
+                    feed.addonCatalogRows.filter { it.mediaTypeFilter == null || it.mediaTypeFilter == MediaType.MOVIE }.forEach { add(it.title to it.items) }
+                }
+                MobileHomeCategoryFilter.SERIES -> {
+                    add(s.homeRowTrendingSeries to feed.trendingTv.ifEmpty { feed.trending.filter { it.type == MediaType.SERIES } })
+                    add(s.homeRowOnTheAirSeries to feed.onTheAirTv)
+                    add(s.homeRowPopularSeries to feed.popularTv)
+                    add(s.homeRowTopRatedSeries to feed.topRatedTv)
+                    if (offlineReadySummaries.isNotEmpty()) add(s.homeRowOfflineReady to offlineReadySummaries)
+                    feed.genreShowcaseRows.filter { it.mediaTypeFilter == MediaType.SERIES }.forEach { add(it.title to it.items) }
+                    feed.addonCatalogRows.filter { it.mediaTypeFilter == null || it.mediaTypeFilter == MediaType.SERIES }.forEach { add(it.title to it.items) }
+                }
+            }
         }.map { (title, items) ->
             title to items.distinctBy { "${it.type.name}_${it.id}" }
         }.filter { it.second.isNotEmpty() }
@@ -165,20 +221,67 @@ fun MobileHomeScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
-            // Category switcher pills
+            // Category switcher pills + Genre filter chips (Movies / Series)
             item(key = "home_filter_pills") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPad, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MobileHomeCategoryFilter.entries.forEach { cat ->
-                        MobilePill(
-                            text = cat.localizedLabel(s),
-                            selected = filter == cat,
-                            onClick = { filter = cat }
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MobileHomeCategoryFilter.entries.forEach { cat ->
+                            MobilePill(
+                                text = cat.localizedLabel(s),
+                                selected = filter == cat,
+                                onClick = { filter = cat }
+                            )
+                        }
+                    }
+
+                    if (genreOptions.isNotEmpty() && activeFilterMediaType != null) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = horizontalPad),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(key = "genre_all") {
+                                MobilePill(
+                                    text = s.homeRowGenreAll,
+                                    selected = selectedGenreId == null,
+                                    onClick = {
+                                        if (activeFilterMediaType == MediaType.MOVIE) {
+                                            controller.selectMoviesGenre(null)
+                                        } else {
+                                            controller.selectSeriesGenre(null)
+                                        }
+                                    }
+                                )
+                            }
+                            itemsIndexed(
+                                items = genreOptions,
+                                key = { idx, g -> "genre_${activeFilterMediaType.name}_${g.first}_$idx" }
+                            ) { _, (gId, gLabel) ->
+                                MobilePill(
+                                    text = gLabel,
+                                    selected = selectedGenreId == gId,
+                                    onClick = {
+                                        if (activeFilterMediaType == MediaType.MOVIE) {
+                                            controller.selectMoviesGenre(gId)
+                                        } else {
+                                            controller.selectSeriesGenre(gId)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        if (isGenreFilterLoading && selectedGenreId != null) {
+                            Text(
+                                text = s.homeGenreLoading,
+                                color = MobilePalette.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = horizontalPad)
+                            )
+                        }
                     }
                 }
             }

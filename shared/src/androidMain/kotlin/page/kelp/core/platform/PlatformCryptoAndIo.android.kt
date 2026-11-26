@@ -206,7 +206,10 @@ actual suspend fun streamHttpDownloadToFile(
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", headers["User-Agent"] ?: "KELP/2.0 (Android TV)")
+                setRequestProperty(
+                    "User-Agent",
+                    headers["User-Agent"] ?: "${page.kelp.KelpVersion.USER_AGENT_PRODUCT} (${currentPlatformKind()})"
+                )
                 headers.forEach { (k, v) ->
                     if (k.isNotBlank() && !k.equals("Range", ignoreCase = true)) {
                         setRequestProperty(k, v)

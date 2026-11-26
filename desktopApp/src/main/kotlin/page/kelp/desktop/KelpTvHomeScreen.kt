@@ -101,6 +101,32 @@ fun TvHomeDiscoveryScreen(
 ) {
     val s = kelpStrings()
     val feed by controller.discoveryFeed.collectAsState()
+    val offlineDownloads by controller.offlineDownloads.collectAsState()
+    val activeProfile by controller.storage.activeProfile.collectAsState()
+    val selectedMoviesGenreId by controller.selectedMoviesGenreId.collectAsState()
+    val selectedSeriesGenreId by controller.selectedSeriesGenreId.collectAsState()
+    val genreFilteredMovies by controller.genreFilteredMovies.collectAsState()
+    val genreFilteredSeries by controller.genreFilteredSeries.collectAsState()
+    val isGenreFilterLoading by controller.isGenreFilterLoading.collectAsState()
+
+    val selectedGenreId = when (filterType) {
+        MediaType.MOVIE -> selectedMoviesGenreId
+        MediaType.SERIES -> selectedSeriesGenreId
+        null -> null
+    }
+    val genreOptions = remember(filterType, activeProfile.isKids, s) {
+        if (filterType != null) controller.availableGenresFor(filterType, s) else emptyList()
+    }
+    val hasGenreBar = filterType != null && genreOptions.isNotEmpty()
+    val genreChipEntries = remember(genreOptions, s) {
+        if (genreOptions.isEmpty()) emptyList()
+        else listOf(null to s.homeRowGenreAll) + genreOptions.map { (id, label) -> id as Int? to label }
+    }
+    val genreChipRequesters = remember(genreChipEntries.size) {
+        List(genreChipEntries.size) { FocusRequester() }
+    }
+    val activeGenreChipIndex = genreChipEntries.indexOfFirst { it.first == selectedGenreId }.coerceAtLeast(0)
+
     val topBarActiveTabFocusRequester = LocalTvActiveTabFocusRequester.current
     val contentEntryFocusRequester = LocalTvContentEntryFocusRequester.current
     val fallbackFirstWidgetFocusRequester = remember { FocusRequester() }
@@ -108,10 +134,15 @@ fun TvHomeDiscoveryScreen(
     val columnListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val backdropLookup = remember(feed) {
+    val backdropLookup = remember(feed, genreFilteredMovies, genreFilteredSeries) {
         buildMap<String, String> {
-            val allKnown = feed.trending + feed.popularMovies + feed.popularTv +
-                feed.topRatedMovies + feed.topRatedTv + feed.recommended + feed.newlyAddedFromCatalogs
+            val allKnown = feed.trending + feed.trendingMovies + feed.trendingTv +
+                feed.popularMovies + feed.popularTv +
+                feed.nowPlayingMovies + feed.upcomingMovies + feed.onTheAirTv +
+                feed.topRatedMovies + feed.topRatedTv + feed.recommended + feed.newlyAddedFromCatalogs +
+                feed.genreShowcaseRows.flatMap { it.items } +
+                feed.addonCatalogRows.flatMap { it.items } +
+                genreFilteredMovies + genreFilteredSeries
             for (item in allKnown) {
                 val bd = item.backdropUrl ?: item.posterUrl
                 if (!bd.isNullOrBlank()) {
@@ -122,7 +153,16 @@ fun TvHomeDiscoveryScreen(
         }
     }
 
-    val sections = remember(feed, filterType, backdropLookup, s) {
+    val sections = remember(
+        feed,
+        offlineDownloads,
+        filterType,
+        backdropLookup,
+        selectedGenreId,
+        genreFilteredMovies,
+        genreFilteredSeries,
+        s
+    ) {
         buildList {
             val upNextSummaries = feed.upNext.map { up ->
                 val resolvedType = if (up.type == WatchedType.EPISODE) MediaType.SERIES else MediaType.MOVIE
@@ -139,50 +179,111 @@ fun TvHomeDiscoveryScreen(
                 )
             }.filter { filterType == null || it.type == filterType }
 
+            val offlineReadySummaries = offlineDownloads
+                .filter { it.isCompleted && (filterType == null || it.mediaType == filterType) }
+                .distinctBy { "${it.mediaType.name}_${it.tmdbId}" }
+                .map { item ->
+                    val summary = item.toMediaSummary()
+                    val tmdbKey = "tmdb:${item.tmdbId}"
+                    val bd = backdropLookup[tmdbKey] ?: summary.backdropUrl ?: summary.posterUrl
+                    summary.copy(backdropUrl = bd)
+                }
+                .take(20)
+
             val trendingFiltered = feed.trending.filter { filterType == null || it.type == filterType }
             val newlyAddedFiltered = feed.newlyAddedFromCatalogs.filter { filterType == null || it.type == filterType }
             val recommendedFiltered = feed.recommended.filter { filterType == null || it.type == filterType }
 
+            if (selectedGenreId != null && filterType != null) {
+                val filteredGenreItems = if (filterType == MediaType.MOVIE) genreFilteredMovies else genreFilteredSeries
+                if (filteredGenreItems.isNotEmpty()) {
+                    val gName = s.genreName(selectedGenreId).ifBlank { s.commonAll }
+                    add(TvCatalogSection("genre_active_${filterType.name}_$selectedGenreId", s.homeGenreResultsTitle(gName), filteredGenreItems))
+                }
+            }
+
             when (filterType) {
                 MediaType.MOVIE -> {
-                    val primaryMovies = (trendingFiltered + feed.popularMovies).distinctBy { it.id }
-                    if (primaryMovies.isNotEmpty()) {
-                        add(TvCatalogSection("movies_next", s.homeRowRecommendedMovies, primaryMovies))
+                    if (upNextSummaries.isNotEmpty()) {
+                        add(TvCatalogSection("movies_continue", s.homeRowContinueWatching, upNextSummaries))
+                    }
+                    val trendingMovies = feed.trendingMovies.ifEmpty { trendingFiltered }
+                    if (trendingMovies.isNotEmpty()) {
+                        add(TvCatalogSection("movies_trending", s.homeRowTrendingMovies, trendingMovies))
+                    }
+                    if (feed.nowPlayingMovies.isNotEmpty()) {
+                        add(TvCatalogSection("movies_now_playing", s.homeRowNowInTheaters, feed.nowPlayingMovies))
                     }
                     if (feed.popularMovies.isNotEmpty()) {
-                        add(TvCatalogSection("movies_popular", s.homeRowTopPickMovies, feed.popularMovies))
+                        add(TvCatalogSection("movies_popular", s.homeRowPopularMovies, feed.popularMovies))
+                    }
+                    if (feed.upcomingMovies.isNotEmpty()) {
+                        add(TvCatalogSection("movies_upcoming", s.homeRowUpcomingMovies, feed.upcomingMovies))
                     }
                     if (feed.topRatedMovies.isNotEmpty()) {
                         add(TvCatalogSection("movies_top", s.homeRowTopRatedMovies, feed.topRatedMovies))
                     }
-                    if (newlyAddedFiltered.isNotEmpty()) {
+                    if (offlineReadySummaries.isNotEmpty()) {
+                        add(TvCatalogSection("movies_offline", s.homeRowOfflineReady, offlineReadySummaries))
+                    }
+                    feed.genreShowcaseRows.filter { it.mediaTypeFilter == MediaType.MOVIE }.forEach { row ->
+                        add(TvCatalogSection(row.id, row.title, row.items))
+                    }
+                    feed.addonCatalogRows.filter { it.mediaTypeFilter == null || it.mediaTypeFilter == MediaType.MOVIE }.forEach { row ->
+                        add(TvCatalogSection(row.id, row.title, row.items))
+                    }
+                    if (feed.addonCatalogRows.none { it.mediaTypeFilter == MediaType.MOVIE } && newlyAddedFiltered.isNotEmpty()) {
                         add(TvCatalogSection("movies_new", s.homeRowNewlyAddedMovies, newlyAddedFiltered))
                     }
                 }
 
                 MediaType.SERIES -> {
-                    val primarySeries = (trendingFiltered + feed.popularTv).distinctBy { it.id }
-                    if (primarySeries.isNotEmpty()) {
-                        add(TvCatalogSection("series_next", s.homeRowRecommendedSeries, primarySeries))
+                    if (upNextSummaries.isNotEmpty()) {
+                        add(TvCatalogSection("series_continue", s.homeRowContinueWatching, upNextSummaries))
+                    }
+                    val trendingSeries = feed.trendingTv.ifEmpty { trendingFiltered }
+                    if (trendingSeries.isNotEmpty()) {
+                        add(TvCatalogSection("series_trending", s.homeRowTrendingSeries, trendingSeries))
+                    }
+                    if (feed.onTheAirTv.isNotEmpty()) {
+                        add(TvCatalogSection("series_on_air", s.homeRowOnTheAirSeries, feed.onTheAirTv))
                     }
                     if (feed.popularTv.isNotEmpty()) {
-                        add(TvCatalogSection("series_popular", s.homeRowTopPickSeries, feed.popularTv))
+                        add(TvCatalogSection("series_popular", s.homeRowPopularSeries, feed.popularTv))
                     }
                     if (feed.topRatedTv.isNotEmpty()) {
                         add(TvCatalogSection("series_top", s.homeRowTopRatedSeries, feed.topRatedTv))
                     }
-                    if (newlyAddedFiltered.isNotEmpty()) {
+                    if (offlineReadySummaries.isNotEmpty()) {
+                        add(TvCatalogSection("series_offline", s.homeRowOfflineReady, offlineReadySummaries))
+                    }
+                    feed.genreShowcaseRows.filter { it.mediaTypeFilter == MediaType.SERIES }.forEach { row ->
+                        add(TvCatalogSection(row.id, row.title, row.items))
+                    }
+                    feed.addonCatalogRows.filter { it.mediaTypeFilter == null || it.mediaTypeFilter == MediaType.SERIES }.forEach { row ->
+                        add(TvCatalogSection(row.id, row.title, row.items))
+                    }
+                    if (feed.addonCatalogRows.none { it.mediaTypeFilter == MediaType.SERIES } && newlyAddedFiltered.isNotEmpty()) {
                         add(TvCatalogSection("series_new", s.homeRowNewlyAddedSeries, newlyAddedFiltered))
                     }
                 }
 
                 null -> {
-                    val yourNextWatch = (upNextSummaries + trendingFiltered).distinctBy { it.id }
+                    val yourNextWatch = (upNextSummaries + trendingFiltered).distinctBy { "${it.type.name}_${it.id}" }
                     if (yourNextWatch.isNotEmpty()) {
                         add(TvCatalogSection("home_next_watch", s.homeRowRecommendedToWatch, yourNextWatch))
                     }
+                    if (offlineReadySummaries.isNotEmpty()) {
+                        add(TvCatalogSection("home_offline", s.homeRowOfflineReady, offlineReadySummaries))
+                    }
+                    if (feed.nowPlayingMovies.isNotEmpty()) {
+                        add(TvCatalogSection("home_now_playing", s.homeRowNowInTheaters, feed.nowPlayingMovies))
+                    }
+                    if (feed.onTheAirTv.isNotEmpty()) {
+                        add(TvCatalogSection("home_on_air", s.homeRowOnTheAirSeries, feed.onTheAirTv))
+                    }
                     val topPicks = (recommendedFiltered + feed.popularTv + feed.popularMovies)
-                        .distinctBy { it.id }
+                        .distinctBy { "${it.type.name}_${it.id}" }
                     if (topPicks.isNotEmpty()) {
                         add(TvCatalogSection("home_top_picks", s.homeRowTopPickToday, topPicks))
                     }
@@ -192,7 +293,16 @@ fun TvHomeDiscoveryScreen(
                     if (feed.popularTv.isNotEmpty()) {
                         add(TvCatalogSection("home_series", s.homeRowPopularSeries, feed.popularTv))
                     }
-                    if (newlyAddedFiltered.isNotEmpty()) {
+                    if (feed.upcomingMovies.isNotEmpty()) {
+                        add(TvCatalogSection("home_upcoming", s.homeRowUpcomingMovies, feed.upcomingMovies))
+                    }
+                    feed.genreShowcaseRows.take(3).forEach { row ->
+                        add(TvCatalogSection("home_${row.id}", row.title, row.items))
+                    }
+                    feed.addonCatalogRows.forEach { row ->
+                        add(TvCatalogSection("home_${row.id}", row.title, row.items))
+                    }
+                    if (feed.addonCatalogRows.isEmpty() && newlyAddedFiltered.isNotEmpty()) {
                         add(TvCatalogSection("home_new", s.homeRowNewlyAdded, newlyAddedFiltered))
                     }
                 }
@@ -233,6 +343,8 @@ fun TvHomeDiscoveryScreen(
         return
     }
 
+    val listIndexOffset = if (hasGenreBar) 1 else 0
+
     LaunchedEffect(shouldRequestInitialFocus) {
         if (shouldRequestInitialFocus) {
             onInitialFocusConsumed()
@@ -242,15 +354,16 @@ fun TvHomeDiscoveryScreen(
     fun moveFocusToRowImmediate(targetIdx: Int) {
         focusedSectionIndex = targetIdx
         lastRememberedSectionIndex = targetIdx
-        val isTargetComposed = columnListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+        val lazyIdx = targetIdx + listIndexOffset
+        val isTargetComposed = columnListState.layoutInfo.visibleItemsInfo.any { it.index == lazyIdx }
         if (isTargetComposed) {
             runCatching { rowFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
             coroutineScope.launch {
-                runCatching { columnListState.animateScrollToItem(targetIdx) }
+                runCatching { columnListState.animateScrollToItem(lazyIdx) }
             }
         } else {
             coroutineScope.launch {
-                runCatching { columnListState.scrollToItem(targetIdx) }
+                runCatching { columnListState.scrollToItem(lazyIdx) }
                 runCatching { rowFocusRequesters.getOrNull(targetIdx)?.requestFocus() }
             }
         }
@@ -264,16 +377,108 @@ fun TvHomeDiscoveryScreen(
         contentPadding = PaddingValues(top = 8.dp, bottom = 72.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp)
     ) {
+        if (hasGenreBar) {
+            item(key = "desktop_genre_bar_${filterType?.name ?: "ALL"}") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DesktopLazyRow(
+                        contentPadding = PaddingValues(horizontal = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(
+                            items = genreChipEntries,
+                            key = { idx, pair -> "desktop_genre_${filterType?.name}_${pair.first ?: -1}_$idx" }
+                        ) { chipIdx, (genreId, label) ->
+                            val isSelected = selectedGenreId == genreId
+                            Surface(
+                                onClick = {
+                                    if (filterType == MediaType.MOVIE) {
+                                        controller.selectMoviesGenre(genreId)
+                                    } else if (filterType == MediaType.SERIES) {
+                                        controller.selectSeriesGenre(genreId)
+                                    }
+                                },
+                                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
+                                colors = ClickableSurfaceDefaults.colors(
+                                    containerColor = if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                                    contentColor = Color.White,
+                                    focusedContainerColor = Color.White,
+                                    focusedContentColor = Color.Black
+                                ),
+                                border = ClickableSurfaceDefaults.border(
+                                    border = Border(
+                                        BorderStroke(
+                                            1.dp,
+                                            if (isSelected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f)
+                                        ),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ),
+                                    focusedBorder = Border.None
+                                ),
+                                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                                modifier = Modifier
+                                    .focusRequester(genreChipRequesters[chipIdx])
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                runCatching { topBarActiveTabFocusRequester?.requestFocus() }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                if (sections.isNotEmpty()) {
+                                                    moveFocusToRowImmediate(0)
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (chipIdx > 0) {
+                                                    runCatching { genreChipRequesters[chipIdx - 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (chipIdx < genreChipRequesters.lastIndex) {
+                                                    runCatching { genreChipRequesters[chipIdx + 1].requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (isGenreFilterLoading && selectedGenreId != null) {
+                        Text(
+                            text = s.homeGenreLoading,
+                            color = TvPalette.TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 48.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         itemsIndexed(
             items = sections,
             key = { sectionIndex, section -> "tv_row_${filterType?.name ?: "ALL"}_${section.id}_$sectionIndex" }
         ) { sectionIndex, section ->
-            val isRowFocused = sectionIndex == focusedSectionIndex
-
             TvLeftPinnedPosterRow(
                 title = section.title,
                 items = section.items,
-                isFirstRow = sectionIndex == 0,
+                isFirstRow = sectionIndex == 0 && !hasGenreBar,
                 topBarActiveTabFocusRequester = topBarActiveTabFocusRequester,
                 controller = controller,
                 onRowFocusChanged = { hasFocus ->
@@ -289,7 +494,14 @@ fun TvHomeDiscoveryScreen(
                 onMoveRowUp = {
                     if (sectionIndex == 0) {
                         focusedSectionIndex = -1
-                        runCatching { topBarActiveTabFocusRequester?.requestFocus() }
+                        if (hasGenreBar) {
+                            coroutineScope.launch {
+                                runCatching { columnListState.animateScrollToItem(0) }
+                            }
+                            runCatching { genreChipRequesters.getOrNull(activeGenreChipIndex)?.requestFocus() }
+                        } else {
+                            runCatching { topBarActiveTabFocusRequester?.requestFocus() }
+                        }
                     } else {
                         moveFocusToRowImmediate(sectionIndex - 1)
                     }

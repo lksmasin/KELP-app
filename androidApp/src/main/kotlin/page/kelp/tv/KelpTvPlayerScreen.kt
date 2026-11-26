@@ -610,6 +610,7 @@ fun TvPlayerScreen(
 
         // 3. Center Buffering or Error Status
         if (playerState.errorMessage != null) {
+            val errorExternalFocusRequester = remember { FocusRequester() }
             val errorBackFocusRequester = remember { FocusRequester() }
             Box(
                 modifier = Modifier
@@ -619,7 +620,7 @@ fun TvPlayerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(
-                    modifier = Modifier.widthIn(max = 580.dp),
+                    modifier = Modifier.widthIn(max = 720.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
@@ -651,6 +652,40 @@ fun TvPlayerScreen(
                                         KeyEvent.KEYCODE_DPAD_DOWN,
                                         KeyEvent.KEYCODE_DPAD_LEFT -> true
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            runCatching { errorExternalFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                        TvPlayerPillButton(
+                            label = s.externalPlayerErrorRescue,
+                            icon = KelpIconType.EXTERNAL_OPEN,
+                            dimmed = false,
+                            onClick = {
+                                selectedMedia?.let { media ->
+                                    controller.openStreamInExternalPlayer(
+                                        summary = media,
+                                        stream = stream,
+                                        targetAppId = null,
+                                        season = currentSeason,
+                                        episode = currentEpisode
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .focusRequester(errorExternalFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> true
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { errorExitFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             runCatching { errorBackFocusRequester.requestFocus() }
                                             true
                                         }
@@ -672,7 +707,7 @@ fun TvPlayerScreen(
                                         KeyEvent.KEYCODE_DPAD_DOWN,
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            runCatching { errorExitFocusRequester.requestFocus() }
+                                            runCatching { errorExternalFocusRequester.requestFocus() }
                                             true
                                         }
                                         else -> false
@@ -861,11 +896,11 @@ fun TvPlayerScreen(
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                 when (event.nativeKeyEvent.keyCode) {
                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                                        controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                                        controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_UP -> {

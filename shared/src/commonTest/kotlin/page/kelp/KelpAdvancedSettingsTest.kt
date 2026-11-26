@@ -232,8 +232,7 @@ class KelpAdvancedSettingsTest {
                     streamHdrMode = "sdr_only",
                     streamMinResolution = "1080p",
                     streamMaxSizeGb = 15,
-                    imageMemoryCacheProfile = "low",
-                    discordRpcEnabled = false
+                    imageMemoryCacheProfile = "low"
                 )
             }
             val prefs = controller.buildDefaultStreamFilterPreferences()

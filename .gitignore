@@ -23,3 +23,7 @@ node_modules/
 *.jks
 *.b64
 key.properties
+
+# CI & local release packaging outputs
+artifacts/
+desktopApp/packaging/runtime-resources/

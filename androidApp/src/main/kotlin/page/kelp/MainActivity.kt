@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import page.kelp.core.diagnostics.installKelpCrashReporter
 import page.kelp.core.platform.AndroidAppContextHolder
 import page.kelp.core.platform.PlatformRuntimeHints
 import page.kelp.core.storage.AndroidSqlDriverContext
@@ -24,17 +25,23 @@ import page.kelp.ui.KelpAppController
  * Primary Android Entry Activity launching the Native Android TV UI ([KelpTvRootApp]).
  */
 class MainActivity : ComponentActivity() {
+    private var appController: KelpAppController? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         AndroidSqlDriverContext.appContext = applicationContext
         AndroidAppContextHolder.filesDirPath = applicationContext.filesDir.absolutePath
         PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_TV"
+        installKelpCrashReporter()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         setContent {
-            val controller = remember { KelpAppController() }
+            val controller = remember {
+                KelpAppController().also { appController = it }
+            }
             DisposableEffect(controller) {
                 onDispose {
+                    appController = null
                     controller.dispose()
                 }
             }
@@ -80,5 +87,17 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         TvScreensaverActivityTracker.onActivityResumed(false)
         super.onPause()
+    }
+
+    override fun onStop() {
+        appController?.let { ctrl ->
+            if (ctrl.activeStream.value != null) {
+                if (ctrl.activeLiveSession.value == null) {
+                    ctrl.saveCurrentPlaybackProgress(periodic = false)
+                }
+                ctrl.playerBackend.pause()
+            }
+        }
+        super.onStop()
     }
 }

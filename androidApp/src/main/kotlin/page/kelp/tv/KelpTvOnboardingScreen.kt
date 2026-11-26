@@ -929,7 +929,10 @@ private fun TvOnboardingButton(
             .onFocusChanged { isFocused = it.isFocused }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .align(Alignment.Center)
+                .padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {

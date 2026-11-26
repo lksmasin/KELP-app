@@ -112,7 +112,9 @@ data class PlayerState(
     val streamVideoCodec: String = "",
     val streamAudioCodec: String = "",
     val streamAudioChannels: Int = 0,
-    val isReconnecting: Boolean = false
+    val isReconnecting: Boolean = false,
+    val volumePercent: Int = 100,
+    val isMuted: Boolean = false
 ) {
     val progress: Double
         get() = if (durationMs > 0L) (positionMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0) else 0.0
@@ -686,7 +688,7 @@ object IntroSkipClient {
     private suspend fun fetchFromUrl(httpClient: HttpClient, url: String): List<VideoChapter> {
         val response = runCatching {
             httpClient.get(url) {
-                header(HttpHeaders.UserAgent, "KELP/2.0 (MediaCenter)")
+                header(HttpHeaders.UserAgent, "${page.kelp.KelpVersion.USER_AGENT_PRODUCT} (MediaCenter)")
             }
         }.getOrNull() ?: return emptyList()
         if (!response.status.isSuccess()) return emptyList()
@@ -1059,10 +1061,11 @@ data class PlayerEngineConfig(
     val audioExclusiveEnabled: Boolean = false,     // Desktop libmpv
     val audioLoudnessNormEnabled: Boolean = false,
     val deinterlaceMode: String = "auto",           // "auto", "yes", "no" (Desktop libmpv)
-    val desktopRenderResolution: String = "720p",   // "720p", "1080p" (Desktop libmpv)
+    val desktopRenderResolution: String = "1080p",  // "720p", "1080p", "1440p", "2160p" (Desktop libmpv)
     val defaultResizeMode: String = "fit",          // "fit", "zoom", "fill"
     val defaultPlaybackSpeed: Float = 1.0f,         // 0.75..2.0
-    val subtitleDelayMs: Int = 0                    // -5000..+5000 ms
+    val subtitleDelayMs: Int = 0,                   // -5000..+5000 ms
+    val allowInsecureTls: Boolean = false           // Opt-in for self-signed WebDAV/LAN streams
 ) {
     fun resolvedAudioLanguageCodes(): List<String> =
         resolveLanguageCodes(preferredAudioLanguage, appLanguageCode)
@@ -1126,6 +1129,8 @@ interface MediaPlayerBackend {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun setPlaybackSpeed(speed: Float) {}
+    fun setVolume(percent: Int) {}
+    fun toggleMute() {}
     fun addExternalSubtitle(track: ExternalSubtitleTrack, rawSubtitleContent: String? = null)
     fun release()
 }

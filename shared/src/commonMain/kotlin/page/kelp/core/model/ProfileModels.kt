@@ -243,8 +243,6 @@ data class AppSettings(
     val hdrToneMapping: String = "auto",
     val afrEnabled: Boolean = false,
     val deinterlace: String = "auto",
-    val discordRpcEnabled: Boolean = true,
-    val traktSyncEnabled: Boolean = false,
     val tvModeEnabled: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
     val skipIntroAutoPrompt: Boolean = true,

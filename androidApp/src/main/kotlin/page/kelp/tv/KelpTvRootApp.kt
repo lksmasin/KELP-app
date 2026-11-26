@@ -36,7 +36,9 @@ import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.PinVerifyResult
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.ui.KelpAppController
+import page.kelp.ui.KelpIconType
 import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.UiScaleCalculator
 
@@ -71,6 +73,10 @@ fun KelpTvRootApp(
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
     val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
+    val pendingCrashReport by controller.pendingCrashReport.collectAsState()
+    val updateState by controller.updateState.collectAsState()
+    val updateBannerDismissed by controller.updateBannerDismissed.collectAsState()
+    val libraryStatusMessage by controller.libraryStatusMessage.collectAsState()
     val strings = remember(effectiveLanguage) { KelpI18n.stringsFor(effectiveLanguage) }
 
     LaunchedEffect(effectiveLanguage) {
@@ -145,9 +151,21 @@ fun KelpTvRootApp(
             remoteOpenToast = null
         }
     }
+    LaunchedEffect(libraryStatusMessage) {
+        if (libraryStatusMessage != null) {
+            delay(3_600L)
+            controller.clearLibraryStatusMessage()
+        }
+    }
+    LaunchedEffect(updateState.status, updateBannerDismissed) {
+        if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE && !updateBannerDismissed) {
+            delay(9_000L)
+            controller.dismissUpdateBanner()
+        }
+    }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
     val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
-    val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive
+    val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive && pendingCrashReport == null
 
     // Dismiss active screensaver when app moves to background
     LaunchedEffect(isActivityResumed) {
@@ -404,8 +422,41 @@ fun KelpTvRootApp(
                     )
                 }
 
-                // 4. Subtle non-focusable notification for incoming LAN "Na TV" push
-                remoteOpenToast?.let { msg ->
+                // 7. Startup Crash Reporter Dialog (beta testing recovery)
+                pendingCrashReport?.let { crash ->
+                    TvTrappedSideSheetDialog(
+                        title = strings.crashDialogTitle,
+                        subtitle = strings.crashDialogBody(crash.exceptionType),
+                        actions = listOf(
+                            TvSheetAction(
+                                id = "crash_export",
+                                title = strings.crashDialogExport,
+                                icon = KelpIconType.FILE_JSON
+                            ) {
+                                controller.exportDiagnosticsReport()
+                            },
+                            TvSheetAction(
+                                id = "crash_dismiss",
+                                title = strings.crashDialogDismiss,
+                                icon = KelpIconType.CLOSE
+                            ) {
+                                controller.dismissPendingCrashReport()
+                            }
+                        ),
+                        onDismiss = { controller.dismissPendingCrashReport() }
+                    )
+                }
+
+                // 8. Subtle non-focusable notifications (LAN "Na TV" push, external player, diagnostics, update available)
+                val toastText = remoteOpenToast
+                    ?: libraryStatusMessage
+                    ?: if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE && !updateBannerDismissed && activeStream == null) {
+                        val ver = updateState.availableRelease?.versionName.orEmpty()
+                        if (ver.isNotBlank()) {
+                            "${strings.updateAvailableBanner(ver)}  •  ${strings.settingsTitle}"
+                        } else null
+                    } else null
+                toastText?.let { msg ->
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)

@@ -82,17 +82,18 @@ android {
 
     defaultConfig {
         // Shared Google Play listing `page.kelp` (Phones & Tablets track).
-        // Mobile versionCode always ends in `1` (e.g. 20001) so it never collides with Android TV (`20002`).
+        // Mobile versionCode always ends in `1` (e.g. 70001) so it never collides with Android TV (`70002`).
         applicationId = "page.kelp"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 2000
+        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7000
         versionCode = baseVersionCode * 10 + 1
-        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "2.0.0"
+        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.1"
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "/META-INF/versions/**"
         }
     }
     signingConfigs {
@@ -105,14 +106,19 @@ android {
             }
         }
     }
+    val requireReleaseSigning = providers.gradleProperty("kelpRequireReleaseSigning").orNull.equals("true", ignoreCase = true)
     buildTypes {
         release {
+            if (requireReleaseSigning && !hasReleaseSigning) {
+                throw GradleException("kelpRequireReleaseSigning=true requires Android release keystore (key.properties or ANDROID_KEYSTORE_* env vars).")
+            }
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

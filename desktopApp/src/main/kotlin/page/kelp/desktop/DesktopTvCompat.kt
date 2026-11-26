@@ -3,9 +3,11 @@ package page.kelp.desktop
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -56,6 +58,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,6 +85,7 @@ object KeyEvent {
     const val KEYCODE_DPAD_CENTER = 23
     const val KEYCODE_SPACE = 62
     const val KEYCODE_ENTER = 66
+    const val KEYCODE_MENU = 82
     const val KEYCODE_SEARCH = 84
     const val KEYCODE_MEDIA_PLAY_PAUSE = 85
     const val KEYCODE_PAGE_UP = 92
@@ -118,6 +122,7 @@ val Any.keyCode: Int
             java.awt.event.KeyEvent.VK_F3 -> KeyEvent.KEYCODE_SEARCH
             java.awt.event.KeyEvent.VK_F4 -> KeyEvent.KEYCODE_TV
             java.awt.event.KeyEvent.VK_G -> KeyEvent.KEYCODE_GUIDE
+            java.awt.event.KeyEvent.VK_CONTEXT_MENU -> KeyEvent.KEYCODE_MENU
             else -> KeyEvent.KEYCODE_UNKNOWN
         }
         else -> KeyEvent.KEYCODE_UNKNOWN
@@ -349,10 +354,12 @@ object CardDefaults {
     ) = TvSurfaceGlow(glow = glow, focusedGlow = focusedGlow)
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun Surface(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     shape: Shape = RoundedCornerShape(8.dp),
     colors: TvSurfaceColors = ClickableSurfaceDefaults.colors(),
     border: TvSurfaceBorder = ClickableSurfaceDefaults.border(),
@@ -414,13 +421,25 @@ fun Surface(
                     false
                 }
             }
-            .clickable(
+            .then(
+                if (onLongClick != null) {
+                    Modifier.onPointerEvent(PointerEventType.Press) { pointerEvent ->
+                        if (pointerEvent.buttons.isSecondaryPressed) {
+                            onLongClick()
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
                     runCatching { selfFocusRequester.requestFocus() }
                     onClick()
-                }
+                },
+                onLongClick = onLongClick
             )
     ) {
         CompositionLocalProvider(
@@ -493,12 +512,14 @@ object ListItemDefaults {
     ) = TvSurfaceScale(scale = scale, focusedScale = focusedScale)
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ListItem(
     selected: Boolean,
     onClick: () -> Unit,
     headlineContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     supportingContent: (@Composable () -> Unit)? = null,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
@@ -561,13 +582,25 @@ fun ListItem(
                     false
                 }
             }
-            .clickable(
+            .then(
+                if (onLongClick != null) {
+                    Modifier.onPointerEvent(PointerEventType.Press) { pointerEvent ->
+                        if (pointerEvent.buttons.isSecondaryPressed) {
+                            onLongClick()
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
                     runCatching { selfFocusRequester.requestFocus() }
                     onClick()
-                }
+                },
+                onLongClick = onLongClick
             )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

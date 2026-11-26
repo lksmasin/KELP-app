@@ -59,10 +59,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer. onPointerEvent
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import page.kelp.core.addon.ResolvedStream
 import page.kelp.core.i18n.kelpStrings
+import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.MediaType
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
@@ -135,7 +140,8 @@ fun TvPlayerScreen(
     controller: KelpAppController,
     stream: ResolvedStream,
     isGlobalScreensaverActive: Boolean = false,
-    onEscalatePauseToScreensaver: () -> Unit = {}
+    onEscalatePauseToScreensaver: () -> Unit = {},
+    onToggleFullscreen: () -> Unit = {}
 ) {
     val s = kelpStrings()
     val playerState by controller.playerBackend.state.collectAsState()
@@ -179,11 +185,36 @@ fun TvPlayerScreen(
     var scrubbingFraction by remember(stream.id) { mutableStateOf<Float?>(null) }
     var activeModal by remember { mutableStateOf(TvPlayerModal.NONE) }
     var lastInteractionTick by remember { mutableLongStateOf(0L) }
+    var volumeHudText by remember { mutableStateOf<String?>(null) }
+    var volumeHudTick by remember { mutableLongStateOf(0L) }
     var resizeMode by remember {
         mutableIntStateOf(mpvBackend?.videoResizeMode ?: RESIZE_MODE_FIT)
     }
 
+    LaunchedEffect(volumeHudTick) {
+        if (volumeHudText != null) {
+            delay(1600L)
+            volumeHudText = null
+        }
+    }
+
+    fun adjustVolume(delta: Int) {
+        val currentVol = controller.playerBackend.state.value.volumePercent
+        val nextVol = (currentVol + delta).coerceIn(0, 150)
+        controller.playerBackend.setVolume(nextVol)
+        volumeHudText = if (nextVol == 0) s.playerMutedLabel else s.playerVolumeLabel(nextVol)
+        volumeHudTick++
+    }
+
+    fun toggleMuteWithHud() {
+        controller.playerBackend.toggleMute()
+        val st = controller.playerBackend.state.value
+        volumeHudText = if (st.isMuted) s.playerMutedLabel else s.playerVolumeLabel(st.volumePercent)
+        volumeHudTick++
+    }
+
     val rootFocusRequester = remember { FocusRequester() }
+    val volumeBtnFocusRequester = remember { FocusRequester() }
     val subtitlesBtnFocusRequester = remember { FocusRequester() }
     val audioBtnFocusRequester = remember { FocusRequester() }
     val seekBarFocusRequester = remember { FocusRequester() }
@@ -539,8 +570,19 @@ fun TvPlayerScreen(
                     }
                 }
             }
+            .onPointerEvent(PointerEventType.Scroll) { pointerEvent ->
+                if (activeModal == TvPlayerModal.NONE && playerState.errorMessage == null && !isPauseShowcaseActive) {
+                    val scrollY = pointerEvent.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                    if (scrollY != 0f) {
+                        lastInteractionTick++
+                        adjustVolume(if (scrollY < 0f) +5 else -5)
+                    }
+                }
+            }
             .onPreviewKeyEvent { event ->
-                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown && event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
+                    return@onPreviewKeyEvent false
+                }
                 lastInteractionTick++
                 val keyCode = event.nativeKeyEvent.keyCode
 
@@ -554,11 +596,40 @@ fun TvPlayerScreen(
 
                 if (isPauseShowcaseActive) {
                     isPauseShowcaseActive = false
-                    if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+                    if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE || event.key == Key.K) {
                         controller.playerBackend.togglePlayPause()
                     }
                     osdVisible = true
                     return@onPreviewKeyEvent true
+                }
+
+                if (playerState.errorMessage == null && event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.K -> {
+                            controller.playerBackend.togglePlayPause()
+                            osdVisible = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.J -> {
+                            controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
+                            osdVisible = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.L -> {
+                            controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
+                            osdVisible = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.M -> {
+                            toggleMuteWithHud()
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.F -> {
+                            onToggleFullscreen()
+                            return@onPreviewKeyEvent true
+                        }
+                        else -> Unit
+                    }
                 }
 
                 when (keyCode) {
@@ -604,10 +675,15 @@ fun TvPlayerScreen(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (!osdVisible && playerState.errorMessage == null) {
+                            adjustVolume(+5)
+                            true
+                        } else false
+                    }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (!osdVisible && playerState.errorMessage == null) {
-                            osdVisible = true
+                            adjustVolume(-5)
                             true
                         } else false
                     }
@@ -672,6 +748,7 @@ fun TvPlayerScreen(
 
         // 3. Center Buffering or Error Status
         if (playerState.errorMessage != null) {
+            val errorExternalFocusRequester = remember { FocusRequester() }
             val errorBackFocusRequester = remember { FocusRequester() }
             Box(
                 modifier = Modifier
@@ -681,7 +758,7 @@ fun TvPlayerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(
-                    modifier = Modifier.widthIn(max = 580.dp),
+                    modifier = Modifier.widthIn(max = 640.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
@@ -713,6 +790,44 @@ fun TvPlayerScreen(
                                         KeyEvent.KEYCODE_DPAD_DOWN,
                                         KeyEvent.KEYCODE_DPAD_LEFT -> true
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            runCatching { errorExternalFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                        )
+                        TvPlayerPillButton(
+                            label = s.externalPlayerErrorRescue,
+                            icon = KelpIconType.EXTERNAL_OPEN,
+                            dimmed = false,
+                            onClick = {
+                                val summary = selectedMedia ?: MediaSummary(
+                                    id = stream.id,
+                                    title = mainTitle,
+                                    type = MediaType.MOVIE
+                                )
+                                controller.stopPlaybackAndSaveProgress(currentSeason, currentEpisode)
+                                controller.openStreamInExternalPlayer(
+                                    summary = summary,
+                                    stream = stream,
+                                    targetAppId = null,
+                                    season = currentSeason,
+                                    episode = currentEpisode
+                                )
+                            },
+                            modifier = Modifier
+                                .focusRequester(errorExternalFocusRequester)
+                                .onPreviewKeyEvent { event ->
+                                    if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                    when (event.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP,
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> true
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            runCatching { errorExitFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                             runCatching { errorBackFocusRequester.requestFocus() }
                                             true
                                         }
@@ -734,7 +849,7 @@ fun TvPlayerScreen(
                                         KeyEvent.KEYCODE_DPAD_DOWN,
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> true
                                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            runCatching { errorExitFocusRequester.requestFocus() }
+                                            runCatching { errorExternalFocusRequester.requestFocus() }
                                             true
                                         }
                                         else -> false
@@ -754,6 +869,36 @@ fun TvPlayerScreen(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
                 )
+            }
+        }
+
+        // 3b. Monochrome Desktop Volume HUD Pill (mouse wheel / Up-Down / M mute)
+        volumeHudText?.let { volMsg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 28.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xE6101010))
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(50))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    KelpIcon(
+                        icon = if (playerState.isMuted || playerState.volumePercent == 0) KelpIconType.VOLUME_MUTE else KelpIconType.VOLUME,
+                        color = Color.White,
+                        size = 15.dp
+                    )
+                    Text(
+                        text = volMsg,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
@@ -838,6 +983,35 @@ fun TvPlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            TvPlayerPillButton(
+                                label = if (playerState.isMuted || playerState.volumePercent == 0) s.playerMutedLabel else "${playerState.volumePercent} %",
+                                icon = if (playerState.isMuted || playerState.volumePercent == 0) KelpIconType.VOLUME_MUTE else KelpIconType.VOLUME,
+                                dimmed = false,
+                                onClick = { toggleMuteWithHud() },
+                                modifier = Modifier
+                                    .focusRequester(volumeBtnFocusRequester)
+                                    .onFocusChanged { if (it.isFocused) focusedBottomIndex = -1 }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                        when (event.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                adjustVolume(+5)
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> true
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                runCatching { subtitlesBtnFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                runCatching { seekBarFocusRequester.requestFocus() }
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                            )
+
                             TvPlayerCircleIconButton(
                                 icon = KelpIconType.SUBTITLES,
                                 onClick = { activeModal = TvPlayerModal.SUBTITLES },
@@ -855,7 +1029,10 @@ fun TvPlayerScreen(
                                                 }
                                                 true
                                             }
-                                            KeyEvent.KEYCODE_DPAD_LEFT -> true
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                runCatching { volumeBtnFocusRequester.requestFocus() }
+                                                true
+                                            }
                                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                                 runCatching { audioBtnFocusRequester.requestFocus() }
                                                 true
@@ -926,11 +1103,11 @@ fun TvPlayerScreen(
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                                 when (event.nativeKeyEvent.keyCode) {
                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        controller.playerBackend.seekTo((playerState.positionMs - 10_000L).coerceAtLeast(0L))
+                                        controller.playerBackend.seekTo((playerState.positionMs - seekStepMs).coerceAtLeast(0L))
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        controller.playerBackend.seekTo(playerState.positionMs + 10_000L)
+                                        controller.playerBackend.seekTo(playerState.positionMs + seekStepMs)
                                         true
                                     }
                                     KeyEvent.KEYCODE_DPAD_UP -> {

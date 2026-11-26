@@ -66,6 +66,7 @@ import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.sync.SyncConfig
 import page.kelp.core.sync.SyncPlatformKind
 import page.kelp.core.sync.SyncRunState
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
@@ -1771,6 +1772,7 @@ private fun MobileAppSettingsSection(
     val settings by controller.appSettings.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
     val profiles by controller.storage.profiles.collectAsState()
+    val updateState by controller.updateState.collectAsState()
     val profileName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) s.profileMainDefault else activeProfile.name
     val fontScales = listOf(85 to "85 %", 100 to "100 %", 115 to "115 %", 130 to "130 %")
     val startupPromptOptions = listOf(
@@ -1833,6 +1835,77 @@ private fun MobileAppSettingsSection(
             )
         }
 
+        // In-App Updates (Beta / Stable)
+        item(key = "hdr_updates") {
+            Spacer(Modifier.height(4.dp))
+            MobileSettingsGroupHeader(s.settingsSectionUpdates)
+        }
+        item(key = "upd_channel") {
+            MobilePillGroupCard(
+                title = s.settingsUpdateChannelTitle,
+                options = listOf(
+                    "beta" to s.settingsUpdateChannelBeta,
+                    "stable" to s.settingsUpdateChannelStable
+                ),
+                selectedValue = settings.updateChannel,
+                onSelect = { ch -> controller.updateSettings { it.copy(updateChannel = ch) } }
+            )
+        }
+        item(key = "upd_auto") {
+            MobileSwitchRow(
+                title = s.settingsAutoCheckUpdatesTitle,
+                subtitle = s.settingsAutoCheckUpdatesDesc,
+                checked = settings.autoCheckUpdatesEnabled,
+                onCheckedChange = { v -> controller.updateSettings { it.copy(autoCheckUpdatesEnabled = v) } }
+            )
+        }
+        item(key = "upd_action") {
+            val updTitle = when (updateState.status) {
+                AppUpdateStatus.UPDATE_AVAILABLE ->
+                    s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
+                AppUpdateStatus.DOWNLOADING ->
+                    s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
+                AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
+                else -> s.settingsCheckUpdatesNow
+            }
+            val updSubtitle = when (updateState.status) {
+                AppUpdateStatus.CHECKING -> s.updateChecking
+                AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
+                AppUpdateStatus.UPDATE_AVAILABLE ->
+                    updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
+                        ?: s.updateDownloadAndInstall
+                AppUpdateStatus.DOWNLOADING ->
+                    "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
+                AppUpdateStatus.READY_TO_INSTALL ->
+                    updateState.downloadedFilePath ?: s.updateInstallNow
+                AppUpdateStatus.ERROR ->
+                    s.updateErrorMessage(updateState.errorMessage.orEmpty())
+                AppUpdateStatus.IDLE ->
+                    "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+            }
+            val updTrailing = when (updateState.status) {
+                AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
+                AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
+                AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
+                AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
+                else -> s.commonRefresh
+            }
+            MobileSheetActionRow(
+                title = updTitle,
+                subtitle = updSubtitle,
+                icon = KelpIconType.DOWNLOAD,
+                trailingText = updTrailing,
+                onClick = {
+                    when (updateState.status) {
+                        AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
+                        AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
+                        AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
+                        else -> controller.checkForUpdates(manual = true)
+                    }
+                }
+            )
+        }
+
         // Runtime Diagnostics Card
         item(key = "hdr_diag") {
             Spacer(Modifier.height(4.dp))
@@ -1872,6 +1945,22 @@ private fun MobileAppSettingsSection(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+        item(key = "app_export_diagnostics") {
+            MobileSheetActionRow(
+                title = s.settingsExportDiagnosticsTitle,
+                subtitle = s.settingsExportDiagnosticsDesc,
+                icon = KelpIconType.FILE_JSON,
+                trailingText = s.settingsExportDiagnosticsAction,
+                onClick = {
+                    val path = controller.exportDiagnosticsReport()
+                    if (path != null) {
+                        onStatus(s.diagnosticsExportedToast(path))
+                    } else {
+                        onStatus(s.diagnosticsExportFailedToast)
+                    }
+                }
+            )
         }
 
         // Reset & Factory Reset Zone

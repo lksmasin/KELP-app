@@ -5,7 +5,10 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import page.kelp.core.player.ExternalPlayerApp
+import page.kelp.core.player.ExternalPlayerRequest
 import page.kelp.core.player.LibMpvJnaBackend
+import page.kelp.core.player.buildDesktopExternalPlayerCommand
 import page.kelp.ui.KelpBrandPaths
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -13,6 +16,29 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class SharedLogicDesktopTest {
+
+    @Test
+    fun testVersionMetadataMatchesGradlePropertiesAndReleaseConstraints() {
+        val propsFile = listOf(File("../gradle.properties"), File("gradle.properties"))
+            .firstOrNull { it.isFile }
+        assertNotNull(propsFile, "gradle.properties must exist at repository root")
+        val props = java.util.Properties().apply {
+            propsFile.inputStream().use { load(it) }
+        }
+
+        assertEquals(props.getProperty("kelpVersionName"), KelpVersion.NAME)
+        assertEquals(props.getProperty("kelpDesktopPackageVersion"), KelpVersion.DESKTOP_PACKAGE_VERSION)
+        assertEquals(props.getProperty("kelpVersionCode")?.toIntOrNull(), KelpVersion.BASE_VERSION_CODE)
+
+        // Ensure Android in-place update safety (>= 10, strictly above legacy Flutter v6 versionCode=9)
+        assertTrue(KelpVersion.BASE_VERSION_CODE >= 1000, "Base versionCode must be >= 1000 for 7.x series")
+        assertTrue(KelpVersion.NAME.startsWith("7."), "Version name must be 7.x beta, got ${KelpVersion.NAME}")
+        // jpackage requires strict numeric MAJOR.MINOR.PATCH
+        assertTrue(
+            Regex("""^\d+\.\d+\.\d+$""").matches(KelpVersion.DESKTOP_PACKAGE_VERSION),
+            "jpackage packageVersion must be numeric X.Y.Z, got ${KelpVersion.DESKTOP_PACKAGE_VERSION}"
+        )
+    }
 
     @Test
     fun testKelpBrandVectorPathsParseWithExpectedBounds() {
@@ -25,7 +51,7 @@ class SharedLogicDesktopTest {
     }
 
     @Test
-    fun testLibMpvJnaRenderContextProducesVideoFramesAndPlaysMkv() = runBlocking {
+    fun testLibMpvJnaRenderContextProducesVideoFramesAndPlaysMkv(): Unit = runBlocking {
         val backend = LibMpvJnaBackend()
         val tempDir = Files.createTempDirectory("kelp_mpv_test").toFile()
         try {
@@ -91,14 +117,72 @@ class SharedLogicDesktopTest {
 
             if (backend.backendName.contains("JNA FFI")) {
                 assertNotNull(renderedFrame, "Expected non-null frame from $playTarget, diagnostic=${backend.lastDiagnostic}, err=${backend.state.value.errorMessage}")
-                assertEquals(1280, renderedFrame.width)
-                assertEquals(720, renderedFrame.height)
+                assertEquals(1920, renderedFrame.width)
+                assertEquals(1080, renderedFrame.height)
             } else {
-                assertTrue(backend.state.value.isPlaying)
+                // Without native libmpv, backend now reports a clear localized error rather than faking playback
+                assertTrue(!backend.state.value.isPlaying)
+                assertNotNull(backend.state.value.errorMessage)
             }
         } finally {
             backend.release()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun testLibMpvMissingNativeLibraryShowsClearErrorInsteadOfFakePlayback(): Unit = runBlocking {
+        val backend = LibMpvJnaBackend(nativeLib = null, allowHeadlessFallback = false)
+        try {
+            backend.open(
+                url = "https://example.invalid/video.mkv",
+                headers = emptyMap(),
+                startPositionMs = 0L,
+                externalSubtitles = emptyList(),
+                chapters = emptyList(),
+                isTvEpisode = false
+            )
+            assertTrue(!backend.state.value.isPlaying, "Must not pretend to play when libmpv is unavailable")
+            val err = backend.state.value.errorMessage
+            assertNotNull(err, "Expected clear localized error message when libmpv is missing")
+            assertTrue(err.contains("mpv", ignoreCase = true), "Error should mention libmpv/mpv-2.dll: $err")
+        } finally {
+            backend.release()
+        }
+    }
+
+    @Test
+    fun testDesktopExternalPlayerCommandBuilderMpvAndVlc() {
+        val req = ExternalPlayerRequest(
+            url = "https://cdn.example.invalid/movie.mkv",
+            title = "Dune: Part Two",
+            headers = mapOf(
+                "User-Agent" to "KELP/7.0",
+                "Referer" to "https://origin.example.invalid/"
+            ),
+            startPositionMs = 125_000L
+        )
+
+        val mpvCmd = buildDesktopExternalPlayerCommand(
+            ExternalPlayerApp("mpv", "mpv", "/usr/bin/mpv"),
+            req
+        )
+        assertEquals("/usr/bin/mpv", mpvCmd.first())
+        assertTrue(mpvCmd.contains("--force-media-title=Dune: Part Two"))
+        assertTrue(mpvCmd.contains("--start=125"))
+        assertTrue(mpvCmd.contains("--user-agent=KELP/7.0"))
+        assertTrue(mpvCmd.any { it.startsWith("--http-header-fields=") && it.contains("Referer:") })
+        assertEquals(req.url, mpvCmd.last())
+
+        val vlcCmd = buildDesktopExternalPlayerCommand(
+            ExternalPlayerApp("vlc", "VLC", "/usr/bin/vlc"),
+            req
+        )
+        assertEquals("/usr/bin/vlc", vlcCmd.first())
+        assertTrue(vlcCmd.contains("--meta-title=Dune: Part Two"))
+        assertTrue(vlcCmd.contains("--start-time=125"))
+        assertTrue(vlcCmd.contains("--http-user-agent=KELP/7.0"))
+        assertTrue(vlcCmd.contains("--http-referrer=https://origin.example.invalid/"))
+        assertEquals(req.url, vlcCmd.last())
     }
 }

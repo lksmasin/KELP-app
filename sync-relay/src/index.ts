@@ -4,16 +4,12 @@
  * Strictly zero-knowledge: stores ONLY client-encrypted AES-256-GCM blobs per device and
  * 5-minute ephemeral pairing drops. No accounts, no emails, no passwords, no plaintext user data.
  *
- * Endpoints:
- *   GET    /v1/health
- *   GET    /v1/vault/:vaultId/devices             (Header: X-Kelp-Auth)
- *   GET    /v1/vault/:vaultId/devices/:deviceId   (Header: X-Kelp-Auth)
- *   PUT    /v1/vault/:vaultId/devices/:deviceId   (Header: X-Kelp-Auth)
- *   DELETE /v1/vault/:vaultId/devices/:deviceId   (Header: X-Kelp-Auth)
- *   POST   /v1/pair/:slotId                       (5-min TTL encrypted short pairing drop)
- *   GET    /v1/pair/:slotId                       (one-time destructive read)
- *   POST   /v1/relay/:sessionId                   (compat with QrBlindRelaySync, 5-min TTL)
- *   GET    /v1/relay/:sessionId                   (one-time destructive read)
+ * Concurrency & hardening:
+ * - Auth hash is stored separately (`vault_auth:<vaultId>`) and each device's metadata lives in its
+ *   own KV key (`vault_meta:<vaultId>:<deviceId>`) enumerated via `KV.list({ prefix })`, eliminating
+ *   read-modify-write races when multiple devices sync concurrently.
+ * - Supports `If-None-Match` (304 Not Modified) on device blob fetches.
+ * - Rate-limits ephemeral pairing endpoints per client IP and validates JSON payloads.
  */
 
 export interface Env {
@@ -26,13 +22,17 @@ const MAX_BLOB_BYTES = 512 * 1024; // 512 KiB per encrypted device snapshot
 const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{4,80}$/;
 const SAFE_AUTH_REGEX = /^[a-fA-F0-9]{32,128}$/;
 
+const PAIR_RATE_WINDOW_MS = 60_000;
+const PAIR_RATE_LIMIT = 30;
+const pairIpBuckets = new Map<string, { windowStart: number; count: number }>();
+
 interface VaultIndexEntry {
   deviceId: string;
   etag: string;
   updatedAtEpochMs: number;
 }
 
-interface VaultIndex {
+interface LegacyVaultIndex {
   authHash: string;
   devices: Record<string, VaultIndexEntry>;
 }
@@ -63,10 +63,36 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
-async function readLimitedText(request: Request, maxBytes: number): Promise<string | null> {
+async function readLimitedJsonText(request: Request, maxBytes: number): Promise<string | null> {
   const buf = await request.arrayBuffer();
   if (buf.byteLength === 0 || buf.byteLength > maxBytes) return null;
-  return new TextDecoder().decode(buf);
+  const text = new TextDecoder().decode(buf);
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  } catch {
+    return null;
+  }
+  return text;
+}
+
+function checkPairRateLimit(request: Request): boolean {
+  const ip =
+    request.headers.get("CF-Connecting-IP") ??
+    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ??
+    "local";
+  const now = Date.now();
+  const bucket = pairIpBuckets.get(ip);
+  if (!bucket || now - bucket.windowStart >= PAIR_RATE_WINDOW_MS) {
+    if (pairIpBuckets.size > 4096) pairIpBuckets.clear();
+    pairIpBuckets.set(ip, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (bucket.count >= PAIR_RATE_LIMIT) {
+    return false;
+  }
+  bucket.count++;
+  return true;
 }
 
 export default {
@@ -80,11 +106,14 @@ export default {
 
     // GET /v1/health
     if (parts.length === 2 && parts[0] === "v1" && parts[1] === "health") {
-      return jsonResponse({ ok: true, service: "kelp-zero-knowledge-sync-relay", version: 1 });
+      return jsonResponse({ ok: true, service: "kelp-zero-knowledge-sync-relay", version: 2 });
     }
 
     // Ephemeral one-time drops: /v1/pair/:slotId and /v1/relay/:sessionId
     if (parts.length === 3 && parts[0] === "v1" && (parts[1] === "pair" || parts[1] === "relay")) {
+      if (!checkPairRateLimit(request)) {
+        return jsonResponse({ error: "rate_limited" }, 429, { "Retry-After": "60" });
+      }
       const namespace = parts[1];
       const slotId = parts[2];
       if (!SAFE_ID_REGEX.test(slotId)) {
@@ -93,7 +122,7 @@ export default {
       const kvKey = `${namespace}:${slotId}`;
 
       if (request.method === "POST") {
-        const body = await readLimitedText(request, 64 * 1024);
+        const body = await readLimitedJsonText(request, 64 * 1024);
         if (!body) return jsonResponse({ error: "invalid_body" }, 400);
         await env.KELP_SYNC_KV.put(kvKey, body, { expirationTtl: PAIR_TTL_SECONDS });
         return jsonResponse({ ok: true, ttlSeconds: PAIR_TTL_SECONDS }, 200);
@@ -127,18 +156,48 @@ export default {
         return jsonResponse({ error: "missing_or_invalid_auth" }, 401);
       }
       const authHash = await sha256Hex(`vault-auth:${vaultId}:${authToken}`);
-      const indexKey = `vault_idx:${vaultId}`;
-      const rawIndex = await env.KELP_SYNC_KV.get(indexKey);
-      const index: VaultIndex | null = rawIndex ? (JSON.parse(rawIndex) as VaultIndex) : null;
+      const authKey = `vault_auth:${vaultId}`;
+      const legacyIndexKey = `vault_idx:${vaultId}`;
 
-      if (index && index.authHash !== authHash) {
+      let storedAuthHash = await env.KELP_SYNC_KV.get(authKey);
+      let legacyIndex: LegacyVaultIndex | null = null;
+      if (!storedAuthHash) {
+        const rawLegacy = await env.KELP_SYNC_KV.get(legacyIndexKey);
+        if (rawLegacy) {
+          legacyIndex = JSON.parse(rawLegacy) as LegacyVaultIndex;
+          storedAuthHash = legacyIndex.authHash;
+        }
+      }
+
+      if (storedAuthHash && storedAuthHash !== authHash) {
         return jsonResponse({ error: "unauthorized" }, 403);
       }
 
+      const metaPrefix = `vault_meta:${vaultId}:`;
+
       // GET /v1/vault/:vaultId/devices
       if (parts.length === 4 && request.method === "GET") {
-        const devices = index ? Object.values(index.devices) : [];
-        return jsonResponse({ devices }, 200);
+        const deviceMap = new Map<string, VaultIndexEntry>();
+        if (legacyIndex) {
+          for (const entry of Object.values(legacyIndex.devices)) {
+            deviceMap.set(entry.deviceId, entry);
+          }
+        }
+        if (typeof env.KELP_SYNC_KV.list === "function") {
+          const listed = await env.KELP_SYNC_KV.list({ prefix: metaPrefix });
+          const metas = await Promise.all(
+            listed.keys.map(async (k) => {
+              const raw = await env.KELP_SYNC_KV.get(k.name);
+              return raw ? (JSON.parse(raw) as VaultIndexEntry) : null;
+            })
+          );
+          for (const entry of metas) {
+            if (entry?.deviceId) {
+              deviceMap.set(entry.deviceId, entry);
+            }
+          }
+        }
+        return jsonResponse({ devices: Array.from(deviceMap.values()) }, 200);
       }
 
       // /v1/vault/:vaultId/devices/:deviceId
@@ -148,9 +207,24 @@ export default {
           return jsonResponse({ error: "invalid_device_id" }, 400);
         }
         const blobKey = `vault_blob:${vaultId}:${deviceId}`;
+        const metaKey = `${metaPrefix}${deviceId}`;
 
         if (request.method === "GET") {
-          const entry = index?.devices[deviceId];
+          const rawMeta = await env.KELP_SYNC_KV.get(metaKey);
+          const entry: VaultIndexEntry | null = rawMeta
+            ? (JSON.parse(rawMeta) as VaultIndexEntry)
+            : legacyIndex?.devices[deviceId] ?? null;
+          const ifNoneMatch = request.headers.get("If-None-Match")?.trim().replace(/^"|"$/g, "");
+          if (entry?.etag && ifNoneMatch && ifNoneMatch === entry.etag) {
+            return new Response(null, {
+              status: 304,
+              headers: {
+                ETag: entry.etag,
+                "Cache-Control": "no-store",
+                ...CORS_HEADERS,
+              },
+            });
+          }
           const stored = await env.KELP_SYNC_KV.get(blobKey);
           if (!stored) return jsonResponse({ error: "not_found" }, 404);
           return new Response(stored, {
@@ -165,26 +239,31 @@ export default {
         }
 
         if (request.method === "PUT") {
-          const body = await readLimitedText(request, MAX_BLOB_BYTES);
-          if (!body) return jsonResponse({ error: "payload_too_large_or_empty" }, 413);
+          const body = await readLimitedJsonText(request, MAX_BLOB_BYTES);
+          if (!body) return jsonResponse({ error: "payload_too_large_or_invalid" }, 413);
           const etag = (await sha256Hex(body)).slice(0, 24);
           const now = Date.now();
-          const nextIndex: VaultIndex = index ?? { authHash, devices: {} };
-          nextIndex.devices[deviceId] = { deviceId, etag, updatedAtEpochMs: now };
+          const entry: VaultIndexEntry = { deviceId, etag, updatedAtEpochMs: now };
 
           await Promise.all([
+            env.KELP_SYNC_KV.put(authKey, authHash, { expirationTtl: VAULT_TTL_SECONDS }),
             env.KELP_SYNC_KV.put(blobKey, body, { expirationTtl: VAULT_TTL_SECONDS }),
-            env.KELP_SYNC_KV.put(indexKey, JSON.stringify(nextIndex), { expirationTtl: VAULT_TTL_SECONDS }),
+            env.KELP_SYNC_KV.put(metaKey, JSON.stringify(entry), { expirationTtl: VAULT_TTL_SECONDS }),
           ]);
 
           return jsonResponse({ ok: true, etag, updatedAtEpochMs: now }, 200, { ETag: etag });
         }
 
         if (request.method === "DELETE") {
-          await env.KELP_SYNC_KV.delete(blobKey);
-          if (index && index.devices[deviceId]) {
-            delete index.devices[deviceId];
-            await env.KELP_SYNC_KV.put(indexKey, JSON.stringify(index), { expirationTtl: VAULT_TTL_SECONDS });
+          await Promise.all([
+            env.KELP_SYNC_KV.delete(blobKey),
+            env.KELP_SYNC_KV.delete(metaKey),
+          ]);
+          if (legacyIndex && legacyIndex.devices[deviceId]) {
+            delete legacyIndex.devices[deviceId];
+            await env.KELP_SYNC_KV.put(legacyIndexKey, JSON.stringify(legacyIndex), {
+              expirationTtl: VAULT_TTL_SECONDS,
+            });
           }
           return jsonResponse({ ok: true }, 200);
         }

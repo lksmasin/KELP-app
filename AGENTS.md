@@ -16,9 +16,9 @@ Tento dokument (společně s modulovými soubory `shared/AGENTS.md`, `androidApp
 | Android Mobile UI | Material 3 + CameraX `1.4.2` + ZXing `3.5.3` + Media3 Session `1.11.1` (pouze v `:mobileApp`) |
 | Android Gradle Plugin / Gradle | AGP `9.1.1` / Gradle `9.5.1` (`JDK 21+`, `jvmTarget = 17` pro Android) |
 | Android SDK | `compileSdk = 37`, `targetSdk = 37`, `minSdk = 29` |
-| Android aplikace ID / Verze | Sdílené `applicationId = "page.kelp"`, unikátní `versionCode`: Mobile `base*10+1` (`20001`), TV `base*10+2` (`20002`), `versionName = "2.0.0"` |
+| Android aplikace ID / Verze | Sdílené `applicationId = "page.kelp"`, unikátní `versionCode`: Mobile `base*10+1` (`70001`), TV `base*10+2` (`70002`), `versionName = "7.0.0-beta.1"` (zdroj pravdy: `gradle.properties` + `KelpVersion.kt`) |
 | Síť / Serializace / Korutiny | Ktor `3.6.1` (`CIO` + `OkHttp`), `kotlinx-serialization 1.12.0`, `kotlinx-coroutines 1.11.0` |
-| Databáze | SQLDelight `2.4.1` (`sqlite-jdbc 3.50.1.0` na JVM, `android-driver` na Androidu), raw schema v3 (12 tabulek) bez `.sq` souborů |
+| Databáze | SQLDelight `2.4.1` (`sqlite-jdbc 3.50.1.0` na JVM, `android-driver` na Androidu), raw schema v5 (16 tabulek) bez `.sq` souborů |
 | Přehrávače | Android TV & Mobile: `Media3 / ExoPlayer 1.11.1` (`SurfaceView` + AFR / MediaSession / PiP); Desktop: `libmpv` přes `JNA 5.19.1` |
 | Synchronizace | Hybridní E2EE (AES-256-GCM + GZIP): LAN P2P (`ServerSocket` + UDP discovery + „Na TV“) + Zero-Knowledge Cloudflare Worker Relay (`sync-relay/`) |
 
@@ -74,17 +74,19 @@ Základní pilíře vizuálního jazyka KELP:
 │   └── src/
 │       ├── commonMain/kotlin/page/kelp/
 │       │   ├── core/addon/     # Neutrální protokoly (Stremio v3, Declarative JSON, WebDAV, Local)
+│       │   ├── core/diagnostics/# KelpLogger (redakce tajných údajů), KelpDiagnosticsStore, Crash Reporter
 │       │   ├── core/model/     # Modely (Media, Watch, Profile, Offline, LiveTV + M3U/Xtream/XMLTV)
-│       │   ├── core/network/   # TmdbApiClient, TraktApiClient
+│       │   ├── core/network/   # TmdbApiClient (Clear Art dle jazyka, žánry, nadcházející, trailery)
 │       │   ├── core/offline/   # OfflineDownloadManager (HTTP Range + HLS + sidecary + dávky)
 │       │   ├── core/onboarding/# QrBlindRelaySync (AES-GCM-256)
-│       │   ├── core/player/    # MediaPlayerBackend, ChapterDetector, IntroSkipClient, NextEpisodeMatcher
+│       │   ├── core/player/    # MediaPlayerBackend, ChapterDetector, IntroSkipClient, NextEpisodeMatcher, ExternalPlayerLauncher
 │       │   ├── core/search/    # QueryNormalizer, MediaTagParser, StreamProcessor, ParallelOrchestrator
-│       │   ├── core/storage/   # KelpRepository + raw SQLDelight KelpDatabaseSchema (v2, 9 tabulek)
-│       │   └── ui/             # KelpAppController, KelpIcons (55 ikon), KelpThemeAndWidgets, UiScaleCalculator
+│       │   ├── core/storage/   # KelpRepository + raw SQLDelight KelpDatabaseSchema (v5, 16 tabulek)
+│       │   ├── core/update/    # AppUpdateChecker (Beta/Stable GitHub Releases kontrola, stažení, instalace)
+│       │   └── ui/             # KelpAppController, KelpIcons, KelpThemeAndWidgets, UiScaleCalculator
 │       ├── androidMain/        # ExoPlayerSurfaceBackend, AndroidSqliteDriver, PlatformCryptoAndIo
-│       ├── jvmMain/            # LibMpvJnaBackend, JdbcSqliteDriver, DiscordRichPresence IPC
-│       └── commonTest/jvmTest/ # Jednotkové testy parseru, skórování, škálování, DB a orchestrace
+│       ├── jvmMain/            # LibMpvJnaBackend, JdbcSqliteDriver, PlatformCryptoAndIo
+│       └── commonTest/jvmTest/ # Jednotkové testy parseru, skórování, škálování, DB, aktualizací a orchestrace
 ├── androidApp/                 # Nativní Android TV UI (viz androidApp/AGENTS.md)
 ├── mobileApp/                  # Nativní Android Mobile & Tablet UI (viz mobileApp/AGENTS.md)
 ├── desktopApp/                 # Desktop UI pro Linux & Windows (viz desktopApp/AGENTS.md)
@@ -134,5 +136,5 @@ node sync-relay/test/relay.test.mjs
 
 ## 6. Známé plánované body rozšíření
 
-- **Automatický výběr nejlepšího streamu:** Zatím záměrně neimplementováno; připravené hook komentáře `TODO(auto-select)` najdeš v `shared/src/commonMain/kotlin/page/kelp/ui/KelpAppController.kt` (v `openStreamSelectModal`) a v `shared/src/commonMain/kotlin/page/kelp/core/search/StreamProcessor.kt` (na konci `processAndRank`).
-- **Nastavení Trakt / QR Sync / Discord UI:** Backend logika v `shared/` (`TraktApiClient`, `QrBlindRelaySync`, `DiscordRichPresence`, pole v `KelpAppSettings`) je připravená, ale do `TvSettingsScreen` přidej další kategorie až tehdy, když budou kompletně dotažené end-to-end včetně chybových stavů a D-pad navigace.
+- **Automatický výběr nejlepšího streamu:** Připravené hook komentáře `TODO(auto-select)` najdeš v `shared/src/commonMain/kotlin/page/kelp/ui/KelpAppController.kt` (v `openStreamSelectModal`) a v `shared/src/commonMain/kotlin/page/kelp/core/search/StreamProcessor.kt` (na konci `processAndRank`).
+- **Další volitelné integrace:** Discord Rich Presence a Trakt.tv byly pro vydání 7.0 Beta záměrně vynechány (nullable Trakt sloupce v DB schématu zůstávají kvůli zpětné kompatibilitě migrací) a mohou být čistě navrženy v budoucí verzi.

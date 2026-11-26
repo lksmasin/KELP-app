@@ -3,6 +3,7 @@ package page.kelp.tv
 import android.view.KeyEvent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +32,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -55,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.ListItem
@@ -77,6 +81,7 @@ import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.sync.SyncConfig
 import page.kelp.core.sync.SyncRunState
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
@@ -150,6 +155,7 @@ fun TvSettingsScreen(
     val syncConfig by controller.syncConfig.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
     val syncPeers by controller.syncPeers.collectAsState()
+    val updateState by controller.updateState.collectAsState()
 
     var activeTvCategory by remember { mutableStateOf(TvWorkingCategory.ADDONS) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -198,7 +204,7 @@ fun TvSettingsScreen(
         TvWorkingCategory.SUBTITLES -> 8
         TvWorkingCategory.STREAMS -> 8
         TvWorkingCategory.OFFLINE -> 16
-        TvWorkingCategory.APP -> 17
+        TvWorkingCategory.APP -> 21
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -458,65 +464,74 @@ fun TvSettingsScreen(
                         ) {
                             controller.syncCoordinator.buildCurrentPairingQrUri()
                         }
-                        LazyColumn(
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Non-focusable QR & pairing status panel
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(Color(0xFF101010), RoundedCornerShape(10.dp))
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            // Pinned QR & pairing status panel above the scrollable list so focusing
+                            // "Synchronizovat nyní" never scrolls the QR code off-screen.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF101010), RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!qrUri.isNullOrBlank()) {
+                                    KelpQrCodeCanvas(content = qrUri, size = 124.dp, quietZonePadding = 8.dp)
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    if (!qrUri.isNullOrBlank()) {
-                                        KelpQrCodeCanvas(content = qrUri, size = 148.dp, quietZonePadding = 10.dp)
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                    Text(
+                                        text = if (syncConfig.isConfigured) s.syncActiveE2ee else s.syncDisabled,
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = syncStatus.statusText,
+                                        color = Color(0xFFB3B3B3),
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!syncStatus.activeShortPairCode.isNullOrBlank()) {
                                         Text(
-                                            text = if (syncConfig.isConfigured) s.syncActiveE2ee else s.syncDisabled,
+                                            text = s.syncPairCodeBadge(syncStatus.activeShortPairCode!!),
                                             color = Color.White,
-                                            fontSize = 17.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = syncStatus.statusText,
-                                            color = Color(0xFFB3B3B3),
-                                            fontSize = 13.sp
-                                        )
-                                        if (!syncStatus.activeShortPairCode.isNullOrBlank()) {
-                                            Text(
-                                                text = s.syncPairCodeBadge(syncStatus.activeShortPairCode!!),
-                                                color = Color.White,
-                                                fontSize = 20.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
-                                        }
-                                        val peersText = if (syncPeers.isEmpty()) {
-                                            s.syncScanQrHintTv
-                                        } else {
-                                            s.syncPairedDevicesPrefix(syncPeers.size) + syncPeers.joinToString(", ") {
-                                                if (it.isOnlineOnLan) s.syncPeerLanTag(it.name) else it.name
-                                            }
-                                        }
-                                        Text(
-                                            text = peersText,
-                                            color = Color(0xFF8E8E8E),
-                                            fontSize = 12.sp,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Black
                                         )
                                     }
+                                    val peersText = if (syncPeers.isEmpty()) {
+                                        s.syncScanQrHintTv
+                                    } else {
+                                        s.syncPairedDevicesPrefix(syncPeers.size) + syncPeers.joinToString(", ") {
+                                            if (it.isOnlineOnLan) s.syncPeerLanTag(it.name) else it.name
+                                        }
+                                    }
+                                    Text(
+                                        text = peersText,
+                                        color = Color(0xFF8E8E8E),
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
 
-                            if (!syncConfig.isConfigured) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (!syncConfig.isConfigured) {
                                 item {
                                     TvMonochromeActionItem(
                                         title = s.syncEnableAndShowQr,
@@ -676,6 +691,7 @@ fun TvSettingsScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
 
@@ -1024,25 +1040,30 @@ fun TvSettingsScreen(
                             ms.toString() to s.settingsSubDelayValue(ms)
                         }
 
-                        LazyColumn(
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            item {
-                                TvSubtitleLivePreviewCard(
-                                    sampleText = s.settingsSubPreviewSample,
-                                    fontSizeSp = settings.subtitleFontSizeSp,
-                                    textColorHex = settings.subtitleColorHex,
-                                    bgColorHex = settings.subtitleBgColorHex,
-                                    bgOpacity = settings.subtitleBgOpacity,
-                                    fontWeight = settings.subtitleFontWeight,
-                                    paddingDp = settings.subtitlePaddingDp,
-                                    lineHeightMul = settings.subtitleLineHeightMultiplier
-                                )
-                            }
-                            item {
-                                TvMonochromeChoiceItem(
-                                    title = s.settingsSubFontSize,
+                            TvSubtitleLivePreviewCard(
+                                sampleText = s.settingsSubPreviewSample,
+                                fontSizeSp = settings.subtitleFontSizeSp,
+                                textColorHex = settings.subtitleColorHex,
+                                bgColorHex = settings.subtitleBgColorHex,
+                                bgOpacity = settings.subtitleBgOpacity,
+                                fontWeight = settings.subtitleFontWeight,
+                                paddingDp = settings.subtitlePaddingDp,
+                                lineHeightMul = settings.subtitleLineHeightMultiplier
+                            )
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                item {
+                                    TvMonochromeChoiceItem(
+                                        title = s.settingsSubFontSize,
                                     options = sizeOptions,
                                     selectedValue = settings.subtitleFontSizeSp.toString(),
                                     onSelect = { sz ->
@@ -1152,6 +1173,7 @@ fun TvSettingsScreen(
                                     onLeft = returnToLeftColumn
                                 )
                             }
+                        }
                         }
                     }
 
@@ -1303,7 +1325,11 @@ fun TvSettingsScreen(
                         val defaultBackupPath = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_library_backup.json"
                         val defaultFullBackupPath = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/kelp_full_backup.json"
 
+                        val offlineListState = rememberLazyListState()
+                        val offlineScrollScope = rememberCoroutineScope()
+
                         LazyColumn(
+                            state = offlineListState,
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1325,7 +1351,14 @@ fun TvSettingsScreen(
                                     },
                                     index = 0,
                                     requesters = rightRequesters,
-                                    onLeft = returnToLeftColumn
+                                    onLeft = returnToLeftColumn,
+                                    modifier = Modifier.onFocusChanged { st ->
+                                        if (st.isFocused) {
+                                            offlineScrollScope.launch {
+                                                runCatching { offlineListState.animateScrollToItem(0) }
+                                            }
+                                        }
+                                    }
                                 )
                             }
                             item {
@@ -1808,12 +1841,108 @@ fun TvSettingsScreen(
                                 )
                             }
 
+                            item { TvMonochromeSectionHeader(s.settingsSectionUpdates) }
+                            item {
+                                val channelOptions = listOf(
+                                    "beta" to s.settingsUpdateChannelBeta,
+                                    "stable" to s.settingsUpdateChannelStable
+                                )
+                                TvMonochromeChoiceItem(
+                                    title = s.settingsUpdateChannelTitle,
+                                    options = channelOptions,
+                                    selectedValue = settings.updateChannel,
+                                    onSelect = { ch ->
+                                        controller.updateSettings { it.copy(updateChannel = ch) }
+                                    },
+                                    index = 12,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
+                            item {
+                                TvMonochromeSwitchItem(
+                                    title = s.settingsAutoCheckUpdatesTitle,
+                                    subtitle = s.settingsAutoCheckUpdatesDesc,
+                                    checked = settings.autoCheckUpdatesEnabled,
+                                    onToggle = {
+                                        controller.updateSettings {
+                                            it.copy(autoCheckUpdatesEnabled = !it.autoCheckUpdatesEnabled)
+                                        }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(13, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+                            item {
+                                val updTitle = when (updateState.status) {
+                                    AppUpdateStatus.UPDATE_AVAILABLE ->
+                                        s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
+                                    AppUpdateStatus.DOWNLOADING ->
+                                        s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
+                                    AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
+                                    else -> s.settingsCheckUpdatesNow
+                                }
+                                val updSubtitle = when (updateState.status) {
+                                    AppUpdateStatus.CHECKING -> s.updateChecking
+                                    AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
+                                    AppUpdateStatus.UPDATE_AVAILABLE ->
+                                        updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
+                                            ?: s.updateDownloadAndInstall
+                                    AppUpdateStatus.DOWNLOADING ->
+                                        "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
+                                    AppUpdateStatus.READY_TO_INSTALL ->
+                                        updateState.downloadedFilePath ?: s.updateInstallNow
+                                    AppUpdateStatus.ERROR ->
+                                        s.updateErrorMessage(updateState.errorMessage.orEmpty())
+                                    AppUpdateStatus.IDLE ->
+                                        "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+                                }
+                                val updTrailing = when (updateState.status) {
+                                    AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
+                                    AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
+                                    AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
+                                    AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
+                                    else -> s.commonRefresh
+                                }
+                                TvMonochromeActionItem(
+                                    title = updTitle,
+                                    subtitle = updSubtitle,
+                                    trailingText = updTrailing,
+                                    icon = KelpIconType.DOWNLOAD,
+                                    onClick = {
+                                        when (updateState.status) {
+                                            AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
+                                            AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
+                                            AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
+                                            else -> controller.checkForUpdates(manual = true)
+                                        }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(14, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+
                             item { TvMonochromeSectionHeader(s.settingsSectionDiagnostics) }
                             item {
                                 TvRuntimeAboutDiagnosticsCard(
                                     s = s,
                                     playerDiagnostic = diagnostics.playerDiagnostic,
                                     dataDir = diagnostics.appDataDirectory
+                                )
+                            }
+                            item {
+                                TvMonochromeActionItem(
+                                    title = s.settingsExportDiagnosticsTitle,
+                                    subtitle = s.settingsExportDiagnosticsDesc,
+                                    trailingText = s.settingsExportDiagnosticsAction,
+                                    icon = KelpIconType.FILE_JSON,
+                                    onClick = {
+                                        val exported = controller.exportDiagnosticsReport()
+                                        statusBanner = if (exported != null) {
+                                            s.diagnosticsExportedToast(exported)
+                                        } else {
+                                            s.diagnosticsExportFailedToast
+                                        }
+                                    },
+                                    modifier = Modifier.tvSettingsRightItemNav(15, rightRequesters, returnToLeftColumn)
                                 )
                             }
 
@@ -1828,7 +1957,7 @@ fun TvSettingsScreen(
                                         controller.clearSearchHistory()
                                         statusBanner = s.settingsClearSearchHistoryToast
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(12, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(16, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1849,7 +1978,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(13, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(17, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1870,7 +1999,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(14, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(18, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1891,7 +2020,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(15, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(19, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1910,7 +2039,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(16, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(20, rightRequesters, returnToLeftColumn)
                                 )
                             }
                         }
@@ -2548,7 +2677,8 @@ private fun TvMinimalDpadTextInputPane(
 private fun TvInlineKeyActionChip(
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fillWidth: Boolean = true
 ) {
     var isFocused by remember { mutableStateOf(false) }
     Surface(
@@ -2565,8 +2695,9 @@ private fun TvInlineKeyActionChip(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .fillMaxHeight()
+                .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -2652,7 +2783,8 @@ private fun TvMonochromeChoiceItem(
     index: Int,
     requesters: List<FocusRequester>,
     onLeft: () -> Unit,
-    subtitleOverride: String? = null
+    subtitleOverride: String? = null,
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val currentIndex = options.indexOfFirst { it.first == selectedValue }.coerceAtLeast(0)
@@ -2671,7 +2803,7 @@ private fun TvMonochromeChoiceItem(
     ListItem(
         selected = false,
         onClick = cycleNext,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .onFocusChanged { isFocused = it.isFocused }
             .tvSettingsRightItemNav(
@@ -2948,7 +3080,7 @@ private fun TvRuntimeAboutDiagnosticsCard(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            text = "KELP v2.0.0  •  ${currentPlatformKind()}",
+            text = "KELP ${page.kelp.KelpVersion.DISPLAY}  •  ${currentPlatformKind()}",
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold
@@ -3028,13 +3160,15 @@ private fun TvMonochromeConfirmDialog(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TvInlineKeyActionChip(
+                    TvConfirmDialogActionButton(
                         label = cancelLabel,
+                        emphasized = false,
                         onClick = onDismiss,
                         modifier = Modifier
-                            .widthIn(min = 120.dp)
+                            .widthIn(min = 124.dp)
                             .focusRequester(cancelRequester)
                             .onPreviewKeyEvent { event ->
                                 if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
@@ -3056,8 +3190,9 @@ private fun TvMonochromeConfirmDialog(
                                 } else false
                             }
                     )
-                    TvInlineKeyActionChip(
+                    TvConfirmDialogActionButton(
                         label = confirmLabel,
+                        emphasized = true,
                         onClick = onConfirm,
                         modifier = Modifier
                             .widthIn(min = 140.dp)
@@ -3084,6 +3219,54 @@ private fun TvMonochromeConfirmDialog(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvConfirmDialogActionButton(
+    label: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val idleBg = if (emphasized) Color.White.copy(alpha = 0.16f) else Color(0xFF1A1A1A)
+    val idleBorder = if (emphasized) Color.White.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.16f)
+    Surface(
+        onClick = onClick,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = idleBg,
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, idleBorder), shape = RoundedCornerShape(8.dp)),
+            focusedBorder = Border.None
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        modifier = modifier
+            .height(40.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .align(Alignment.Center)
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (isFocused) Color.Black else Color.White,
+                fontSize = 14.sp,
+                fontWeight = if (isFocused || emphasized) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

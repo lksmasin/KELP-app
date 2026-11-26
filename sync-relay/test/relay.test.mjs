@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 
-// Strip simple TypeScript type annotations so Node can execute src/index.ts directly without npm install
 const srcPath = path.resolve(import.meta.dirname, "../src/index.ts");
-const tsSource = fs.readFileSync(srcPath, "utf8");
 
-// Minimal in-memory KV mock matching Cloudflare KVNamespace
+// Minimal in-memory KV mock matching Cloudflare KVNamespace (including prefix list)
 function createMemoryKv() {
   const store = new Map();
   return {
@@ -20,11 +16,16 @@ function createMemoryKv() {
     async delete(key) {
       store.delete(key);
     },
+    async list({ prefix = "" } = {}) {
+      const keys = [];
+      for (const k of store.keys()) {
+        if (k.startsWith(prefix)) keys.push({ name: k });
+      }
+      return { keys, list_complete: true };
+    },
   };
 }
 
-// Verify TypeScript source parses cleanly using Node's native strip-types if available,
-// or import directly under Node 22.6+ / 24 experimental/native TS support.
 const workerModule = await import(srcPath);
 const worker = workerModule.default;
 const env = { KELP_SYNC_KV: createMemoryKv() };
@@ -35,10 +36,17 @@ const env = { KELP_SYNC_KV: createMemoryKv() };
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.equal(data.ok, true);
+  assert.equal(data.version, 2);
 }
 
-// 2. Short pairing code one-time destructive drop
+// 2. Short pairing code one-time destructive drop + JSON validation
 {
+  const badRes = await worker.fetch(
+    new Request("https://relay.kelp.page/v1/pair/slot_12345678", { method: "POST", body: "not-json" }),
+    env
+  );
+  assert.equal(badRes.status, 400);
+
   const payload = JSON.stringify({ ivBase64Url: "abc", ciphertextBase64Url: "xyz", createdAtEpochMs: 123 });
   const postRes = await worker.fetch(
     new Request("https://relay.kelp.page/v1/pair/slot_12345678", { method: "POST", body: payload }),
@@ -55,29 +63,41 @@ const env = { KELP_SYNC_KV: createMemoryKv() };
   assert.equal(get2.status, 404);
 }
 
-// 3. Vault PUT, LIST, GET, auth enforcement, DELETE
+// 3. Vault concurrent PUTs, LIST, GET, If-None-Match 304, auth enforcement, DELETE
 {
   const auth = "a".repeat(64);
   const wrongAuth = "b".repeat(64);
   const vaultUrl = "https://relay.kelp.page/v1/vault/vault_abcdef123456/devices";
-  const blob = JSON.stringify({ version: 1, vaultId: "vault_abcdef123456", deviceId: "dev_phone_1", ciphertextBase64Url: "CIPHERTEXT" });
+  const blob1 = JSON.stringify({ version: 1, vaultId: "vault_abcdef123456", deviceId: "dev_phone_1", ciphertextBase64Url: "CIPHERTEXT_1" });
+  const blob2 = JSON.stringify({ version: 1, vaultId: "vault_abcdef123456", deviceId: "dev_tv_2", ciphertextBase64Url: "CIPHERTEXT_2" });
 
   // Missing auth rejected
   const unauth = await worker.fetch(new Request(vaultUrl), env);
   assert.equal(unauth.status, 401);
 
-  // Store device blob
-  const putRes = await worker.fetch(
-    new Request(`${vaultUrl}/dev_phone_1`, {
-      method: "PUT",
-      headers: { "X-Kelp-Auth": auth, "Content-Type": "application/json" },
-      body: blob,
-    }),
-    env
-  );
-  assert.equal(putRes.status, 200);
-  const putJson = await putRes.json();
-  assert.ok(putJson.etag);
+  // Concurrent PUT from two devices must preserve BOTH entries without clobbering
+  const [putRes1, putRes2] = await Promise.all([
+    worker.fetch(
+      new Request(`${vaultUrl}/dev_phone_1`, {
+        method: "PUT",
+        headers: { "X-Kelp-Auth": auth, "Content-Type": "application/json" },
+        body: blob1,
+      }),
+      env
+    ),
+    worker.fetch(
+      new Request(`${vaultUrl}/dev_tv_2`, {
+        method: "PUT",
+        headers: { "X-Kelp-Auth": auth, "Content-Type": "application/json" },
+        body: blob2,
+      }),
+      env
+    ),
+  ]);
+  assert.equal(putRes1.status, 200);
+  assert.equal(putRes2.status, 200);
+  const putJson1 = await putRes1.json();
+  assert.ok(putJson1.etag);
 
   // Wrong auth must be rejected with 403
   const forbidden = await worker.fetch(
@@ -86,15 +106,16 @@ const env = { KELP_SYNC_KV: createMemoryKv() };
   );
   assert.equal(forbidden.status, 403);
 
-  // List devices
+  // List devices returns BOTH devices
   const listRes = await worker.fetch(
     new Request(vaultUrl, { headers: { "X-Kelp-Auth": auth } }),
     env
   );
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
-  assert.equal(listJson.devices.length, 1);
-  assert.equal(listJson.devices[0].deviceId, "dev_phone_1");
+  assert.equal(listJson.devices.length, 2);
+  const ids = listJson.devices.map((d) => d.deviceId).sort();
+  assert.deepEqual(ids, ["dev_phone_1", "dev_tv_2"]);
 
   // Fetch blob
   const getRes = await worker.fetch(
@@ -102,8 +123,17 @@ const env = { KELP_SYNC_KV: createMemoryKv() };
     env
   );
   assert.equal(getRes.status, 200);
-  assert.equal(await getRes.text(), blob);
-  assert.equal(getRes.headers.get("ETag"), putJson.etag);
+  assert.equal(await getRes.text(), blob1);
+  assert.equal(getRes.headers.get("ETag"), putJson1.etag);
+
+  // Conditional GET with matching ETag returns 304 Not Modified
+  const notModRes = await worker.fetch(
+    new Request(`${vaultUrl}/dev_phone_1`, {
+      headers: { "X-Kelp-Auth": auth, "If-None-Match": putJson1.etag },
+    }),
+    env
+  );
+  assert.equal(notModRes.status, 304);
 
   // Delete blob
   const delRes = await worker.fetch(

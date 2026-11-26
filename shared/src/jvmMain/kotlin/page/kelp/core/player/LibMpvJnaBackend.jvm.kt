@@ -100,14 +100,26 @@ interface PosixDlLib : Library {
                     runCatching { Native.load("c", PosixDlLib::class.java) }.getOrNull()
                 } ?: return
 
-                // 1. Check if RPMFusion / full ffmpeg libs exist in /usr/lib64/ffmpeg
-                val rpmFusionAvCodec = File("/usr/lib64/ffmpeg/libavcodec.so.62")
-                if (rpmFusionAvCodec.exists()) {
-                    runCatching { dl.dlopen(rpmFusionAvCodec.absolutePath, RTLD_FLAGS) }
-                    return
+                // 1. Check if RPMFusion / full ffmpeg libs exist on the host (multi-SONAME & multi-arch)
+                val arch = System.getProperty("os.arch").orEmpty().lowercase()
+                val flatpakArch = if (arch.contains("aarch64") || arch.contains("arm64")) "aarch64" else "x86_64"
+                val gnuLibSubdir = if (flatpakArch == "aarch64") "aarch64-linux-gnu" else "x86_64-linux-gnu"
+                val avCodecNames = listOf("libavcodec.so.63", "libavcodec.so.62", "libavcodec.so.61", "libavcodec.so.60")
+
+                val hostFfmpegDirs = listOf(
+                    File("/usr/lib64/ffmpeg"),
+                    File("/usr/lib/$gnuLibSubdir/ffmpeg"),
+                    File("/usr/local/lib")
+                )
+                for (dir in hostFfmpegDirs) {
+                    val found = avCodecNames.map { File(dir, it) }.firstOrNull { it.exists() }
+                    if (found != null) {
+                        runCatching { dl.dlopen(found.absolutePath, RTLD_FLAGS) }
+                        return
+                    }
                 }
 
-                // 2. If the host has Fedora's stripped libavcodec-free, check installed Freedesktop codecs-extra runtimes
+                // 2. If the host has stripped libavcodec-free, check installed Freedesktop codecs-extra runtimes
                 val home = System.getProperty("user.home").orEmpty()
                 val flatpakRoots = listOf(
                     File("/var/lib/flatpak/runtime"),
@@ -118,7 +130,7 @@ interface PosixDlLib : Library {
                 val platformLibDirs = mutableListOf<File>()
 
                 for (root in flatpakRoots) {
-                    val extraBase = File(root, "org.freedesktop.Platform.codecs-extra/x86_64")
+                    val extraBase = File(root, "org.freedesktop.Platform.codecs-extra/$flatpakArch")
                     if (extraBase.isDirectory) {
                         extraBase.listFiles()?.sortedByDescending { it.name }?.forEach { verDir ->
                             val activeLib = File(verDir, "active/files/lib")
@@ -133,15 +145,15 @@ interface PosixDlLib : Library {
                         }
                     }
 
-                    val platBase = File(root, "org.freedesktop.Platform/x86_64")
+                    val platBase = File(root, "org.freedesktop.Platform/$flatpakArch")
                     if (platBase.isDirectory) {
                         platBase.listFiles()?.sortedByDescending { it.name }?.forEach { verDir ->
-                            val activeLib = File(verDir, "active/files/lib/x86_64-linux-gnu")
+                            val activeLib = File(verDir, "active/files/lib/$gnuLibSubdir")
                             if (activeLib.isDirectory) {
                                 platformLibDirs.add(activeLib)
                             } else {
                                 verDir.listFiles()?.firstOrNull { it.isDirectory }?.let { commitDir ->
-                                    val libDir = File(commitDir, "files/lib/x86_64-linux-gnu")
+                                    val libDir = File(commitDir, "files/lib/$gnuLibSubdir")
                                     if (libDir.isDirectory) platformLibDirs.add(libDir)
                                 }
                             }
@@ -149,7 +161,9 @@ interface PosixDlLib : Library {
                     }
                 }
 
-                val targetExtraDir = extraLibDirs.firstOrNull { File(it, "libavcodec.so.62").exists() } ?: return
+                val targetExtraDir = extraLibDirs.firstOrNull { dir ->
+                    avCodecNames.any { File(dir, it).exists() }
+                } ?: return
                 val searchDirs = buildList {
                     add(targetExtraDir)
                     addAll(platformLibDirs)
@@ -165,9 +179,8 @@ interface PosixDlLib : Library {
                     "libtheoraenc.so.2",
                     "libde265.so.0",
                     "libx264.so.165",
-                    "libx265.so.216",
-                    "libavcodec.so.62"
-                )
+                    "libx265.so.216"
+                ) + avCodecNames
 
                 for (libFileName in preloadOrder) {
                     val file = searchDirs.map { File(it, libFileName) }.firstOrNull { it.exists() } ?: continue
@@ -224,6 +237,51 @@ interface LibMpvNative : Library {
         fun loadOrNull(): LibMpvNative? {
             NativeLocaleLib.ensureCNumLocale()
             PosixDlLib.preloadFullCodecsIfNeeded()
+
+            // 1. Check bundled runtime directories first (Compose Desktop appResourcesRootDir / executable dir)
+            val bundledDirs = buildList {
+                System.getProperty("compose.application.resources.dir")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { add(File(it)) }
+                runCatching {
+                    val codeLoc = LibMpvNative::class.java.protectionDomain?.codeSource?.location?.toURI()
+                    if (codeLoc != null) {
+                        val jarDir = File(codeLoc).parentFile
+                        if (jarDir != null) {
+                            add(jarDir)
+                            add(File(jarDir, "resources"))
+                            jarDir.parentFile?.let { parent ->
+                                add(parent)
+                                add(File(parent, "resources"))
+                            }
+                        }
+                    }
+                }
+                System.getProperty("user.dir")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { add(File(it)) }
+            }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+            val osName = System.getProperty("os.name").orEmpty().lowercase()
+            val bundledFilenames = when {
+                osName.contains("win") -> listOf("libmpv-2.dll", "mpv-2.dll", "mpv-1.dll")
+                osName.contains("mac") -> listOf("libmpv.2.dylib", "libmpv.dylib")
+                else -> listOf("libmpv.so.2", "libmpv.so")
+            }
+
+            for (dir in bundledDirs) {
+                for (fileName in bundledFilenames) {
+                    val candidateFile = File(dir, fileName)
+                    if (candidateFile.isFile) {
+                        val loaded = runCatching {
+                            Native.load(candidateFile.absolutePath, LibMpvNative::class.java)
+                        }.getOrNull()
+                        if (loaded != null) return loaded
+                    }
+                }
+            }
+
+            // 2. Fall back to system library search paths (LD_LIBRARY_PATH / /usr/lib64 / Windows PATH)
             val candidates = listOf("mpv", "mpv.so.2", "mpv-2", "libmpv-2")
             for (name in candidates) {
                 val loaded = runCatching {
@@ -242,11 +300,12 @@ interface LibMpvNative : Library {
  * Falls back cleanly to an in-memory state driver when running headless or in CI without a native display.
  */
 class LibMpvJnaBackend(
-    private val nativeLib: LibMpvNative? = LibMpvNative.loadOrNull()
+    private val nativeLib: LibMpvNative? = LibMpvNative.loadOrNull(),
+    private val allowHeadlessFallback: Boolean = false
 ) : MediaPlayerBackend {
 
     override val backendName: String =
-        if (nativeLib != null) "libmpv (JNA FFI)" else "libmpv (Headless State Engine)"
+        if (nativeLib != null) "libmpv (JNA FFI)" else "libmpv (unavailable)"
 
     private val renderLock = Any()
     private val mpvCoreLock = Any()
@@ -270,9 +329,11 @@ class LibMpvJnaBackend(
         frameUpdatePending.set(true)
     }
 
-    // Pre-allocated native render buffers (1280x720 or 1920x1080 BGRA_8888, 64-byte aligned for SIMD swscale/zimg)
-    private var renderWidth = 1280
-    private var renderHeight = 720
+    // Pre-allocated native render buffers (1920x1080 default, supports 720p/1080p/1440p/2160p BGRA_8888, 64-byte aligned)
+    private var renderWidth = 1920
+    private var renderHeight = 1080
+    private var currentVolumePercent: Int = 100
+    private var currentMuted: Boolean = false
     private var renderStrideBytes = renderWidth * 4L
     private var pixelByteArray = ByteArray(renderWidth * renderHeight * 4)
     private var skiaImageInfo = ImageInfo(
@@ -455,9 +516,20 @@ class LibMpvJnaBackend(
                     lib.mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB")
                     lib.mpv_set_option_string(handle, "demuxer-max-back-bytes", "16MiB")
                     lib.mpv_set_option_string(handle, "demuxer-seekable-cache", "yes")
-                    lib.mpv_set_option_string(handle, "tls-verify", "no")
+                    lib.mpv_set_option_string(handle, "tls-verify", "yes")
                     lib.mpv_set_option_string(handle, "network-timeout", "25")
-                    lib.mpv_set_option_string(handle, "user-agent", "Mozilla/5.0 (X11; Linux x86_64) KelpPlayer/2.0")
+                    val osToken = System.getProperty("os.name").orEmpty().lowercase().let {
+                        when {
+                            it.contains("win") -> "Windows NT 10.0; Win64; x64"
+                            it.contains("mac") -> "Macintosh; Intel Mac OS X 14_0"
+                            else -> "X11; Linux x86_64"
+                        }
+                    }
+                    lib.mpv_set_option_string(
+                        handle,
+                        "user-agent",
+                        "Mozilla/5.0 ($osToken) ${page.kelp.KelpVersion.USER_AGENT_PRODUCT}"
+                    )
 
                     val initRc = lib.mpv_initialize(handle)
                     if (initRc >= 0) {
@@ -508,10 +580,11 @@ class LibMpvJnaBackend(
         autoFrameRateEnabled = config.autoFrameRateEnabled
         subtitleDelayMs = config.subtitleDelayMs.coerceIn(-5_000, 5_000)
 
-        val (targetW, targetH) = if (config.desktopRenderResolution.equals("1080p", ignoreCase = true)) {
-            1920 to 1080
-        } else {
-            1280 to 720
+        val (targetW, targetH) = when (config.desktopRenderResolution.lowercase()) {
+            "720p" -> 1280 to 720
+            "1440p", "2k" -> 2560 to 1440
+            "2160p", "4k" -> 3840 to 2160
+            else -> 1920 to 1080
         }
         if (mpvHandle != null && (targetW != renderWidth || targetH != renderHeight)) {
             initRenderBuffers(targetW, targetH)
@@ -557,6 +630,7 @@ class LibMpvJnaBackend(
                     lib.mpv_set_property_string(handle, "alang", alangVal)
                     lib.mpv_set_property_string(handle, "slang", slangVal)
                     lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+                    lib.mpv_set_property_string(handle, "tls-verify", if (config.allowInsecureTls) "no" else "yes")
                 }
             }
         }
@@ -1080,6 +1154,24 @@ class LibMpvJnaBackend(
             return
         }
 
+        if ((nativeLib == null || mpvHandle == null) && !allowHeadlessFallback) {
+            val osName = System.getProperty("os.name").orEmpty().lowercase()
+            val installHint = if (osName.contains("win")) {
+                page.kelp.core.i18n.KelpI18n.current.playerErrMissingLibmpvWindows
+            } else {
+                page.kelp.core.i18n.KelpI18n.current.playerErrMissingLibmpvLinux
+            }
+            page.kelp.core.diagnostics.KelpLogger.error("PLAYER", "libmpv unavailable ($lastDiagnostic)")
+            _state.value = PlayerState(
+                isPlaying = false,
+                isBuffering = false,
+                isLiveStream = isLiveStream,
+                isSeekable = !isLiveStream,
+                errorMessage = installHint
+            )
+            return
+        }
+
         val headlessFallbackAudio = if (mpvHandle == null || nativeLib == null) {
             listOf(
                 AudioTrackInfo(0, "aid_1", page.kelp.core.i18n.KelpI18n.current.playerOriginalAudioTrack, "cs", "eac3", 6),
@@ -1186,8 +1278,33 @@ class LibMpvJnaBackend(
             errorMessage = null,
             isLiveStream = isLiveStream,
             isSeekable = !isLiveStream,
-            isReconnecting = false
+            isReconnecting = false,
+            volumePercent = currentVolumePercent,
+            isMuted = currentMuted
         )
+    }
+
+    override fun setVolume(percent: Int) {
+        val clamped = percent.coerceIn(0, 150)
+        currentVolumePercent = clamped
+        if (clamped > 0 && currentMuted) {
+            currentMuted = false
+            synchronized(mpvCoreLock) {
+                mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "mute", "no") }
+            }
+        }
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "volume", clamped.toString()) }
+        }
+        _state.value = _state.value.copy(volumePercent = clamped, isMuted = currentMuted)
+    }
+
+    override fun toggleMute() {
+        currentMuted = !currentMuted
+        synchronized(mpvCoreLock) {
+            mpvHandle?.let { nativeLib?.mpv_set_property_string(it, "mute", if (currentMuted) "yes" else "no") }
+        }
+        _state.value = _state.value.copy(isMuted = currentMuted)
     }
 
     override fun play() {

@@ -187,7 +187,7 @@ actual suspend fun streamHttpDownloadToFile(
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", headers["User-Agent"] ?: "Mozilla/5.0 (X11; Linux x86_64) KelpPlayer/2.0")
+                setRequestProperty("User-Agent", headers["User-Agent"] ?: desktopDefaultUserAgent())
                 headers.forEach { (k, v) ->
                     if (k.isNotBlank() && !k.equals("Range", ignoreCase = true)) {
                         setRequestProperty(k, v)
@@ -311,6 +311,16 @@ actual suspend fun streamHttpDownloadToFile(
     } finally {
         runCatching { connection?.disconnect() }
     }
+}
+
+private fun desktopDefaultUserAgent(): String {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    val platformToken = when {
+        os.contains("win") -> "Windows NT 10.0; Win64; x64"
+        os.contains("mac") -> "Macintosh; Intel Mac OS X 14_0"
+        else -> "X11; Linux x86_64"
+    }
+    return "Mozilla/5.0 ($platformToken) ${page.kelp.KelpVersion.USER_AGENT_PRODUCT}"
 }
 
 private fun parseTotalFromContentRange(header: String?): Long? {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,10 +81,13 @@ import page.kelp.core.model.WatchedType
 import page.kelp.core.model.WidgetVisualType
 import page.kelp.core.model.XmlTvParser
 import page.kelp.core.model.XtreamCodesParser
+import page.kelp.core.diagnostics.KelpCrashReport
+import page.kelp.core.diagnostics.KelpDiagnosticsStore
+import page.kelp.core.diagnostics.KelpLogger
+import page.kelp.core.diagnostics.getPlatformOsSummary
+import page.kelp.core.diagnostics.shareOrRevealDiagnosticFile
 import page.kelp.core.network.TmdbApiClient
 import page.kelp.core.network.TmdbMemoryCacheStats
-import page.kelp.core.network.TraktApiClient
-import page.kelp.core.network.TraktDeviceCodeResponse
 import page.kelp.core.offline.OfflineDownloadManager
 import page.kelp.core.onboarding.BlindRelayClient
 import page.kelp.core.onboarding.InMemoryBlindRelayStore
@@ -95,15 +99,22 @@ import page.kelp.core.platform.directoryExists
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.platform.readTextFileOrNull
 import page.kelp.core.platform.writeTextFile
-import page.kelp.core.player.DiscordActivityPayload
-import page.kelp.core.player.DiscordRichPresenceService
+import page.kelp.core.player.ExternalPlayerApp
+import page.kelp.core.player.ExternalPlayerRequest
+import page.kelp.core.player.ExternalPlayerResult
 import page.kelp.core.player.IntroSkipClient
 import page.kelp.core.player.MediaPlayerBackend
 import page.kelp.core.player.NextEpisodeStreamMatcher
 import page.kelp.core.player.PlayerEngineConfig
 import page.kelp.core.player.VideoChapter
-import page.kelp.core.player.createDiscordRichPresenceService
 import page.kelp.core.player.createPlatformPlayerBackend
+import page.kelp.core.player.detectInstalledExternalPlayers
+import page.kelp.core.player.launchExternalPlayer
+import page.kelp.core.update.AppUpdateChecker
+import page.kelp.core.update.AppUpdateStatus
+import page.kelp.core.update.AppUpdateUiState
+import page.kelp.core.update.UpdateChannel
+import page.kelp.core.update.installOrOpenUpdate
 import page.kelp.core.search.ParallelStreamSearchOrchestrator
 import page.kelp.core.search.StreamSearchUpdate
 import page.kelp.core.search.StreamSortMode
@@ -145,27 +156,6 @@ enum class MainNavTab {
         get() = localizedLabel()
 }
 
-enum class ThemeModeStyle {
-    MODERN,
-    CLASSIC_MC;
-
-    fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
-        MODERN -> strings.themeModern
-        CLASSIC_MC -> strings.themeClassicMc
-    }
-
-    fun localizedSubtitle(strings: KelpStrings = KelpI18n.current): String = when (this) {
-        MODERN -> strings.themeModernDesc
-        CLASSIC_MC -> strings.themeClassicMcDesc
-    }
-
-    val label: String
-        get() = localizedLabel()
-
-    val subtitle: String
-        get() = localizedSubtitle()
-}
-
 enum class SettingsCategory(val iconType: KelpIconType) {
     APP(KelpIconType.SETTINGS),
     PLAYER(KelpIconType.PLAY),
@@ -173,7 +163,6 @@ enum class SettingsCategory(val iconType: KelpIconType) {
     ADDONS(KelpIconType.EXTENSION_ADDON),
     LOCAL_STORAGE(KelpIconType.FOLDER),
     LIVE_TV(KelpIconType.LIVE_TV),
-    TRAKT(KelpIconType.CLOUD_TRAKT),
     QR_SYNC(KelpIconType.QR_CODE),
     DATA(KelpIconType.DATABASE),
     SUBTITLES(KelpIconType.SUBTITLES),
@@ -186,7 +175,6 @@ enum class SettingsCategory(val iconType: KelpIconType) {
         ADDONS -> strings.settingsCatAddonsLong
         LOCAL_STORAGE -> strings.settingsCatLocalStorage
         LIVE_TV -> strings.settingsCatLiveTvLong
-        TRAKT -> "Trakt.tv"
         QR_SYNC -> strings.settingsCatQrSync
         DATA -> strings.settingsCatDataStorage
         SUBTITLES -> strings.settingsCatSubtitles
@@ -197,11 +185,20 @@ enum class SettingsCategory(val iconType: KelpIconType) {
         get() = localizedLabel()
 }
 
+data class DiscoveryCustomRow(
+    val id: String,
+    val title: String,
+    val items: List<MediaSummary>,
+    val mediaTypeFilter: MediaType? = null
+)
+
 data class DiscoveryFeedState(
     val isLoading: Boolean = false,
     val heroItems: List<MediaSummary> = emptyList(),
     val upNext: List<UpNextItem> = emptyList(),
     val trending: List<MediaSummary> = emptyList(),
+    val trendingMovies: List<MediaSummary> = emptyList(),
+    val trendingTv: List<MediaSummary> = emptyList(),
     val newlyAddedFromCatalogs: List<MediaSummary> = emptyList(),
     val popularMovies: List<MediaSummary> = emptyList(),
     val popularTv: List<MediaSummary> = emptyList(),
@@ -209,7 +206,10 @@ data class DiscoveryFeedState(
     val topRatedTv: List<MediaSummary> = emptyList(),
     val onTheAirTv: List<MediaSummary> = emptyList(),
     val nowPlayingMovies: List<MediaSummary> = emptyList(),
-    val recommended: List<MediaSummary> = emptyList()
+    val upcomingMovies: List<MediaSummary> = emptyList(),
+    val recommended: List<MediaSummary> = emptyList(),
+    val genreShowcaseRows: List<DiscoveryCustomRow> = emptyList(),
+    val addonCatalogRows: List<DiscoveryCustomRow> = emptyList()
 )
 
 sealed class StreamPickerMode {
@@ -295,79 +295,44 @@ data class NextEpisodeTarget(
 
 @Serializable
 data class KelpAppSettings(
-    // Aplikace & Škálování
+    // App & UI Scaling
     val language: String = "cs-CZ",
-    val themeMode: ThemeModeStyle = ThemeModeStyle.MODERN,
-    val introAnimationEnabled: Boolean = true,
-    val uiSoundsEnabled: Boolean = true,
-    val discordRpcEnabled: Boolean = true,
-    val debugModeEnabled: Boolean = false,
-    val tvModeEnabled: Boolean = true,
     val autoUiScale: Boolean = true,
     val uiScalePercent: Int = 100,
     val fontScalePercent: Int = 100,
-    // Přehrávač - Základní
-    val playerEngine: String = "Auto (Media3 / libmpv)",
-    val hwAccelerationEnabled: Boolean = true,
-    val bufferSizeMb: Int = 64,
-    val videoSyncMode: String = "audio",
-    val hwDecMode: String = "auto",
-    val renderDriver: String = "gpu",
+    // Updates
+    val updateChannel: String = "beta", // "beta", "stable"
+    val autoCheckUpdatesEnabled: Boolean = true,
+    // Player - Audio, AFR & Episodes
     val audioPassthroughEnabled: Boolean = false,
-    val audioPassthroughMode: String = "disabled",
     val audioExclusiveEnabled: Boolean = false,
-    val hdrToneMappingEnabled: Boolean = true,
-    val hdrToneMappingMode: String = "auto",
-    // Přehrávač - AFR (Automatická obnovovací frekvence) & Epizody
     val autoFrameRateEnabled: Boolean = false,
-    val afrTargetMode: String = "auto",
     val skipIntroEnabled: Boolean = true,
     val upNextPopupEnabled: Boolean = true,
     val autoPlayNextEpisodeEnabled: Boolean = true,
-    // Přehrávač - Hardware & Rendering
-    val gpuContext: String = "auto",
-    val gpuApi: String = "auto",
-    val videoOutput: String = "gpu",
-    val hwDecCodecs: String = "all",
-    val deinterlaceEnabled: Boolean = false,
     val deinterlaceMode: String = "auto",
-    // Přehrávač - Cache & Demuxer
-    val cacheSecs: Int = 120,
-    val demuxerMaxBytesMb: Int = 150,
-    val demuxerMaxBackBytesMb: Int = 75,
-    // Přehrávač - Kvalita videa & Scalery
-    val interpolationEnabled: Boolean = false,
-    val debandEnabled: Boolean = false,
-    val correctDownscalingEnabled: Boolean = true,
-    val sigmoidUpscalingEnabled: Boolean = true,
-    val upscalerType: String = "bilinear",
-    val downscalerType: String = "bilinear",
-    // Lokální úložiště, Offline & Trakt
+    // Local storage & Offline
     val localStorageEnabled: Boolean = true,
     val localFolders: List<String> = emptyList(),
     val offlineStorageDir: String = "",
     val offlineMaxConcurrentDownloads: Int = 1,
     val offlineStorageLimitGb: Int = 0,
     val autoDeleteOfflineAfterWatch: Boolean = false,
-    val traktAutoSyncEnabled: Boolean = true,
-    // Titulky
+    // Subtitles
     val subtitleFontSizeSp: Int = 24,
     val subtitleColorHex: String = "#FFFFFF",
     val subtitleBgColorHex: String = "#000000",
     val subtitleBgOpacity: Float = 0.65f,
     val subtitleFontWeight: String = "bold",
-    val subtitleTextAlign: String = "center",
     val subtitleBottomOffsetDp: Int = 48,
     val subtitlePaddingDp: Int = 12,
-    val subtitleLetterSpacingSp: Float = 0.0f,
-    val subtitleWordSpacingSp: Float = 0.0f,
     val subtitleLineHeightMultiplier: Float = 1.3f,
-    // Mobilní nastavení (Android telefon & tablet)
+    // Mobile (Android phone & tablet)
     val mobileDownloadWifiOnly: Boolean = true,
     val mobilePlayerGesturesEnabled: Boolean = true,
     val mobilePlayerAutoLandscape: Boolean = true,
     val mobilePipEnabled: Boolean = true,
-    // Pokročilé chování přehrávače, zvuku, dekódování a bufferu
+    // Advanced player behavior, audio, decoding & buffer
     val seekStepSeconds: Int = 10,
     val defaultResizeMode: String = "fit",
     val skipIntroMode: String = "button",            // "off", "button", "auto"
@@ -383,8 +348,9 @@ data class KelpAppSettings(
     val playerTunnelingEnabled: Boolean = false,
     val playerBufferProfile: String = "balanced",    // "low", "balanced", "high", "max"
     val playerNetworkTimeoutSec: Int = 25,
-    val desktopRenderResolution: String = "720p",    // "720p", "1080p"
-    // Výchozí filtry a výběr streamů
+    val desktopRenderResolution: String = "1080p",   // "720p", "1080p", "1440p", "2160p"
+    val allowInsecureTls: Boolean = false,
+    // Default stream filters & selection
     val streamPreferredLanguageProfile: String = "app", // "app", "cz_sk_en", "sk_cz_en", "en_cz_sk"
     val streamDefaultSortMode: String = "recommended",  // "recommended", "quality", "size", "language"
     val streamExcludeCam: Boolean = false,
@@ -393,17 +359,17 @@ data class KelpAppSettings(
     val streamMinResolution: String = "any",            // "any", "720p", "1080p", "2160p"
     val streamMaxSizeGb: Int = 0,                       // 0 = unlimited
     val autoSelectBestStreamEnabled: Boolean = false,
-    // Paměť a cache
+    // Memory & cache
     val imageMemoryCacheProfile: String = "standard",   // "low", "standard", "high"
-    // Spořič obrazovky (Android TV & Desktop)
+    // Screensaver (Android TV & Desktop)
     val menuScreensaverMinutes: Int = 3,                 // 0 = off, 1, 3, 5, 10, 15
     val screensaverSlideIntervalSeconds: Int = 8,        // 5, 8, 12, 15, 20
     val playerPauseScreensaverSeconds: Int = 15,         // 0 = off, 10, 15, 30, 60
     val screensaverShowClock: Boolean = true,
     val screensaverShowMediaInfo: Boolean = true,
-    // Profily
+    // Profiles
     val profileStartupPromptMode: String = PROFILE_STARTUP_PROMPT_MULTI, // "multi_only", "always", "never"
-    // Sync metadata timestamp pro sdílená nastavení
+    // Sync metadata timestamp for shared settings
     val sharedSettingsUpdatedAtMs: Long = 0L
 ) {
     val effectiveSkipIntroMode: String
@@ -430,7 +396,8 @@ data class KelpAppSettings(
             desktopRenderResolution = desktopRenderResolution,
             defaultResizeMode = defaultResizeMode,
             defaultPlaybackSpeed = defaultPlaybackSpeed,
-            subtitleDelayMs = subtitleDelayMs
+            subtitleDelayMs = subtitleDelayMs,
+            allowInsecureTls = allowInsecureTls
         )
     }
 }
@@ -456,7 +423,7 @@ data class FullConfigBackupBundle(
 )
 
 class KelpAppController(
-    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    scope: CoroutineScope? = null,
     val httpClient: HttpClient = HttpClient {
         install(ContentNegotiation) {
             json(StremioAddonClient.DefaultStremioJson)
@@ -464,11 +431,13 @@ class KelpAppController(
     },
     private val inMemoryDatabase: Boolean = false
 ) {
+    private val ownsScope: Boolean = scope == null
+    val scope: CoroutineScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     val storage: KelpStorageRepository = KelpStorageRepository(
         driver = createKelpSqlDriver(inMemory = inMemoryDatabase)
     )
     val tmdbClient = TmdbApiClient(httpClient = httpClient)
-    val traktClient = TraktApiClient(httpClient = httpClient)
     val addonRegistry = AddonRegistryManager(httpClient = httpClient)
     val searchOrchestrator = ParallelStreamSearchOrchestrator(
         addonRegistry = addonRegistry,
@@ -479,8 +448,8 @@ class KelpAppController(
         httpClient = httpClient,
         localFallbackRelay = blindRelayStore
     )
+    val updateChecker = AppUpdateChecker(httpClient = httpClient)
     val playerBackend: MediaPlayerBackend = createPlatformPlayerBackend()
-    val discordRpc: DiscordRichPresenceService = createDiscordRichPresenceService()
 
     private val _screenRoute = MutableStateFlow(AppScreenRoute.MAIN)
     val screenRoute: StateFlow<AppScreenRoute> = _screenRoute.asStateFlow()
@@ -501,7 +470,7 @@ class KelpAppController(
     val appSettings: StateFlow<KelpAppSettings> = _appSettings.asStateFlow()
 
     val offlineManager: OfflineDownloadManager = OfflineDownloadManager(
-        scope = scope,
+        scope = this.scope,
         storage = storage,
         httpClient = httpClient,
         addonRegistry = addonRegistry,
@@ -567,11 +536,29 @@ class KelpAppController(
     private val _qrSyncStatusMessage = MutableStateFlow(KelpI18n.current.qrLegacyPrompt)
     val qrSyncStatusMessage: StateFlow<String> = _qrSyncStatusMessage.asStateFlow()
 
-    private val _traktDeviceCode = MutableStateFlow<TraktDeviceCodeResponse?>(null)
-    val traktDeviceCode: StateFlow<TraktDeviceCodeResponse?> = _traktDeviceCode.asStateFlow()
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
-    private val _traktStatusMessage = MutableStateFlow<String?>(null)
-    val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
+    private val _updateBannerDismissed = MutableStateFlow(false)
+    val updateBannerDismissed: StateFlow<Boolean> = _updateBannerDismissed.asStateFlow()
+
+    private val _pendingCrashReport = MutableStateFlow<KelpCrashReport?>(null)
+    val pendingCrashReport: StateFlow<KelpCrashReport?> = _pendingCrashReport.asStateFlow()
+
+    private val _selectedMoviesGenreId = MutableStateFlow<Int?>(null)
+    val selectedMoviesGenreId: StateFlow<Int?> = _selectedMoviesGenreId.asStateFlow()
+
+    private val _selectedSeriesGenreId = MutableStateFlow<Int?>(null)
+    val selectedSeriesGenreId: StateFlow<Int?> = _selectedSeriesGenreId.asStateFlow()
+
+    private val _genreFilteredMovies = MutableStateFlow<List<MediaSummary>>(emptyList())
+    val genreFilteredMovies: StateFlow<List<MediaSummary>> = _genreFilteredMovies.asStateFlow()
+
+    private val _genreFilteredSeries = MutableStateFlow<List<MediaSummary>>(emptyList())
+    val genreFilteredSeries: StateFlow<List<MediaSummary>> = _genreFilteredSeries.asStateFlow()
+
+    private val _isGenreFilterLoading = MutableStateFlow(false)
+    val isGenreFilterLoading: StateFlow<Boolean> = _isGenreFilterLoading.asStateFlow()
 
     private val _showProfilePickerOnStartup = MutableStateFlow(false)
     val showProfilePickerOnStartup: StateFlow<Boolean> = _showProfilePickerOnStartup.asStateFlow()
@@ -592,7 +579,7 @@ class KelpAppController(
     private var liveTvSourcesUpdatedAtMs: Long = 0L
 
     val syncCoordinator: SyncCoordinator = SyncCoordinator(
-        scope = scope,
+        scope = this.scope,
         storage = storage,
         httpClient = httpClient,
         liveTvSourcesProvider = { _liveTvState.value.sources to liveTvSourcesUpdatedAtMs },
@@ -645,7 +632,7 @@ class KelpAppController(
             }
         },
         onAddonsReloadRequested = {
-            scope.launch {
+            this.scope.launch {
                 val persisted = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persisted)
             }
@@ -666,6 +653,8 @@ class KelpAppController(
     private var liveTvJob: Job? = null
     private var liveClockJob: Job? = null
     private var shortEpgJob: Job? = null
+    private var genreFilterJob: Job? = null
+    private var updateJob: Job? = null
 
     init {
         addonRegistry.onAddonSaved = { entry ->
@@ -731,18 +720,18 @@ class KelpAppController(
             }
         }
 
-        scope.launch {
+        this.scope.launch {
             storage.liveTvChannelPrefs.collect { prefs ->
                 _liveTvState.value = _liveTvState.value.copy(channelPreferences = prefs)
             }
         }
-        scope.launch {
+        this.scope.launch {
             storage.hiddenLiveTvGroups.collect { hidden ->
                 _liveTvState.value = _liveTvState.value.copy(hiddenGroups = hidden)
             }
         }
         if (!inMemoryDatabase) {
-            liveClockJob = scope.launch {
+            liveClockJob = this.scope.launch {
                 while (isActive) {
                     _nowEpochSeconds.value = currentTimeMillis() / 1000L
                     delay(15_000L)
@@ -771,7 +760,7 @@ class KelpAppController(
         }
         refreshProfileStats()
 
-        scope.launch {
+        this.scope.launch {
             storage.activeProfile.collect { profile ->
                 val profileChanged = lastObservedProfileId != profile.id
                 val feedCriteriaChanged = profileChanged ||
@@ -794,6 +783,12 @@ class KelpAppController(
                     val profileHistory = loadSearchHistoryForProfile(profile.id)
                     _searchState.value = SearchViewState(history = profileHistory)
                 }
+                if (feedCriteriaChanged) {
+                    _selectedMoviesGenreId.value = null
+                    _selectedSeriesGenreId.value = null
+                    _genreFilteredMovies.value = emptyList()
+                    _genreFilteredSeries.value = emptyList()
+                }
 
                 val persistedAddons = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persistedAddons)
@@ -805,7 +800,7 @@ class KelpAppController(
                 }
             }
         }
-        scope.launch {
+        this.scope.launch {
             storage.upNextItems.collect { upNextList ->
                 _discoveryFeed.value = _discoveryFeed.value.copy(upNext = upNextList)
             }
@@ -820,6 +815,21 @@ class KelpAppController(
             syncCoordinator.scheduleAutoSync()
         }
         syncCoordinator.startIfEnabled()
+
+        if (!inMemoryDatabase) {
+            KelpLogger.info("APP", "KELP ${page.kelp.KelpVersion.NAME} started (lang=${_effectiveLanguage.value})")
+            _pendingCrashReport.value = runCatching { KelpDiagnosticsStore.loadPendingCrashReport() }.getOrNull()
+            if (_appSettings.value.autoCheckUpdatesEnabled) {
+                val lastCheckMs = storage.getCachedMetadata(UPDATE_LAST_CHECK_CACHE_KEY)?.toLongOrNull() ?: 0L
+                val now = currentTimeMillis()
+                if (now - lastCheckMs >= UPDATE_AUTO_CHECK_INTERVAL_MS) {
+                    this.scope.launch {
+                        delay(4_000L)
+                        checkForUpdates(manual = false)
+                    }
+                }
+            }
+        }
     }
 
     private fun applyEffectiveLanguageForProfile(profile: AppProfile, settings: KelpAppSettings) {
@@ -961,9 +971,6 @@ class KelpAppController(
         if (previous.streamDefaultSortMode != updated.streamDefaultSortMode) {
             _streamPickerSortMode.value = parseStreamSortMode(updated.streamDefaultSortMode)
         }
-        if (previous.discordRpcEnabled && !updated.discordRpcEnabled) {
-            discordRpc.clearActivity()
-        }
         if (previous.localStorageEnabled != updated.localStorageEnabled || previous.localFolders != updated.localFolders) {
             scope.launch {
                 syncLocalDiskAddon(updated.localStorageEnabled, updated.localFolders)
@@ -1097,15 +1104,150 @@ class KelpAppController(
                         }
                     }.getOrDefault(emptyList())
                 }
-                val catalogAddonsDef = async {
+                val upcomingMoviesDef = async {
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsMovies(maxAgeRating = maxAge, sortBy = "primary_release_date.desc", page = 2)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchUpcomingMovies(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
+                }
+                val genreRowsDef = async {
+                    val s = KelpI18n.current
+                    if (isKids) {
+                        val kidsAnimMovies = async {
+                            runCatching {
+                                tmdbClient.discoverMoviesByGenre(genreId = 16, isKids = true, maxAgeRating = maxAge, page = 1)
+                                    .map { it.toSummary() }
+                            }.getOrDefault(emptyList())
+                        }
+                        val kidsFamilyMovies = async {
+                            runCatching {
+                                tmdbClient.discoverMoviesByGenre(genreId = 10751, isKids = true, maxAgeRating = maxAge, page = 1)
+                                    .map { it.toSummary() }
+                            }.getOrDefault(emptyList())
+                        }
+                        val kidsAnimTv = async {
+                            runCatching {
+                                tmdbClient.discoverTvByGenre(genreId = 16, isKids = true, maxAgeRating = maxAge, page = 1)
+                                    .map { it.toSummary() }
+                            }.getOrDefault(emptyList())
+                        }
+                        listOfNotNull(
+                            kidsAnimMovies.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_movie_anim", s.homeRowFamilyAnimation, it, MediaType.MOVIE)
+                            },
+                            kidsFamilyMovies.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_movie_family", s.genreName(10751), it, MediaType.MOVIE)
+                            },
+                            kidsAnimTv.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_tv_anim", s.homeRowFamilyAnimation, it, MediaType.SERIES)
+                            }
+                        )
+                    } else {
+                        val actionMovies = async {
+                            runCatching { tmdbClient.discoverMoviesByGenre(genreId = 28, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        val scifiMovies = async {
+                            runCatching { tmdbClient.discoverMoviesByGenre(genreId = 878, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        val comedyMovies = async {
+                            runCatching { tmdbClient.discoverMoviesByGenre(genreId = 35, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        val crimeTv = async {
+                            runCatching { tmdbClient.discoverTvByGenre(genreId = 80, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        val scifiTv = async {
+                            runCatching { tmdbClient.discoverTvByGenre(genreId = 10765, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        val dramaTv = async {
+                            runCatching { tmdbClient.discoverTvByGenre(genreId = 18, page = 1).map { it.toSummary() } }
+                                .getOrDefault(emptyList())
+                        }
+                        listOfNotNull(
+                            actionMovies.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_movie_action", s.homeRowActionAdventure, it, MediaType.MOVIE)
+                            },
+                            scifiMovies.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_movie_scifi", s.homeRowSciFiFantasy, it, MediaType.MOVIE)
+                            },
+                            comedyMovies.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_movie_comedy", s.homeRowComedy, it, MediaType.MOVIE)
+                            },
+                            scifiTv.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_tv_scifi", s.homeRowSciFiFantasy, it, MediaType.SERIES)
+                            },
+                            crimeTv.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_tv_crime", s.homeRowCrimeThriller, it, MediaType.SERIES)
+                            },
+                            dramaTv.await().take(20).takeIf { it.isNotEmpty() }?.let {
+                                DiscoveryCustomRow("genre_tv_drama", s.homeRowDrama, it, MediaType.SERIES)
+                            }
+                        )
+                    }
+                }
+                val catalogRowsDef = async {
+                    val s = KelpI18n.current
                     val catalogAddons = addonRegistry.getActiveResolvers().filter {
                         AddonCapability.CATALOG in it.manifest.capabilities
                     }
-                    val raw = catalogAddons.flatMap { provider ->
-                        runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
+                    val customRows = mutableListOf<DiscoveryCustomRow>()
+                    val combinedRaw = mutableListOf<MediaSummary>()
+                    val tasks = mutableListOf<Pair<String, suspend () -> DiscoveryCustomRow?>>()
+                    for (provider in catalogAddons) {
+                        if (provider is StremioAddonClient) {
+                            val browseable = provider.rawStremioManifest.catalogs
+                                .filter { cat ->
+                                    cat.extra.none { it.isRequired } &&
+                                        cat.type.lowercase() in setOf("movie", "series", "tv")
+                                }
+                                .take(2)
+                            for (cat in browseable) {
+                                if (tasks.size >= 4) break
+                                val mType = if (cat.type.equals("movie", ignoreCase = true)) MediaType.MOVIE else MediaType.SERIES
+                                val rowId = "addon_${provider.id}_${cat.type}_${cat.id}"
+                                val rowTitle = s.homeAddonCatalogTitle(provider.manifest.name, cat.name)
+                                tasks += rowId to {
+                                    val fetched = withTimeoutOrNull(8_000L) {
+                                        runCatching { provider.fetchCatalog(mType, catalogId = cat.id) }.getOrDefault(emptyList())
+                                    }.orEmpty()
+                                    val filtered = if (isKids) {
+                                        fetched.filter { TmdbApiClient.isKidsAppropriate(it, maxAge) }
+                                    } else {
+                                        fetched
+                                    }
+                                    val deduped = filtered.distinctBy { "${it.type.name}_${it.id}" }.take(20)
+                                    if (deduped.isNotEmpty()) DiscoveryCustomRow(rowId, rowTitle, deduped, mType) else null
+                                }
+                            }
+                        } else if (tasks.size < 4) {
+                            val rowId = "addon_${provider.id}_top"
+                            val rowTitle = provider.manifest.name
+                            tasks += rowId to {
+                                val fetched = withTimeoutOrNull(8_000L) {
+                                    runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
+                                }.orEmpty()
+                                val filtered = if (isKids) {
+                                    fetched.filter { TmdbApiClient.isKidsAppropriate(it, maxAge) }
+                                } else {
+                                    fetched
+                                }
+                                val deduped = filtered.distinctBy { "${it.type.name}_${it.id}" }.take(20)
+                                if (deduped.isNotEmpty()) DiscoveryCustomRow(rowId, rowTitle, deduped, MediaType.MOVIE) else null
+                            }
+                        }
                     }
-                    val filtered = if (isKids) raw.filter { TmdbApiClient.isKidsAppropriate(it, maxAge) } else raw
-                    filtered.take(20)
+                    val resolvedRows = tasks.map { (_, loader) -> async { loader() } }.awaitAll().filterNotNull()
+                    customRows.addAll(resolvedRows)
+                    resolvedRows.forEach { combinedRaw.addAll(it.items) }
+                    combinedRaw.distinctBy { "${it.type.name}_${it.id}" }.take(20) to customRows
                 }
 
                 val fallbackList = fallbackDiscoveryCatalog().let { fb ->
@@ -1127,8 +1269,11 @@ class KelpAppController(
                 val topMovies = topMoviesDef.await().ifEmpty { popMovies }
                 val topTv = topTvDef.await().ifEmpty { popTv }
                 val nowPlaying = nowPlayingDef.await().ifEmpty { popMovies }
+                val upcomingMovies = upcomingMoviesDef.await()
                 val onTheAir = onTheAirDef.await().ifEmpty { popTv }
-                val fromCatalogs = catalogAddonsDef.await().ifEmpty { nowPlaying.take(20) }
+                val (fromCatalogsRaw, addonCatalogRows) = catalogRowsDef.await()
+                val fromCatalogs = fromCatalogsRaw.ifEmpty { nowPlaying.take(20) }
+                val genreRows = genreRowsDef.await()
 
                 val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackList }
                 val heroCandidates = combinedTrending.filter { !it.backdropUrl.isNullOrBlank() }
@@ -1140,6 +1285,8 @@ class KelpAppController(
                     heroItems = heroCandidates,
                     upNext = storage.upNextItems.value,
                     trending = combinedTrending.take(20),
+                    trendingMovies = trendingMovies.ifEmpty { popMovies }.take(20),
+                    trendingTv = trendingTv.ifEmpty { popTv }.take(20),
                     newlyAddedFromCatalogs = fromCatalogs,
                     popularMovies = popMovies.take(20),
                     popularTv = popTv.take(20),
@@ -1147,8 +1294,77 @@ class KelpAppController(
                     topRatedTv = topTv.take(20),
                     onTheAirTv = onTheAir.take(20),
                     nowPlayingMovies = nowPlaying.take(20),
-                    recommended = recommended
+                    upcomingMovies = upcomingMovies.take(20),
+                    recommended = recommended,
+                    genreShowcaseRows = genreRows,
+                    addonCatalogRows = addonCatalogRows
                 )
+            }
+        }
+    }
+
+    fun availableGenresFor(mediaType: MediaType, strings: KelpStrings = KelpI18n.current): List<Pair<Int, String>> {
+        val isKids = storage.activeProfile.value.isKids
+        val ids = when {
+            isKids && mediaType == MediaType.MOVIE -> listOf(16, 10751, 12, 35, 14)
+            isKids && mediaType == MediaType.SERIES -> listOf(16, 10762, 10751, 35)
+            mediaType == MediaType.MOVIE -> listOf(28, 12, 878, 35, 18, 53, 80, 14, 16, 27, 10751, 99)
+            else -> listOf(10759, 10765, 18, 35, 80, 9648, 16, 10751, 99)
+        }
+        return ids.mapNotNull { id ->
+            val label = strings.genreName(id)
+            if (label.isNotBlank()) id to label else null
+        }
+    }
+
+    fun selectMoviesGenre(genreId: Int?) {
+        _selectedMoviesGenreId.value = genreId
+        if (genreId == null) {
+            _genreFilteredMovies.value = emptyList()
+            _isGenreFilterLoading.value = false
+            return
+        }
+        genreFilterJob?.cancel()
+        _isGenreFilterLoading.value = true
+        val activeProf = storage.activeProfile.value
+        genreFilterJob = scope.launch {
+            val items = runCatching {
+                tmdbClient.discoverMoviesByGenre(
+                    genreId = genreId,
+                    isKids = activeProf.isKids,
+                    maxAgeRating = activeProf.effectiveKidsMaxAgeRating,
+                    page = 1
+                ).map { it.toSummary() }
+            }.getOrDefault(emptyList())
+            if (_selectedMoviesGenreId.value == genreId) {
+                _genreFilteredMovies.value = items
+                _isGenreFilterLoading.value = false
+            }
+        }
+    }
+
+    fun selectSeriesGenre(genreId: Int?) {
+        _selectedSeriesGenreId.value = genreId
+        if (genreId == null) {
+            _genreFilteredSeries.value = emptyList()
+            _isGenreFilterLoading.value = false
+            return
+        }
+        genreFilterJob?.cancel()
+        _isGenreFilterLoading.value = true
+        val activeProf = storage.activeProfile.value
+        genreFilterJob = scope.launch {
+            val items = runCatching {
+                tmdbClient.discoverTvByGenre(
+                    genreId = genreId,
+                    isKids = activeProf.isKids,
+                    maxAgeRating = activeProf.effectiveKidsMaxAgeRating,
+                    page = 1
+                ).map { it.toSummary() }
+            }.getOrDefault(emptyList())
+            if (_selectedSeriesGenreId.value == genreId) {
+                _genreFilteredSeries.value = items
+                _isGenreFilterLoading.value = false
             }
         }
     }
@@ -2744,6 +2960,7 @@ class KelpAppController(
         _nextEpisodeTarget.value = null
 
         playbackJob = scope.launch {
+            KelpLogger.info("LIVE_TV", "Opening live channel '${channel.name}' (mode=${session.mode})")
             applyPlayerEngineConfig(_appSettings.value)
             playerBackend.open(
                 url = playUrl,
@@ -2754,18 +2971,6 @@ class KelpAppController(
                 isTvEpisode = false,
                 isLiveStream = !isCatchup
             )
-
-            if (playUrl.isNotBlank() && _appSettings.value.discordRpcEnabled) {
-                discordRpc.updateActivity(
-                    DiscordActivityPayload(
-                        details = channel.name,
-                        state = activeProg?.title ?: (channel.group ?: s.liveTvLiveBroadcast),
-                        posterUrl = channel.logo,
-                        isPlaying = true,
-                        startEpochSeconds = nowSec
-                    )
-                )
-            }
         }
     }
 
@@ -2915,6 +3120,7 @@ class KelpAppController(
             }.orEmpty()
 
             applyPlayerEngineConfig(_appSettings.value)
+            KelpLogger.info("PLAYER", "Opening stream '${summary.title}' (addon=${stream.sourceAddonId}, quality=${stream.quality}, resumeSec=$resumeSec)")
             playerBackend.open(
                 url = finalUrl,
                 headers = addonHeaders + stream.headers,
@@ -2979,22 +3185,77 @@ class KelpAppController(
                     prepareNextEpisodeTarget(summary, stream, season, episode, nextImdbId)
                 }
             }
+        }
+    }
 
-            if (finalUrl.isNotBlank() && _appSettings.value.discordRpcEnabled) {
-                discordRpc.updateActivity(
-                    DiscordActivityPayload(
-                        details = summary.title,
-                        state = if (summary.type == MediaType.SERIES) {
-                            "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
-                        } else {
-                            KelpI18n.current.discordMovieYear(summary.year)
-                        },
-                        posterUrl = summary.posterUrl,
-                        isPlaying = true,
-                        startEpochSeconds = currentTimeMillis() / 1000L
-                    )
-                )
+    fun getInstalledExternalPlayers(): List<ExternalPlayerApp> = detectInstalledExternalPlayers()
+
+    fun openStreamInExternalPlayer(
+        summary: MediaSummary,
+        stream: ResolvedStream,
+        targetAppId: String? = null,
+        season: Int = _detailState.value?.selectedSeason ?: 1,
+        episode: Int = _detailState.value?.selectedEpisode ?: 1,
+        onResult: (ExternalPlayerResult) -> Unit = {}
+    ) {
+        scope.launch {
+            val isOfflineStream = stream.sourceAddonId == "kelp_offline"
+            val resolver = if (isOfflineStream) null else addonRegistry.getResolverById(stream.sourceAddonId)
+            val resolvedUrl = if (resolver != null) {
+                runCatching { resolver.resolvePlayableUrl(stream.url) }.getOrNull()
+            } else {
+                stream.url
             }
+            val addonHeaders = if (resolver != null) {
+                runCatching { resolver.getPlaybackHeaders() }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            val finalUrl = resolvedUrl?.trim().orEmpty()
+            if (finalUrl.isBlank()) {
+                val res = ExternalPlayerResult(
+                    launched = false,
+                    errorMessage = KelpI18n.current.playerErrResolveValidUrl
+                )
+                _libraryStatusMessage.value = res.errorMessage
+                onResult(res)
+                return@launch
+            }
+            val itemId = if (summary.type == MediaType.MOVIE) {
+                "movie_${summary.tmdbId ?: summary.id.hashCode()}"
+            } else {
+                "episode_${summary.tmdbId ?: summary.id.hashCode()}_${season}_$episode"
+            }
+            val resumeMs = if (_appSettings.value.resumePlaybackEnabled) {
+                storage.getResumePositionSeconds(itemId) * 1000L
+            } else {
+                0L
+            }
+            val displayTitle = if (summary.type == MediaType.SERIES) {
+                val tag = "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
+                "${summary.title} $tag"
+            } else {
+                summary.title
+            }
+            val result = launchExternalPlayer(
+                ExternalPlayerRequest(
+                    url = finalUrl,
+                    title = displayTitle,
+                    headers = addonHeaders + stream.headers,
+                    startPositionMs = resumeMs,
+                    targetAppId = targetAppId
+                )
+            )
+            if (result.launched) {
+                KelpLogger.info("EXTERNAL_PLAYER", "Launched '$displayTitle' in ${result.playerName ?: "system chooser"}")
+                _libraryStatusMessage.value = KelpI18n.current.externalPlayerLaunching(
+                    result.playerName ?: KelpI18n.current.externalPlayerMenuTitle
+                )
+            } else {
+                KelpLogger.warn("EXTERNAL_PLAYER", "Failed to launch external player: ${result.errorMessage}")
+                _libraryStatusMessage.value = result.errorMessage ?: KelpI18n.current.externalPlayerNoneFound
+            }
+            onResult(result)
         }
     }
 
@@ -3148,7 +3409,6 @@ class KelpAppController(
             playbackJob?.cancel()
             nextEpisodeJob?.cancel()
             playerBackend.stop()
-            discordRpc.clearActivity()
             _activeStream.value = null
             _nextEpisodeTarget.value = null
             openStreamSelectModal(target.seasonNumber, target.episodeNumber)
@@ -3164,7 +3424,6 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         playerBackend.stop()
-        discordRpc.clearActivity()
         _activeStream.value = null
         _nextEpisodeTarget.value = null
         openStreamSelectModal(target.seasonNumber, target.episodeNumber, forceManualPicker = true)
@@ -3214,13 +3473,15 @@ class KelpAppController(
         nextEpisodeJob = null
         saveCurrentPlaybackProgress(season, episode, periodic = false)
         playerBackend.stop()
-        discordRpc.clearActivity()
         _activeStream.value = null
         _activeLiveSession.value = null
         _nextEpisodeTarget.value = null
     }
 
     fun dispose() {
+        if (_activeStream.value != null && _activeLiveSession.value == null) {
+            runCatching { saveCurrentPlaybackProgress(periodic = false) }
+        }
         discoveryJob?.cancel()
         detailJob?.cancel()
         seasonJob?.cancel()
@@ -3231,24 +3492,166 @@ class KelpAppController(
         liveTvJob?.cancel()
         liveClockJob?.cancel()
         shortEpgJob?.cancel()
+        genreFilterJob?.cancel()
+        updateJob?.cancel()
         runCatching { syncCoordinator.shutdown() }
         runCatching { offlineManager.shutdown() }
         runCatching { playerBackend.release() }
-        runCatching { discordRpc.clearActivity() }
         runCatching { httpClient.close() }
+        if (ownsScope) {
+            runCatching { scope.cancel() }
+        }
     }
 
-    fun startTraktDeviceAuth() {
-        scope.launch {
-            val s = KelpI18n.current
-            _traktStatusMessage.value = s.traktGeneratingCode
-            val code = traktClient.startDeviceCodeFlow()
-            if (code != null) {
-                _traktDeviceCode.value = code
-                _traktStatusMessage.value = s.traktEnterCode(code.userCode, code.verificationUrl)
-            } else {
-                _traktStatusMessage.value = s.traktApiError
+    // ==================== IN-APP UPDATE CHECKER (BETA & STABLE) ====================
+
+    fun checkForUpdates(manual: Boolean = true) {
+        updateJob?.cancel()
+        val channel = UpdateChannel.fromWire(_appSettings.value.updateChannel)
+        _updateState.value = _updateState.value.copy(
+            status = AppUpdateStatus.CHECKING,
+            errorMessage = null
+        )
+        updateJob = scope.launch {
+            val now = currentTimeMillis()
+            val result = updateChecker.checkForUpdate(channel = channel)
+            runCatching {
+                storage.putCachedMetadata(UPDATE_LAST_CHECK_CACHE_KEY, now.toString(), ttlMillis = 30L * 24 * 3600 * 1000)
             }
+            result.onSuccess { release ->
+                if (release != null) {
+                    KelpLogger.info("UPDATE", "Update available: ${release.versionName} (channel=${channel.wireName})")
+                    if (manual) _updateBannerDismissed.value = false
+                    _updateState.value = _updateState.value.copy(
+                        status = AppUpdateStatus.UPDATE_AVAILABLE,
+                        availableRelease = release,
+                        lastCheckedEpochMs = now,
+                        errorMessage = null
+                    )
+                } else {
+                    KelpLogger.info("UPDATE", "App is up to date (${page.kelp.KelpVersion.NAME}, channel=${channel.wireName})")
+                    _updateState.value = _updateState.value.copy(
+                        status = AppUpdateStatus.UP_TO_DATE,
+                        availableRelease = null,
+                        lastCheckedEpochMs = now,
+                        errorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                KelpLogger.warn("UPDATE", "Update check error: ${err.message}")
+                _updateState.value = _updateState.value.copy(
+                    status = if (manual) AppUpdateStatus.ERROR else AppUpdateStatus.IDLE,
+                    lastCheckedEpochMs = now,
+                    errorMessage = if (manual) err.message ?: KelpI18n.current.commonError else null
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = _updateState.value.availableRelease ?: return
+        if (release.assetDownloadUrl.isNullOrBlank()) {
+            val launched = installOrOpenUpdate(null, release.htmlUrl)
+            if (!launched.launched && !launched.message.isNullOrBlank()) {
+                _libraryStatusMessage.value = launched.message
+            }
+            return
+        }
+        updateJob?.cancel()
+        _updateState.value = _updateState.value.copy(
+            status = AppUpdateStatus.DOWNLOADING,
+            downloadProgress = 0f,
+            downloadedBytes = 0L,
+            totalBytes = release.assetSizeBytes,
+            errorMessage = null
+        )
+        updateJob = scope.launch {
+            KelpLogger.info("UPDATE", "Downloading update asset '${release.assetName}' for ${release.versionName}")
+            val dlResult = updateChecker.downloadReleaseAsset(release) { dlBytes, totalBytes ->
+                val progress = if (totalBytes > 0L) (dlBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                _updateState.value = _updateState.value.copy(
+                    status = AppUpdateStatus.DOWNLOADING,
+                    downloadProgress = progress,
+                    downloadedBytes = dlBytes,
+                    totalBytes = totalBytes
+                )
+            }
+            dlResult.onSuccess { localPath ->
+                KelpLogger.info("UPDATE", "Update downloaded to $localPath")
+                _updateState.value = _updateState.value.copy(
+                    status = AppUpdateStatus.READY_TO_INSTALL,
+                    downloadProgress = 1f,
+                    downloadedFilePath = localPath,
+                    errorMessage = null
+                )
+                val installResult = installOrOpenUpdate(localPath, release.htmlUrl)
+                if (!installResult.launched && !installResult.message.isNullOrBlank()) {
+                    _libraryStatusMessage.value = installResult.message
+                }
+            }.onFailure { err ->
+                KelpLogger.error("UPDATE", "Update download failed", err)
+                _updateState.value = _updateState.value.copy(
+                    status = AppUpdateStatus.ERROR,
+                    errorMessage = err.message ?: KelpI18n.current.errDownloadGeneric
+                )
+            }
+        }
+    }
+
+    fun installDownloadedOrOpenReleasePage() {
+        val state = _updateState.value
+        val fallbackUrl = state.availableRelease?.htmlUrl ?: AppUpdateChecker.DEFAULT_RELEASES_PAGE_URL
+        val res = installOrOpenUpdate(state.downloadedFilePath, fallbackUrl)
+        if (!res.launched && !res.message.isNullOrBlank()) {
+            _libraryStatusMessage.value = res.message
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _updateBannerDismissed.value = true
+    }
+
+    // ==================== DIAGNOSTICS & CRASH REPORTER ====================
+
+    fun dismissPendingCrashReport() {
+        _pendingCrashReport.value = null
+        runCatching { KelpDiagnosticsStore.clearPendingCrashReport() }
+    }
+
+    fun exportDiagnosticsReport(): String? {
+        val s = KelpI18n.current
+        return runCatching {
+            val diag = getStorageAndMemoryDiagnostics()
+            val addonSummaries = addonRegistry.installedAddons.value.map { addon ->
+                "${addon.manifest.name} v${addon.manifest.version} (${addon.manifest.protocolType.name}, enabled=${addon.enabled})"
+            }
+            val text = KelpDiagnosticsStore.buildDiagnosticReportText(
+                osSummary = getPlatformOsSummary(),
+                playerDiagnostic = diag.playerDiagnostic,
+                databaseSummary = "size=${diag.database.databaseSizeBytes}B, profiles=${diag.database.profileCount}, watched=${diag.database.watchedCount}, lists=${diag.database.collectionCount}, addons=${diag.database.addonCount}, cache=${diag.database.metadataCacheCount}",
+                cacheSummary = "imgBytes=${diag.imageCache.usedBytes}/${diag.imageCache.maxBytes}, imgCount=${diag.imageCache.entryCount}, tmdb=${diag.tmdbCache.totalEntries}",
+                offlineSummary = "completed=${diag.offlineStorage.completedCount}, used=${diag.offlineStorage.usedBytes}B, free=${diag.offlineStorage.availableBytes}B",
+                addonSummaries = addonSummaries,
+                liveTvSourceCount = diag.liveTvSourceCount,
+                lastCrash = _pendingCrashReport.value
+            )
+            val savedPath = KelpDiagnosticsStore.writeDiagnosticBundleFile(text)
+            if (savedPath != null) {
+                KelpLogger.info("DIAGNOSTICS", "Exported diagnostic bundle to $savedPath")
+                shareOrRevealDiagnosticFile(savedPath, "KELP ${page.kelp.KelpVersion.NAME} Diagnostic Report")
+                if (_pendingCrashReport.value != null) {
+                    dismissPendingCrashReport()
+                }
+                _libraryStatusMessage.value = s.diagnosticsExportedToast(savedPath)
+                savedPath
+            } else {
+                _libraryStatusMessage.value = s.diagnosticsExportFailedToast
+                null
+            }
+        }.getOrElse { err ->
+            KelpLogger.error("DIAGNOSTICS", "Export failed", err)
+            _libraryStatusMessage.value = s.diagnosticsExportFailedToast
+            null
         }
     }
 
@@ -3731,7 +4134,6 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         playerBackend.stop()
-        discordRpc.clearActivity()
         _activeStream.value = null
         _nextEpisodeTarget.value = null
         offlineManager.deleteAllDownloads()
@@ -3754,9 +4156,10 @@ class KelpAppController(
         playbackJob?.cancel()
         nextEpisodeJob?.cancel()
         liveTvJob?.cancel()
+        genreFilterJob?.cancel()
+        updateJob?.cancel()
 
         runCatching { playerBackend.stop() }
-        runCatching { discordRpc.clearActivity() }
         runCatching { syncCoordinator.disconnectSync(clearKey = true) }
         runCatching { offlineManager.deleteAllDownloadsAcrossAllProfilesSync() }
         storage.factoryResetEntireDatabase()
@@ -3772,6 +4175,10 @@ class KelpAppController(
         _searchState.value = SearchViewState(history = emptyList())
         _liveTvState.value = LiveTvViewState()
         _libraryStatusMessage.value = null
+        _selectedMoviesGenreId.value = null
+        _selectedSeriesGenreId.value = null
+        _genreFilteredMovies.value = emptyList()
+        _genreFilteredSeries.value = emptyList()
 
         val resetLang = if (inMemoryDatabase) "cs-CZ" else detectSystemLanguageCode()
         val resetSettings = KelpAppSettings(language = resetLang)
@@ -3791,17 +4198,10 @@ class KelpAppController(
         _showOnboarding.value = true
     }
 
-    fun exportHistoryToTrakt() {
-        val count = storage.watchedItems.value.size
-        _traktStatusMessage.value = KelpI18n.current.traktExportedCount(count)
-    }
-
-    fun importHistoryFromTrakt() {
-        _traktStatusMessage.value = KelpI18n.current.traktImported
-    }
-
     companion object {
         private const val ONBOARDING_COMPLETED_CACHE_KEY = "kelp_onboarding_completed_v1"
+        private const val UPDATE_LAST_CHECK_CACHE_KEY = "kelp_update_last_check_ms"
+        private const val UPDATE_AUTO_CHECK_INTERVAL_MS = 12L * 3600L * 1000L
         private const val PARENTAL_PIN_LOCK_KEY = "__parental_lock__"
         private const val LIVE_TV_CACHE_TTL_MS = 4L * 3600L * 1000L
 
@@ -3812,7 +4212,7 @@ class KelpAppController(
             HomeWidgetConfig(id = "catalog_new", title = s.homeRowCatalogNewlyAdded, dataSource = DataSourceType.CATALOG_NEWLY_ADDED, visualType = WidgetVisualType.POSTER_LIST),
             HomeWidgetConfig(id = "popular_movies", title = s.homeRowPopularMovies, dataSource = DataSourceType.TMDB_POPULAR_MOVIES, visualType = WidgetVisualType.POSTER_LIST),
             HomeWidgetConfig(id = "popular_tv", title = s.homeRowPopularSeries, dataSource = DataSourceType.TMDB_POPULAR_SHOWS, visualType = WidgetVisualType.POSTER_LIST),
-            HomeWidgetConfig(id = "recommended", title = s.homeRowRecommendedForYou, dataSource = DataSourceType.TRAKT_RECOMMENDATIONS_MOVIES, visualType = WidgetVisualType.LANDSCAPE_LIST)
+            HomeWidgetConfig(id = "recommended", title = s.homeRowRecommendedForYou, dataSource = DataSourceType.HISTORY_LOCAL, visualType = WidgetVisualType.LANDSCAPE_LIST)
         )
 
         fun fallbackDiscoveryCatalog(s: KelpStrings = KelpI18n.current): List<MediaSummary> = listOf(
