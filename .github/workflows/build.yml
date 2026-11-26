@@ -1,11 +1,9 @@
-name: Build KELP 7 Beta (Android TV, Android Mobile, Linux, Windows)
+name: Build & Release KELP (Android TV, Android Mobile, Linux, Windows)
 
 on:
   push:
     branches:
       - main
-      - master
-      - v2-kotlin
       - 'v7*'
       - 'release/**'
     tags:
@@ -13,13 +11,29 @@ on:
   pull_request:
     branches:
       - main
-      - master
-      - v2-kotlin
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release for current gradle.properties version'
+        required: false
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Prerelease flag (auto detects -alpha/-beta/-rc)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: write
 
 concurrency:
   group: kelp-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   test:
@@ -53,6 +67,9 @@ jobs:
   build-android:
     name: Build Android TV (APK & Play AAB)
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signcheck.outputs.signed }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -79,6 +96,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Decode Android release keystore from repository secrets
+        id: signcheck
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -88,9 +106,11 @@ jobs:
               echo "Error: Decoded androidApp/upload.keystore is empty."
               exit 1
             fi
+            echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Release keystore decoded from GitHub Secrets."
           else
-            echo "Warning: ANDROID_KEYSTORE_BASE64 secret not set — falling back to debug signing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: ANDROID_KEYSTORE_BASE64 not set in public repo — running release verification build with debug signing (private signer publishes signed Android binaries)."
           fi
 
       - name: Build Android TV Release APK (sideload) & Play AAB (leanback required)
@@ -133,6 +153,9 @@ jobs:
   build-android-mobile:
     name: Build Android Mobile (APK & Play AAB)
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signcheck.outputs.signed }}
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -159,6 +182,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Decode Android release keystore from repository secrets
+        id: signcheck
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -168,9 +192,11 @@ jobs:
               echo "Error: Decoded androidApp/upload.keystore is empty."
               exit 1
             fi
+            echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Release keystore decoded from GitHub Secrets."
           else
-            echo "Warning: ANDROID_KEYSTORE_BASE64 secret not set — falling back to debug signing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: ANDROID_KEYSTORE_BASE64 not set in public repo — running release verification build with debug signing (private signer publishes signed Android binaries)."
           fi
 
       - name: Build Android Mobile Release APK & AAB
@@ -369,3 +395,193 @@ jobs:
           path: artifacts/windows/
           retention-days: 14
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & Trigger Website / Signer
+    needs: [test, build-android, build-android-mobile, build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v5
+        with:
+          name: KELP-linux-x64
+          path: release-stage/linux
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v5
+        with:
+          name: KELP-windows-x64
+          path: release-stage/windows
+
+      - name: Download signed Android TV artifacts (if signed here)
+        if: needs.build-android.outputs.signed == 'true'
+        uses: actions/download-artifact@v5
+        with:
+          name: KELP-android-tv-apk
+          path: release-stage/android-tv
+
+      - name: Download signed Android Mobile artifacts (if signed here)
+        if: needs.build-android-mobile.outputs.signed == 'true'
+        uses: actions/download-artifact@v5
+        with:
+          name: KELP-android-mobile
+          path: release-stage/android-mobile
+
+      - name: Prepare release bundle and SHA256SUMS.txt
+        id: rel
+        run: |
+          set -euo pipefail
+          PROP_VER=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${PROP_VER}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+          PRE_MODE="${{ inputs.prerelease || 'auto' }}"
+          if [ "$PRE_MODE" = "true" ]; then
+            IS_PRE="true"
+          elif [ "$PRE_MODE" = "false" ]; then
+            IS_PRE="false"
+          elif [[ "$VER" =~ -(alpha|beta|rc) ]]; then
+            IS_PRE="true"
+          else
+            IS_PRE="false"
+          fi
+          echo "prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p release-files
+          find release-stage -type f -name 'KELP-*' -exec cp {} release-files/ \;
+          (cd release-files && sha256sum KELP-* | sort -k2 > SHA256SUMS.txt)
+          ls -lh release-files/
+          cat release-files/SHA256SUMS.txt
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.rel.outputs.tag }}"
+          VER="${{ steps.rel.outputs.version }}"
+          IS_PRE="${{ steps.rel.outputs.prerelease }}"
+
+          cat > release-notes.md <<EOF
+          ## KELP ${VER}
+
+          ### Novinky a opravy
+          - **Kontrola aktualizací v aplikaci** (Beta / Stable kanál) pro Android TV, Android Mobile i Desktop.
+          - **Rozšířená domovská obrazovka a záložky Filmy / Seriály** včetně interaktivních žánrových filtrů, offline řady a skutečných katalogů z nainstalovaných doplňků.
+          - **Otevření v externím přehrávači (VLC / MX Player / Nova / mpv)** jako záchrana přes dlouhé podržení / pravé tlačítko myši a z chybové obrazovky přehrávače.
+          - **Export diagnostických logů & Crash Reporter** s automatickou redakcí citlivých údajů.
+          - **Pamatování pozice/velikosti okna a nativní mediální klávesy na Desktopu** (Linux MPRIS2 D-Bus + Windows globální mediální klávesy, hlasitost kolečkem myši a klávesou M, blokování uspání při přehrávání).
+          - **Opravy stability a TV UI** (uložení pozice při uspání TV, PiP a jas na mobilu, připnutý QR kód v synchronizaci, kompletní potvrzovací dialogy a vycentrovaný text tlačítek v onboardingu).
+
+          ### Soubory ke stažení
+          - **Android TV:** \`KELP-${VER}-android-tv.apk\` (sideload) / \`KELP-${VER}-android-tv-play.aab\` (Google Play)
+          - **Android Mobile:** \`KELP-${VER}-android-mobile.apk\` (sideload) / \`KELP-${VER}-android-mobile-play.aab\` (Google Play)
+          - **Windows (x64):** \`KELP-${VER}-windows-x64.msi\` (instalátor s přibalenou \`libmpv-2.dll\`) / \`KELP-${VER}-windows-x64-portable.zip\`
+          - **Linux (x64):** \`KELP-${VER}-linux-x64.deb\` / \`KELP-${VER}-linux-x64.tar.gz\`
+          - **Kontrolní součty:** \`SHA256SUMS.txt\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — uploading assets with --clobber..."
+            # Preserve any existing signed Android assets already uploaded by private signer
+            if gh release download "$TAG" -p 'SHA256SUMS.txt' -O existing-sums.txt 2>/dev/null; then
+              cat existing-sums.txt release-files/SHA256SUMS.txt | awk '!seen[$2]++ { lines[$2]=$0 } END { for (k in lines) print lines[k] }' | sort -k2 > release-files/SHA256SUMS.txt.merged
+              mv release-files/SHA256SUMS.txt.merged release-files/SHA256SUMS.txt
+            fi
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            EXTRA_ARGS=()
+            if [ "$IS_PRE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" release-files/* \
+              --title "KELP ${VER}" \
+              --notes-file release-notes.md \
+              "${EXTRA_ARGS[@]}"
+          fi
+
+      - name: Trigger private Android release signer (when configured)
+        if: needs.build-android.outputs.signed != 'true'
+        env:
+          SIGNER_TOKEN: ${{ secrets.SIGNER_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$SIGNER_TOKEN" ]; then
+            echo "SIGNER_DISPATCH_TOKEN not set in public repo — trigger sign-android-release.yml in lksmasin/KELP-app-legacy-private manually or via gh workflow run."
+            exit 0
+          fi
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${SIGNER_TOKEN}" \
+            https://api.github.com/repos/lksmasin/KELP-app-legacy-private/dispatches \
+            -d "{\"event_type\":\"kelp-android-release\",\"client_payload\":{\"tag\":\"${{ steps.rel.outputs.tag }}\",\"version\":\"${{ steps.rel.outputs.version }}\"}}"
+          echo "Dispatched private Android signing job for ${{ steps.rel.outputs.tag }}."
+
+      - name: Update kelp.page release metadata (when WEBSITE_DEPLOY_TOKEN is set and Android signed here)
+        if: needs.build-android.outputs.signed == 'true'
+        env:
+          WEB_TOKEN: ${{ secrets.WEBSITE_DEPLOY_TOKEN }}
+        run: |
+          if [ -z "$WEB_TOKEN" ]; then
+            echo "WEBSITE_DEPLOY_TOKEN not set — skipping automatic website metadata update."
+            exit 0
+          fi
+          TAG="${{ steps.rel.outputs.tag }}"
+          VER="${{ steps.rel.outputs.version }}"
+          IS_PRE="${{ steps.rel.outputs.prerelease }}"
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          git clone --depth 1 "https://x-access-token:${WEB_TOKEN}@github.com/lksmasin/KELP-app-website.git" web-repo
+          mkdir -p web-repo/releases/latest
+          cat > web-repo/releases/latest/version.json <<EOF
+          {
+            "version": "${VER}",
+            "tag": "${TAG}",
+            "prerelease": ${IS_PRE},
+            "updated_at": "${NOW}",
+            "releases_url": "https://github.com/lksmasin/KELP-app/releases/tag/${TAG}",
+            "google_play_url": "https://play.google.com/store/apps/details?id=page.kelp",
+            "platforms": {
+              "android_tv": true,
+              "android_mobile": true,
+              "linux": true,
+              "windows": true
+            }
+          }
+          EOF
+          python3 - "$VER" "$TAG" "$NOW" "web-repo/releases/versions.json" <<'PY'
+          import json, os, sys
+          ver, tag, now, path = sys.argv[1:5]
+          data = []
+          if os.path.exists(path):
+              try:
+                  data = json.load(open(path, 'r', encoding='utf-8'))
+              except Exception:
+                  data = []
+          data = [e for e in data if e.get('version') != ver]
+          data.insert(0, {
+              'version': ver,
+              'tag': tag,
+              'date': now,
+              'url': f'https://github.com/lksmasin/KELP-app/releases/tag/{tag}'
+          })
+          with open(path, 'w', encoding='utf-8') as f:
+              json.dump(data, f, indent=2)
+              f.write('\n')
+          PY
+          cd web-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add releases/latest/version.json releases/versions.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Deploy release metadata for ${TAG}"
+            git push origin main
+          fi
