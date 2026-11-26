@@ -69,6 +69,9 @@ import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.KelpLanguage
 import page.kelp.core.i18n.KelpStrings
 import page.kelp.core.i18n.kelpStrings
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_ALWAYS
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_MULTI
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_NEVER
 import page.kelp.core.model.formatOfflineBytes
 import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.getAppDataDirectoryPath
@@ -134,12 +137,14 @@ private enum class TvWorkingCategory(
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun TvSettingsScreen(
-    controller: KelpAppController
+    controller: KelpAppController,
+    onOpenProfileManager: () -> Unit = {}
 ) {
     val s = kelpStrings()
     val settings by controller.appSettings.collectAsState()
     val addons by controller.addonRegistry.installedAddons.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
+    val profiles by controller.storage.profiles.collectAsState()
     val offlineStorageStats by controller.offlineStorageStats.collectAsState()
     val syncConfig by controller.syncConfig.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
@@ -192,7 +197,7 @@ fun TvSettingsScreen(
         TvWorkingCategory.SUBTITLES -> 8
         TvWorkingCategory.STREAMS -> 8
         TvWorkingCategory.OFFLINE -> 16
-        TvWorkingCategory.APP -> 9
+        TvWorkingCategory.APP -> 11
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -1602,11 +1607,39 @@ fun TvSettingsScreen(
                             "130" to "130 %"
                         )
                         val langOptions = KelpLanguage.entries.map { it.code to "${it.nativeName} (${it.code})" }
+                        val startupPromptOptions = listOf(
+                            PROFILE_STARTUP_PROMPT_MULTI to s.profileStartupPromptMulti,
+                            PROFILE_STARTUP_PROMPT_ALWAYS to s.profileStartupPromptAlways,
+                            PROFILE_STARTUP_PROMPT_NEVER to s.profileStartupPromptNever
+                        )
 
                         LazyColumn(
                             contentPadding = PaddingValues(vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            item {
+                                TvMonochromeActionItem(
+                                    title = s.profileSettingsEntryTitle,
+                                    subtitle = s.profileSettingsEntryDesc(profiles.size, profileDisplayName),
+                                    trailingText = s.commonEdit,
+                                    icon = KelpIconType.USER_PROFILE,
+                                    onClick = onOpenProfileManager,
+                                    modifier = Modifier.tvSettingsRightItemNav(0, rightRequesters, returnToLeftColumn)
+                                )
+                            }
+                            item {
+                                TvMonochromeChoiceItem(
+                                    title = s.profileStartupPromptTitle,
+                                    options = startupPromptOptions,
+                                    selectedValue = settings.profileStartupPromptMode,
+                                    onSelect = { mode ->
+                                        controller.updateSettings { it.copy(profileStartupPromptMode = mode) }
+                                    },
+                                    index = 1,
+                                    requesters = rightRequesters,
+                                    onLeft = returnToLeftColumn
+                                )
+                            }
                             item {
                                 TvMonochromeChoiceItem(
                                     title = s.settingsUiScaleTitle,
@@ -1624,7 +1657,7 @@ fun TvSettingsScreen(
                                             statusBanner = s.settingsUiScalePercentToast(pct)
                                         }
                                     },
-                                    index = 0,
+                                    index = 2,
                                     requesters = rightRequesters,
                                     onLeft = returnToLeftColumn
                                 )
@@ -1639,7 +1672,7 @@ fun TvSettingsScreen(
                                         controller.updateSettings { it.copy(fontScalePercent = pct) }
                                         statusBanner = s.settingsFontScaleSetToast(pct)
                                     },
-                                    index = 1,
+                                    index = 3,
                                     requesters = rightRequesters,
                                     onLeft = returnToLeftColumn
                                 )
@@ -1657,7 +1690,7 @@ fun TvSettingsScreen(
                                             "${nextLang.nativeName} (${nextLang.code})"
                                         )
                                     },
-                                    index = 2,
+                                    index = 4,
                                     requesters = rightRequesters,
                                     onLeft = returnToLeftColumn
                                 )
@@ -1669,7 +1702,7 @@ fun TvSettingsScreen(
                                     trailingText = s.commonStart,
                                     icon = KelpIconType.HOME,
                                     onClick = { controller.restartOnboarding() },
-                                    modifier = Modifier.tvSettingsRightItemNav(3, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(5, rightRequesters, returnToLeftColumn)
                                 )
                             }
 
@@ -1693,7 +1726,7 @@ fun TvSettingsScreen(
                                         controller.clearSearchHistory()
                                         statusBanner = s.settingsClearSearchHistoryToast
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(4, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(6, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1714,7 +1747,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(5, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(7, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1735,7 +1768,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(6, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(8, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1756,7 +1789,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(7, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(9, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1775,7 +1808,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(8, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(10, rightRequesters, returnToLeftColumn)
                                 )
                             }
                         }

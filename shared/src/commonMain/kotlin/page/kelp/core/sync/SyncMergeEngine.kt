@@ -84,7 +84,9 @@ object SyncMergeEngine {
                 deletedAt(SyncEntityType.PROFILE, "", profileId)
             }
 
-            val latestProfileTs = maxOf(lProf?.updatedAtEpochMs ?: 0L, rProf?.updatedAtEpochMs ?: 0L)
+            val lMetaTs = maxOf(lProf?.profile?.updatedAtEpochMs ?: 0L, lProf?.profile?.createdAtEpochMs ?: 0L)
+            val rMetaTs = maxOf(rProf?.profile?.updatedAtEpochMs ?: 0L, rProf?.profile?.createdAtEpochMs ?: 0L)
+            val latestProfileTs = maxOf(lProf?.updatedAtEpochMs ?: 0L, rProf?.updatedAtEpochMs ?: 0L, lMetaTs, rMetaTs)
             if (profileDelAt > latestProfileTs) {
                 if (lProf != null) changedProfiles++
                 continue
@@ -97,7 +99,12 @@ object SyncMergeEngine {
                 }
                 lProf != null && rProf == null -> lProf.profile
                 lProf != null && rProf != null -> {
-                    if (rProf.updatedAtEpochMs > lProf.updatedAtEpochMs && rProf.profile != lProf.profile) {
+                    val remoteMetaNewer = when {
+                        rMetaTs > lMetaTs -> true
+                        lMetaTs > rMetaTs -> false
+                        else -> rProf.updatedAtEpochMs > lProf.updatedAtEpochMs
+                    }
+                    if (remoteMetaNewer && rProf.profile != lProf.profile) {
                         changedProfiles++
                         rProf.profile
                     } else {

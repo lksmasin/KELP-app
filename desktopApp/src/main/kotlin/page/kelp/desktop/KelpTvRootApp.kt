@@ -38,11 +38,18 @@ import kotlinx.coroutines.delay
 import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
-import page.kelp.ui.AppScreenRoute
+import page.kelp.core.model.PinVerifyResult
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.UiScaleCalculator
 import kotlin.math.roundToInt
+
+private data class DesktopRootPinGate(
+    val title: String,
+    val subtitle: String,
+    val verify: (String) -> PinVerifyResult,
+    val onUnlocked: () -> Unit
+)
 
 /**
  * Root Composable for the Desktop TV UI (Mouse + Keyboard).
@@ -62,20 +69,60 @@ fun KelpTvRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
-    val currentStrings = remember(settings.language) {
-        KelpI18n.setLanguageCode(settings.language)
-        KelpI18n.stringsFor(settings.language)
+    val effectiveLanguage by controller.effectiveLanguage.collectAsState()
+    val currentStrings = remember(effectiveLanguage) {
+        KelpI18n.setLanguageCode(effectiveLanguage)
+        KelpI18n.stringsFor(effectiveLanguage)
     }
-    LaunchedEffect(settings.language) {
-        KelpI18n.setLanguageCode(settings.language)
+    LaunchedEffect(effectiveLanguage) {
+        KelpI18n.setLanguageCode(effectiveLanguage)
     }
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
+    val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
 
     val displayProbe = remember { DesktopDisplayScale.probe() }
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     var zoomToastMessage by remember { mutableStateOf<String?>(null) }
+    var profileOverlayMode by remember { mutableStateOf<String?>(null) } // "picker" or "manage"
+    var pendingPinGate by remember { mutableStateOf<DesktopRootPinGate?>(null) }
+
+    fun openParentalProtected(action: () -> Unit) {
+        if (controller.requiresParentalPinForProtectedAction()) {
+            pendingPinGate = DesktopRootPinGate(
+                title = currentStrings.profilePinParentalTitle,
+                subtitle = currentStrings.profilePinParentalSubtitle,
+                verify = { pin -> controller.verifyParentalPin(pin) },
+                onUnlocked = {
+                    pendingPinGate = null
+                    action()
+                }
+            )
+        } else {
+            action()
+        }
+    }
+
+    fun selectProfileWithPinCheck(profileId: String) {
+        if (controller.requiresPinToSwitchTo(profileId)) {
+            val target = profiles.firstOrNull { it.id == profileId }
+            val targetName = target?.name?.let {
+                if (KelpI18n.isDefaultMainProfileName(it)) currentStrings.profileMainDefault else it
+            } ?: currentStrings.profileTitle
+            pendingPinGate = DesktopRootPinGate(
+                title = currentStrings.profilePinEnterTitle(targetName),
+                subtitle = currentStrings.profileProtectedByPin,
+                verify = { pin -> controller.verifyProfilePin(profileId, pin) },
+                onUnlocked = {
+                    pendingPinGate = null
+                    controller.selectProfile(profileId)
+                }
+            )
+        } else {
+            controller.selectProfile(profileId)
+        }
+    }
 
     LaunchedEffect(incomingRemoteOpen) {
         val cmd = incomingRemoteOpen ?: return@LaunchedEffect
@@ -100,7 +147,8 @@ fun KelpTvRootApp(
     }
 
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
-    val isMainChromeActive = activeStream == null && detailState == null
+    val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
+    val isMainChromeActive = activeStream == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null
 
     // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
     BoxWithConstraints(
@@ -249,27 +297,22 @@ fun KelpTvRootApp(
                         activeProfile = activeProfile,
                         profiles = profiles,
                         onSelectProfile = { profileId ->
-                            controller.storage.selectProfile(profileId)
+                            selectProfileWithPinCheck(profileId)
                         },
-                        onCreateProfile = { name, isKids ->
-                            val now = page.kelp.core.platform.currentTimeMillis()
-                            controller.storage.saveProfile(
-                                page.kelp.core.model.AppProfile(
-                                    id = "profile_$now",
-                                    name = name,
-                                    isKids = isKids,
-                                    createdAtEpochMs = now
-                                )
-                            )
+                        onOpenProfileSwitcher = {
+                            controller.refreshProfileStats()
+                            profileOverlayMode = "picker"
                         },
-                        onDeleteProfile = { profileId ->
-                            controller.storage.deleteProfile(profileId)
-                        },
-                        onOpenProfiles = {
-                            controller.navigateToRoute(AppScreenRoute.PROFILE_SELECTION)
+                        onOpenProfileManager = {
+                            openParentalProtected {
+                                controller.refreshProfileStats()
+                                profileOverlayMode = "manage"
+                            }
                         },
                         onOpenSettings = {
-                            activeTvTab = TvSectionTab.SETTINGS
+                            openParentalProtected {
+                                activeTvTab = TvSectionTab.SETTINGS
+                            }
                         },
                         installedAddonsCount = installedAddons.size,
                         isForegroundActive = isMainChromeActive
@@ -318,7 +361,13 @@ fun KelpTvRootApp(
                             TvSectionTab.LIBRARY -> TvLibraryScreen(controller = controller)
                             TvSectionTab.SETTINGS -> TvSettingsScreen(
                                 controller = controller,
-                                onCloseSettings = { activeTvTab = TvSectionTab.HOME }
+                                onCloseSettings = { activeTvTab = TvSectionTab.HOME },
+                                onOpenProfileManager = {
+                                    openParentalProtected {
+                                        controller.refreshProfileStats()
+                                        profileOverlayMode = "manage"
+                                    }
+                                }
                             )
                         }
                     }
@@ -342,6 +391,30 @@ fun KelpTvRootApp(
                         TvPlayerScreen(
                             controller = controller,
                             stream = activeStream!!
+                        )
+                    }
+
+                    // 4. Full-screen "Kdo se dívá?" & Profile Manager overlay
+                    if (isProfileScreenVisible && activeStream == null && activeLiveSession == null) {
+                        DesktopProfilePickerScreen(
+                            controller = controller,
+                            initialEditMode = profileOverlayMode == "manage",
+                            allowDismiss = profileOverlayMode != null,
+                            onDismiss = {
+                                profileOverlayMode = null
+                                controller.dismissProfilePickerOnStartup()
+                            }
+                        )
+                    }
+
+                    // 5. PIN verification gate for quick drawer switching / parental Settings protection
+                    pendingPinGate?.let { gate ->
+                        DesktopProfilePinOverlay(
+                            title = gate.title,
+                            subtitle = gate.subtitle,
+                            onVerifyPin = gate.verify,
+                            onSuccess = gate.onUnlocked,
+                            onDismiss = { pendingPinGate = null }
                         )
                     }
                 }

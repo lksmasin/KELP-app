@@ -63,6 +63,7 @@ import page.kelp.ui.KelpBrandLogo
 import page.kelp.ui.KelpBrandMark
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.KelpProfileAvatar
 
 /**
  * Pure OLED black palette aligned with `docs/DESIGN_SYSTEM.md`.
@@ -127,20 +128,15 @@ fun MobileProfileAvatarSquare(
     size: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (profile.isKids) MobilePalette.MatchGreen else MobilePalette.Crimson
-    Box(
+    val s = LocalKelpStrings.current
+    val displayName = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name
+    KelpProfileAvatar(
+        profile = profile,
+        displayName = displayName,
+        size = size,
+        cornerRadius = (size * 0.16f).coerceIn(4.dp, 12.dp),
         modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(4.dp))
-            .background(bg),
-        contentAlignment = Alignment.Center
-    ) {
-        KelpIcon(
-            icon = KelpIconType.USER_PROFILE,
-            color = Color.White,
-            size = size * 0.64f
-        )
-    }
+    )
 }
 
 @Composable
@@ -384,8 +380,8 @@ fun MobileChromeScaffold(
     syncStatus: SyncStatusUiState,
     installedAddonsCount: Int,
     onSelectProfile: (String) -> Unit,
-    onCreateProfile: (String, Boolean) -> Unit,
-    onDeleteProfile: (String) -> Unit,
+    onOpenProfileSwitcher: () -> Unit,
+    onOpenManageProfiles: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSyncSettings: () -> Unit,
     onTriggerQuickSync: () -> Unit,
@@ -394,7 +390,6 @@ fun MobileChromeScaffold(
     val s = LocalKelpStrings.current
     var showProfileSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
-    var showManageProfilesSheet by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -514,23 +509,40 @@ fun MobileChromeScaffold(
                         val isCurrent = profile.id == activeProfile.id
                         MobileSheetActionRow(
                             title = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name,
-                            subtitle = if (profile.isKids) s.profileKidsMode else s.profileTitle,
-                            leading = { MobileProfileAvatarSquare(profile = profile, size = 28.dp) },
-                            trailingIcon = if (isCurrent) KelpIconType.CHECK else null,
+                            subtitle = buildList {
+                                add(if (profile.isKids) s.profileKidsMode else s.profileStandardProfile)
+                                if (profile.hasPin) add("PIN")
+                            }.joinToString("  •  "),
+                            leading = { MobileProfileAvatarSquare(profile = profile, size = 30.dp) },
+                            trailingIcon = when {
+                                isCurrent -> KelpIconType.CHECK
+                                profile.hasPin -> KelpIconType.LOCK
+                                else -> null
+                            },
                             onClick = {
-                                onSelectProfile(profile.id)
                                 showProfileSheet = false
+                                onSelectProfile(profile.id)
                             }
                         )
                     }
 
                     MobileSheetActionRow(
-                        title = s.profileManageProfiles,
-                        subtitle = s.profileManageProfilesDesc,
+                        title = s.profileSwitchProfile,
+                        subtitle = s.profileWhoIsWatching,
                         icon = KelpIconType.USER_PROFILE,
                         onClick = {
                             showProfileSheet = false
-                            showManageProfilesSheet = true
+                            onOpenProfileSwitcher()
+                        }
+                    )
+
+                    MobileSheetActionRow(
+                        title = s.profileManageProfiles,
+                        subtitle = s.profileManageProfilesDesc,
+                        icon = KelpIconType.EDIT,
+                        onClick = {
+                            showProfileSheet = false
+                            onOpenManageProfiles()
                         }
                     )
 
@@ -569,17 +581,6 @@ fun MobileChromeScaffold(
                     Spacer(Modifier.height(10.dp))
                 }
             }
-        }
-
-        if (showManageProfilesSheet) {
-            MobileManageProfilesSheet(
-                profiles = profiles,
-                activeProfileId = activeProfile.id,
-                onCreate = onCreateProfile,
-                onDelete = onDeleteProfile,
-                onSelect = onSelectProfile,
-                onDismiss = { showManageProfilesSheet = false }
-            )
         }
 
         if (showAboutSheet) {
@@ -877,131 +878,6 @@ fun MobileSheetActionRow(
         }
         if (trailingIcon != null) {
             KelpIcon(icon = trailingIcon, color = Color.White, size = 16.dp)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MobileManageProfilesSheet(
-    profiles: List<AppProfile>,
-    activeProfileId: String,
-    onCreate: (String, Boolean) -> Unit,
-    onDelete: (String) -> Unit,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val s = LocalKelpStrings.current
-    var newName by remember { mutableStateOf("") }
-    var isKids by remember { mutableStateOf(false) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MobilePalette.Sheet,
-        contentColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = s.profileManageProfilesTitle,
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            profiles.forEach { profile ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .clickable {
-                            onSelect(profile.id)
-                            onDismiss()
-                        }
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MobileProfileAvatarSquare(profile = profile, size = 32.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (profile.id == activeProfileId) s.profileActiveProfile else if (profile.isKids) s.profileKidsProfile else s.profileTitle,
-                            color = MobilePalette.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                    if (profile.id != page.kelp.core.storage.KelpStorageRepository.DEFAULT_PROFILE_ID) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .clickable { onDelete(profile.id) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            KelpIcon(icon = KelpIconType.TRASH, color = Color.White, size = 16.dp)
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MobilePalette.Divider)
-
-            Text(
-                text = s.profileNewProfile,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            MobileTextFieldBox(
-                value = newName,
-                onValueChange = { newName = it },
-                placeholder = s.profileNamePlaceholder
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MobilePill(
-                    text = s.profileAdult,
-                    selected = !isKids,
-                    onClick = { isKids = false }
-                )
-                MobilePill(
-                    text = s.profileKidsShort,
-                    selected = isKids,
-                    onClick = { isKids = true }
-                )
-                Spacer(Modifier.weight(1f))
-                MobilePrimaryButton(
-                    text = s.commonAdd,
-                    icon = KelpIconType.PLUS,
-                    onClick = {
-                        if (newName.isNotBlank()) {
-                            onCreate(newName.trim(), isKids)
-                            newName = ""
-                            isKids = false
-                        }
-                    },
-                    height = 40.dp
-                )
-            }
-            Spacer(Modifier.height(10.dp))
         }
     }
 }

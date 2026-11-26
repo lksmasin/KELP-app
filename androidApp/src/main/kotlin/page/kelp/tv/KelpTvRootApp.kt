@@ -35,10 +35,17 @@ import kotlinx.coroutines.delay
 import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.LocalKelpStrings
 import page.kelp.core.model.MediaType
-import page.kelp.ui.AppScreenRoute
+import page.kelp.core.model.PinVerifyResult
 import page.kelp.ui.KelpAppController
 import page.kelp.ui.LocalUiScaleDiagnostics
 import page.kelp.ui.UiScaleCalculator
+
+private data class TvRootPinGate(
+    val title: String,
+    val subtitle: String,
+    val verify: (String) -> PinVerifyResult,
+    val onUnlocked: () -> Unit
+)
 
 /**
  * Root Composable for the Native Android TV UI.
@@ -60,17 +67,57 @@ fun KelpTvRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
+    val effectiveLanguage by controller.effectiveLanguage.collectAsState()
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
-    val strings = remember(settings.language) { KelpI18n.stringsFor(settings.language) }
+    val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
+    val strings = remember(effectiveLanguage) { KelpI18n.stringsFor(effectiveLanguage) }
 
-    LaunchedEffect(settings.language) {
-        KelpI18n.setLanguageCode(settings.language)
+    LaunchedEffect(effectiveLanguage) {
+        KelpI18n.setLanguageCode(effectiveLanguage)
     }
 
     var activeTvTab by remember { mutableStateOf(TvSectionTab.HOME) }
     var initialHomeFocusConsumed by rememberSaveable { mutableStateOf(false) }
     var remoteOpenToast by remember { mutableStateOf<String?>(null) }
+    var profileOverlayMode by remember { mutableStateOf<String?>(null) } // "picker" or "manage"
+    var pendingPinGate by remember { mutableStateOf<TvRootPinGate?>(null) }
+
+    fun openParentalProtected(action: () -> Unit) {
+        if (controller.requiresParentalPinForProtectedAction()) {
+            pendingPinGate = TvRootPinGate(
+                title = strings.profilePinParentalTitle,
+                subtitle = strings.profilePinParentalSubtitle,
+                verify = { pin -> controller.verifyParentalPin(pin) },
+                onUnlocked = {
+                    pendingPinGate = null
+                    action()
+                }
+            )
+        } else {
+            action()
+        }
+    }
+
+    fun selectProfileWithPinCheck(profileId: String) {
+        if (controller.requiresPinToSwitchTo(profileId)) {
+            val target = profiles.firstOrNull { it.id == profileId }
+            val targetName = target?.name?.let {
+                if (KelpI18n.isDefaultMainProfileName(it)) strings.profileMainDefault else it
+            } ?: strings.profileTitle
+            pendingPinGate = TvRootPinGate(
+                title = strings.profilePinEnterTitle(targetName),
+                subtitle = strings.profileProtectedByPin,
+                verify = { pin -> controller.verifyProfilePin(profileId, pin) },
+                onUnlocked = {
+                    pendingPinGate = null
+                    controller.selectProfile(profileId)
+                }
+            )
+        } else {
+            controller.selectProfile(profileId)
+        }
+    }
 
     LaunchedEffect(incomingRemoteOpen) {
         val cmd = incomingRemoteOpen ?: return@LaunchedEffect
@@ -93,7 +140,8 @@ fun KelpTvRootApp(
         }
     }
     val isStreamDialogOpen = detailState?.showStreamSelectDialog == true
-    val isMainChromeActive = activeStream == null && detailState == null
+    val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
+    val isMainChromeActive = activeStream == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null
 
     // Outer BoxWithConstraints measures unscaled viewport BEFORE applying LocalDensity override (zero feedback loop)
     BoxWithConstraints(
@@ -188,27 +236,22 @@ fun KelpTvRootApp(
                     activeProfile = activeProfile,
                     profiles = profiles,
                     onSelectProfile = { profileId ->
-                        controller.storage.selectProfile(profileId)
+                        selectProfileWithPinCheck(profileId)
                     },
-                    onCreateProfile = { name, isKids ->
-                        val now = page.kelp.core.platform.currentTimeMillis()
-                        controller.storage.saveProfile(
-                            page.kelp.core.model.AppProfile(
-                                id = "profile_$now",
-                                name = name,
-                                isKids = isKids,
-                                createdAtEpochMs = now
-                            )
-                        )
+                    onOpenProfileSwitcher = {
+                        controller.refreshProfileStats()
+                        profileOverlayMode = "picker"
                     },
-                    onDeleteProfile = { profileId ->
-                        controller.storage.deleteProfile(profileId)
-                    },
-                    onOpenProfiles = {
-                        controller.navigateToRoute(AppScreenRoute.PROFILE_SELECTION)
+                    onOpenProfileManager = {
+                        openParentalProtected {
+                            controller.refreshProfileStats()
+                            profileOverlayMode = "manage"
+                        }
                     },
                     onOpenSettings = {
-                        activeTvTab = TvSectionTab.SETTINGS
+                        openParentalProtected {
+                            activeTvTab = TvSectionTab.SETTINGS
+                        }
                     },
                     installedAddonsCount = installedAddons.size,
                     isForegroundActive = isMainChromeActive
@@ -255,7 +298,15 @@ fun KelpTvRootApp(
                         TvSectionTab.SEARCH -> TvSearchScreen(controller = controller)
                         TvSectionTab.LIVE_TV -> TvLiveTvScreen(controller = controller)
                         TvSectionTab.LIBRARY -> TvLibraryScreen(controller = controller)
-                        TvSectionTab.SETTINGS -> TvSettingsScreen(controller = controller)
+                        TvSectionTab.SETTINGS -> TvSettingsScreen(
+                            controller = controller,
+                            onOpenProfileManager = {
+                                openParentalProtected {
+                                    controller.refreshProfileStats()
+                                    profileOverlayMode = "manage"
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -278,6 +329,30 @@ fun KelpTvRootApp(
                     TvPlayerScreen(
                         controller = controller,
                         stream = activeStream!!
+                    )
+                }
+
+                // 4. Full-screen "Kdo se dívá?" & Profile Manager overlay
+                if (isProfileScreenVisible && activeStream == null && activeLiveSession == null) {
+                    TvProfilePickerScreen(
+                        controller = controller,
+                        initialEditMode = profileOverlayMode == "manage",
+                        allowDismiss = profileOverlayMode != null,
+                        onDismiss = {
+                            profileOverlayMode = null
+                            controller.dismissProfilePickerOnStartup()
+                        }
+                    )
+                }
+
+                // 5. PIN verification gate for quick drawer switching / parental Settings protection
+                pendingPinGate?.let { gate ->
+                    TvProfilePinDialog(
+                        title = gate.title,
+                        subtitle = gate.subtitle,
+                        onVerifyPin = gate.verify,
+                        onSuccess = gate.onUnlocked,
+                        onDismiss = { pendingPinGate = null }
                     )
                 }
 

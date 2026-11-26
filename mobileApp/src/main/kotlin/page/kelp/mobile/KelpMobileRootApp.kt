@@ -57,14 +57,18 @@ fun KelpMobileRootApp(
     val profiles by controller.storage.profiles.collectAsState()
     val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
     val settings by controller.appSettings.collectAsState()
+    val effectiveLanguage by controller.effectiveLanguage.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
     val incomingRemoteOpen by controller.incomingRemoteOpen.collectAsState()
     val downloads by controller.offlineDownloads.collectAsState()
     val showOnboarding by controller.showOnboarding.collectAsState()
+    val showProfilePickerOnStartup by controller.showProfilePickerOnStartup.collectAsState()
 
     val context = LocalContext.current
     var activeTab by rememberSaveable { mutableStateOf(MobileNavTab.HOME) }
     var settingsPage by rememberSaveable { mutableStateOf<MobileSettingsPage?>(null) }
+    var profileOverlayMode by rememberSaveable { mutableStateOf<String?>(null) } // "picker" or "manage"
+    var pendingPinChallenge by remember { mutableStateOf<MobilePinChallenge?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var globalToast by remember { mutableStateOf<String?>(null) }
     var notificationPermRequested by rememberSaveable { mutableStateOf(false) }
@@ -90,9 +94,45 @@ fun KelpMobileRootApp(
         }
     }
 
-    val strings = remember(settings.language) { KelpI18n.stringsFor(settings.language) }
-    LaunchedEffect(settings.language) {
-        KelpI18n.setLanguageCode(settings.language)
+    val strings = remember(effectiveLanguage) { KelpI18n.stringsFor(effectiveLanguage) }
+    LaunchedEffect(effectiveLanguage) {
+        KelpI18n.setLanguageCode(effectiveLanguage)
+    }
+
+    fun openParentalProtected(action: () -> Unit) {
+        if (controller.requiresParentalPinForProtectedAction()) {
+            pendingPinChallenge = MobilePinChallenge(
+                title = strings.profilePinParentalTitle,
+                subtitle = strings.profilePinParentalSubtitle,
+                verify = { pin -> controller.verifyParentalPin(pin) },
+                onUnlocked = {
+                    pendingPinChallenge = null
+                    action()
+                }
+            )
+        } else {
+            action()
+        }
+    }
+
+    fun selectProfileWithPinCheck(profileId: String) {
+        if (controller.requiresPinToSwitchTo(profileId)) {
+            val target = profiles.firstOrNull { it.id == profileId }
+            val targetName = target?.name?.let {
+                if (KelpI18n.isDefaultMainProfileName(it)) strings.profileMainDefault else it
+            } ?: strings.profileTitle
+            pendingPinChallenge = MobilePinChallenge(
+                title = strings.profilePinEnterTitle(targetName),
+                subtitle = strings.profileProtectedByPin,
+                verify = { pin -> controller.verifyProfilePin(profileId, pin) },
+                onUnlocked = {
+                    pendingPinChallenge = null
+                    controller.selectProfile(profileId)
+                }
+            )
+        } else {
+            controller.selectProfile(profileId)
+        }
     }
 
     val isStreamPickerOpen = detailState?.showStreamSelectDialog == true
@@ -182,11 +222,27 @@ fun KelpMobileRootApp(
                         profiles = profiles,
                         syncStatus = syncStatus,
                         installedAddonsCount = installedAddons.size,
-                        onSelectProfile = { controller.storage.selectProfile(it) },
-                        onCreateProfile = { name, isKids -> controller.createNewProfile(name, isKids) },
-                        onDeleteProfile = { controller.storage.deleteProfile(it) },
-                        onOpenSettings = { settingsPage = MobileSettingsPage.ROOT },
-                        onOpenSyncSettings = { settingsPage = MobileSettingsPage.SYNC },
+                        onSelectProfile = { selectProfileWithPinCheck(it) },
+                        onOpenProfileSwitcher = {
+                            controller.refreshProfileStats()
+                            profileOverlayMode = "picker"
+                        },
+                        onOpenManageProfiles = {
+                            openParentalProtected {
+                                controller.refreshProfileStats()
+                                profileOverlayMode = "manage"
+                            }
+                        },
+                        onOpenSettings = {
+                            openParentalProtected {
+                                settingsPage = MobileSettingsPage.ROOT
+                            }
+                        },
+                        onOpenSyncSettings = {
+                            openParentalProtected {
+                                settingsPage = MobileSettingsPage.SYNC
+                            }
+                        },
                         onTriggerQuickSync = {
                             controller.syncCoordinator.syncNow()
                             globalToast = strings.syncSyncingLibraryBanner
@@ -242,6 +298,12 @@ fun KelpMobileRootApp(
                             controller = controller,
                             initialPage = page,
                             onOpenQrScanner = { showQrScanner = true },
+                            onOpenProfileManager = {
+                                openParentalProtected {
+                                    controller.refreshProfileStats()
+                                    profileOverlayMode = "manage"
+                                }
+                            },
                             onClose = { settingsPage = null }
                         )
                     }
@@ -272,6 +334,43 @@ fun KelpMobileRootApp(
                             onSetWindowBrightness = onSetWindowBrightness
                         )
                     }
+
+                    // 4b. Fullscreen "Kdo se dívá?" / Profile Management Screens
+                    if (activeStream == null && activeLiveSession == null) {
+                        when {
+                            profileOverlayMode == "manage" -> {
+                                MobileManageProfilesScreen(
+                                    controller = controller,
+                                    onClose = { profileOverlayMode = null }
+                                )
+                            }
+                            showProfilePickerOnStartup || profileOverlayMode == "picker" -> {
+                                MobileProfilePickerScreen(
+                                    controller = controller,
+                                    allowDismiss = profileOverlayMode == "picker",
+                                    onOpenManageProfiles = {
+                                        controller.dismissProfilePickerOnStartup()
+                                        profileOverlayMode = "manage"
+                                    },
+                                    onDismiss = {
+                                        profileOverlayMode = null
+                                        controller.dismissProfilePickerOnStartup()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    }
+
+                    // 5. PIN verification sheet for quick profile switching / parental lock
+                    pendingPinChallenge?.let { challenge ->
+                        MobilePinBottomSheet(
+                            title = challenge.title,
+                            subtitle = challenge.subtitle,
+                            onVerifyPin = challenge.verify,
+                            onSuccess = challenge.onUnlocked,
+                            onDismiss = { pendingPinChallenge = null }
+                        )
                     }
 
                     // 5. Open-source CameraX + ZXing QR Scanner Overlay

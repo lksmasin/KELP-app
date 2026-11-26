@@ -887,6 +887,76 @@ interface KelpStrings {
     val profileDeleteAccountDesc: String
     val profileCloseManageAccounts: String
 
+    val profileWhoIsWatching: String
+    val profileAddProfile: String
+    val profileEditProfile: String
+    val profileCreateProfileTitle: String
+    val profileSwitchProfile: String
+    val profileDoneEditing: String
+    val profileEditModeHint: String
+    val profileKidsBadgeUpper: String
+    val profileDefaultMainBadge: String
+    val profileProtectedByPin: String
+    val profileNoPin: String
+    val profileNameLabel: String
+    val profileAvatarColorLabel: String
+    val profileAvatarStyleLabel: String
+    val profileAvatarMonogram: String
+    fun profileAvatarColorName(colorId: String): String
+    fun profileAvatarIconName(iconId: String): String
+    val profileKidsToggleDesc: String
+    val profileKidsAgeLimitTitle: String
+    val profileKidsAge7: String
+    val profileKidsAge12: String
+    val profilePinLockTitle: String
+    val profilePinSetAction: String
+    val profilePinChangeAction: String
+    val profilePinRemoveAction: String
+    fun profilePinEnterTitle(profileName: String): String
+    val profilePinParentalTitle: String
+    val profilePinParentalSubtitle: String
+    val profilePinCreateTitle: String
+    val profilePinConfirmTitle: String
+    val profilePinMismatchError: String
+    fun profilePinWrongAttempts(remaining: Int): String
+    fun profilePinLockedOut(seconds: Int): String
+    val profilePinSavedToast: String
+    val profilePinRemovedToast: String
+    val profileSectionIdentity: String
+    val profileSectionParental: String
+    val profileSectionPreferences: String
+    val profileSectionAddonsData: String
+    val profileInheritAppDefault: String
+    val profilePrefLanguageTitle: String
+    val profilePrefAudioTitle: String
+    val profilePrefSubtitlesTitle: String
+    val profilePrefStreamLangTitle: String
+    val profileCopyAddonsOnCreateTitle: String
+    fun profileCopyAddonsOnCreateDesc(count: Int, sourceName: String): String
+    val profileCopyAddonsFromTitle: String
+    fun profileCopyAddonsFromDesc(sourceName: String, count: Int): String
+    fun profileCopyAddonsDoneToast(count: Int): String
+    val profileCopyAddonsNoneToast: String
+    val profileCopyAction: String
+    val profileStartupPromptTitle: String
+    val profileStartupPromptMulti: String
+    val profileStartupPromptAlways: String
+    val profileStartupPromptNever: String
+    val profileSettingsEntryTitle: String
+    fun profileSettingsEntryDesc(count: Int, activeName: String): String
+    fun profileStatsCompact(inProgress: Int, watched: Int, addons: Int): String
+    fun profileStatsOfflineLine(count: Int, sizeLabel: String): String
+    val profileClearDataAction: String
+    val profileClearDataDesc: String
+    fun profileDeleteConfirmTitle(name: String): String
+    fun profileDeleteConfirmBody(name: String, watched: Int, collections: Int, offlineCount: Int, offlineSize: String): String
+    val profileMainCannotDeleteHint: String
+    fun profileCreatedToast(name: String): String
+    fun profileUpdatedToast(name: String): String
+    fun profileDeletedToast(name: String): String
+    fun profileCountLabel(count: Int): String
+    val profileNameRequiredError: String
+
     val aboutTitle: String
     val aboutTitleFull: String
     val aboutVersionLabel: String

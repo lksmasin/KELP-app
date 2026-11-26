@@ -26,6 +26,8 @@ data class MediaSummary(
     val overview: String = "",
     val voteAverage: Double = 0.0,
     val genres: List<String> = emptyList(),
+    val genreIds: List<Int> = emptyList(),
+    val isAdult: Boolean = false,
     val catalogSourceId: String = "tmdb"
 )
 
@@ -43,6 +45,8 @@ data class Movie(
     val voteAverage: Double = 0.0,
     val voteCount: Int = 0,
     val genres: List<String> = emptyList(),
+    val genreIds: List<Int> = emptyList(),
+    val isAdult: Boolean = false,
     val videos: List<VideoClip> = emptyList(),
     val runtime: Int? = null,
     val cast: List<CastMember> = emptyList()
@@ -67,7 +71,9 @@ data class Movie(
             },
             overview = overview,
             voteAverage = voteAverage,
-            genres = genres
+            genres = genres,
+            genreIds = genreIds,
+            isAdult = isAdult
         )
 }
 
@@ -84,6 +90,8 @@ data class TvShow(
     val voteAverage: Double = 0.0,
     val voteCount: Int = 0,
     val genres: List<String> = emptyList(),
+    val genreIds: List<Int> = emptyList(),
+    val isAdult: Boolean = false,
     val videos: List<VideoClip> = emptyList(),
     val seasons: List<TvSeason> = emptyList(),
     val externalIds: MediaExternalIds? = null,
@@ -109,7 +117,9 @@ data class TvShow(
             },
             overview = overview,
             voteAverage = voteAverage,
-            genres = genres
+            genres = genres,
+            genreIds = genreIds,
+            isAdult = isAdult
         )
 }
 

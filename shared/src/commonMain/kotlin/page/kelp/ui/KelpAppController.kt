@@ -60,6 +60,15 @@ import page.kelp.core.model.Movie
 import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.OfflineDownloadLiveProgress
 import page.kelp.core.model.OfflineStorageStats
+import page.kelp.core.model.PROFILE_ICON_MONOGRAM
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_ALWAYS
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_MULTI
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_NEVER
+import page.kelp.core.model.PinVerifyResult
+import page.kelp.core.model.ProfileAvatarCatalog
+import page.kelp.core.model.ProfilePinChange
+import page.kelp.core.model.ProfilePinSecurity
+import page.kelp.core.model.ProfileStatsSummary
 import page.kelp.core.model.StreamFilterPreferences
 import page.kelp.core.model.TvEpisode
 import page.kelp.core.model.TvSeason
@@ -386,31 +395,38 @@ data class KelpAppSettings(
     val autoSelectBestStreamEnabled: Boolean = false,
     // Paměť a cache
     val imageMemoryCacheProfile: String = "standard",   // "low", "standard", "high"
+    // Profily
+    val profileStartupPromptMode: String = PROFILE_STARTUP_PROMPT_MULTI, // "multi_only", "always", "never"
     // Sync metadata timestamp pro sdílená nastavení
     val sharedSettingsUpdatedAtMs: Long = 0L
 ) {
     val effectiveSkipIntroMode: String
         get() = if (!skipIntroEnabled) "off" else skipIntroMode.lowercase().takeIf { it in setOf("off", "button", "auto") } ?: "button"
 
-    fun toPlayerEngineConfig(): PlayerEngineConfig = PlayerEngineConfig(
-        autoFrameRateEnabled = autoFrameRateEnabled,
-        decoderMode = playerDecoderMode,
-        tunnelingEnabled = playerTunnelingEnabled,
-        bufferProfile = playerBufferProfile,
-        networkTimeoutSec = playerNetworkTimeoutSec,
-        preferredAudioLanguage = preferredAudioLanguage,
-        preferredSubtitleLanguage = preferredSubtitleLanguage,
-        appLanguageCode = language,
-        audioChannelMode = audioChannelMode,
-        audioPassthroughEnabled = audioPassthroughEnabled,
-        audioExclusiveEnabled = audioExclusiveEnabled,
-        audioLoudnessNormEnabled = audioLoudnessNormEnabled,
-        deinterlaceMode = deinterlaceMode,
-        desktopRenderResolution = desktopRenderResolution,
-        defaultResizeMode = defaultResizeMode,
-        defaultPlaybackSpeed = defaultPlaybackSpeed,
-        subtitleDelayMs = subtitleDelayMs
-    )
+    fun toPlayerEngineConfig(profile: AppProfile? = null): PlayerEngineConfig {
+        val effectiveLang = profile?.preferredLanguage?.takeIf { it.isNotBlank() } ?: language
+        val effectiveAudio = profile?.preferredAudioLanguage?.takeIf { it.isNotBlank() } ?: preferredAudioLanguage
+        val effectiveSub = profile?.preferredSubtitleLanguage?.takeIf { it.isNotBlank() } ?: preferredSubtitleLanguage
+        return PlayerEngineConfig(
+            autoFrameRateEnabled = autoFrameRateEnabled,
+            decoderMode = playerDecoderMode,
+            tunnelingEnabled = playerTunnelingEnabled,
+            bufferProfile = playerBufferProfile,
+            networkTimeoutSec = playerNetworkTimeoutSec,
+            preferredAudioLanguage = effectiveAudio,
+            preferredSubtitleLanguage = effectiveSub,
+            appLanguageCode = effectiveLang,
+            audioChannelMode = audioChannelMode,
+            audioPassthroughEnabled = audioPassthroughEnabled,
+            audioExclusiveEnabled = audioExclusiveEnabled,
+            audioLoudnessNormEnabled = audioLoudnessNormEnabled,
+            deinterlaceMode = deinterlaceMode,
+            desktopRenderResolution = desktopRenderResolution,
+            defaultResizeMode = defaultResizeMode,
+            defaultPlaybackSpeed = defaultPlaybackSpeed,
+            subtitleDelayMs = subtitleDelayMs
+        )
+    }
 }
 
 data class StorageAndMemoryDiagnostics(
@@ -551,6 +567,22 @@ class KelpAppController(
     private val _traktStatusMessage = MutableStateFlow<String?>(null)
     val traktStatusMessage: StateFlow<String?> = _traktStatusMessage.asStateFlow()
 
+    private val _showProfilePickerOnStartup = MutableStateFlow(false)
+    val showProfilePickerOnStartup: StateFlow<Boolean> = _showProfilePickerOnStartup.asStateFlow()
+
+    private val _effectiveLanguage = MutableStateFlow("cs-CZ")
+    val effectiveLanguage: StateFlow<String> = _effectiveLanguage.asStateFlow()
+
+    private val _profileStatsById = MutableStateFlow<Map<String, ProfileStatsSummary>>(emptyMap())
+    val profileStatsById: StateFlow<Map<String, ProfileStatsSummary>> = _profileStatsById.asStateFlow()
+
+    private val pinAttemptsByKey = mutableMapOf<String, Int>()
+    private val pinLockoutUntilByKey = mutableMapOf<String, Long>()
+    private var lastObservedProfileId: String? = null
+    private var lastObservedProfileKids: Boolean? = null
+    private var lastObservedProfileKidsAge: Int? = null
+    private var lastObservedProfileLang: String? = null
+
     private var liveTvSourcesUpdatedAtMs: Long = 0L
 
     val syncCoordinator: SyncCoordinator = SyncCoordinator(
@@ -659,16 +691,10 @@ class KelpAppController(
             tmdbClient.language = _appSettings.value.language
         }
 
-        storage.getCachedMetadata("kelp_search_history")?.let { rawHistory ->
-            runCatching {
-                StremioAddonClient.DefaultStremioJson.decodeFromString(
-                    ListSerializer(String.serializer()),
-                    rawHistory
-                )
-            }.getOrNull()?.let { savedHistory ->
-                _searchState.value = _searchState.value.copy(history = savedHistory)
-            }
-        }
+        applyEffectiveLanguageForProfile(storage.activeProfile.value, _appSettings.value)
+        _searchState.value = _searchState.value.copy(
+            history = loadSearchHistoryForProfile(storage.activeProfile.value.id)
+        )
 
         storage.getCachedMetadata("kelp_livetv_sources")?.let { rawSources ->
             runCatching {
@@ -732,14 +758,45 @@ class KelpAppController(
         if (!shouldDisplayOnboarding && !onboardingCompletedFlag) {
             storage.putCachedMetadata(ONBOARDING_COMPLETED_CACHE_KEY, "1", ttlMillis = 3650L * 24 * 3600 * 1000)
         }
+        _showProfilePickerOnStartup.value = !shouldDisplayOnboarding && when (_appSettings.value.profileStartupPromptMode.lowercase()) {
+            PROFILE_STARTUP_PROMPT_ALWAYS -> true
+            PROFILE_STARTUP_PROMPT_NEVER -> false
+            else -> storage.profiles.value.size > 1
+        }
+        refreshProfileStats()
 
         scope.launch {
-            storage.activeProfile.collect {
+            storage.activeProfile.collect { profile ->
+                val profileChanged = lastObservedProfileId != profile.id
+                val feedCriteriaChanged = profileChanged ||
+                    lastObservedProfileKids != profile.isKids ||
+                    lastObservedProfileKidsAge != profile.effectiveKidsMaxAgeRating ||
+                    lastObservedProfileLang != profile.preferredLanguage
+                lastObservedProfileId = profile.id
+                lastObservedProfileKids = profile.isKids
+                lastObservedProfileKidsAge = profile.effectiveKidsMaxAgeRating
+                lastObservedProfileLang = profile.preferredLanguage
+
+                val prevLang = _effectiveLanguage.value
+                applyEffectiveLanguageForProfile(profile, _appSettings.value)
+                applyPlayerEngineConfig(_appSettings.value, profile)
+                if (prevLang != _effectiveLanguage.value) {
+                    _homeWidgets.value = defaultHomeWidgets()
+                }
+
+                if (profileChanged) {
+                    val profileHistory = loadSearchHistoryForProfile(profile.id)
+                    _searchState.value = SearchViewState(history = profileHistory)
+                }
+
                 val persistedAddons = storage.loadInstalledAddons()
                 addonRegistry.restorePersistedAddons(persistedAddons)
                 syncLocalDiskAddon(_appSettings.value.localStorageEnabled, _appSettings.value.localFolders)
                 offlineManager.refreshStorageStats()
-                refreshDiscoveryFeeds()
+                refreshProfileStats()
+                if (feedCriteriaChanged) {
+                    refreshDiscoveryFeeds()
+                }
             }
         }
         scope.launch {
@@ -750,12 +807,20 @@ class KelpAppController(
 
         _streamPickerSortMode.value = parseStreamSortMode(_appSettings.value.streamDefaultSortMode)
         applyImageCacheProfile(_appSettings.value.imageMemoryCacheProfile)
-        applyPlayerEngineConfig(_appSettings.value)
+        applyPlayerEngineConfig(_appSettings.value, storage.activeProfile.value)
 
         storage.onSyncableDataMutated = {
+            refreshProfileStats()
             syncCoordinator.scheduleAutoSync()
         }
         syncCoordinator.startIfEnabled()
+    }
+
+    private fun applyEffectiveLanguageForProfile(profile: AppProfile, settings: KelpAppSettings) {
+        val resolved = profile.preferredLanguage?.takeIf { it.isNotBlank() } ?: settings.language
+        _effectiveLanguage.value = resolved
+        KelpI18n.setLanguageCode(resolved)
+        tmdbClient.language = resolved
     }
 
     private fun parseStreamSortMode(raw: String): StreamSortMode = when (raw.lowercase()) {
@@ -777,8 +842,11 @@ class KelpAppController(
         }
     }
 
-    private fun applyPlayerEngineConfig(settings: KelpAppSettings) {
-        playerBackend.applyEngineConfig(settings.toPlayerEngineConfig())
+    private fun applyPlayerEngineConfig(
+        settings: KelpAppSettings,
+        profile: AppProfile = storage.activeProfile.value
+    ) {
+        playerBackend.applyEngineConfig(settings.toPlayerEngineConfig(profile))
     }
 
     private suspend fun syncLocalDiskAddon(enabled: Boolean, folders: List<String>) {
@@ -868,13 +936,13 @@ class KelpAppController(
             candidate
         }
         _appSettings.value = updated
-        KelpI18n.setLanguageCode(updated.language)
-        tmdbClient.language = updated.language
+        val prevEffectiveLang = _effectiveLanguage.value
+        applyEffectiveLanguageForProfile(storage.activeProfile.value, updated)
         persistSettings(updated)
         if (sharedChanged) {
             syncCoordinator.scheduleAutoSync()
         }
-        if (previous.language != updated.language) {
+        if (prevEffectiveLang != _effectiveLanguage.value) {
             _homeWidgets.value = defaultHomeWidgets()
             refreshDiscoveryFeeds()
         }
@@ -895,8 +963,9 @@ class KelpAppController(
                 syncLocalDiskAddon(updated.localStorageEnabled, updated.localFolders)
             }
         }
-        if (previous.toPlayerEngineConfig() != updated.toPlayerEngineConfig()) {
-            applyPlayerEngineConfig(updated)
+        val activeProf = storage.activeProfile.value
+        if (previous.toPlayerEngineConfig(activeProf) != updated.toPlayerEngineConfig(activeProf)) {
+            applyPlayerEngineConfig(updated, activeProf)
         }
     }
 
@@ -937,58 +1006,125 @@ class KelpAppController(
         discoveryJob?.cancel()
         discoveryJob = scope.launch {
             _discoveryFeed.value = _discoveryFeed.value.copy(isLoading = true)
+            val activeProf = storage.activeProfile.value
+            val isKids = activeProf.isKids
+            val maxAge = activeProf.effectiveKidsMaxAgeRating
 
             coroutineScope {
                 val trendingMoviesDef = async {
-                    runCatching { tmdbClient.fetchTrendingMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsMovies(maxAgeRating = maxAge, sortBy = "popularity.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchTrendingMovies(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val trendingTvDef = async {
-                    runCatching { tmdbClient.fetchTrendingTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsTv(maxAgeRating = maxAge, sortBy = "popularity.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchTrendingTv(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val popMoviesDef = async {
-                    runCatching { tmdbClient.fetchPopularMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsMovies(maxAgeRating = maxAge, sortBy = "popularity.desc", page = 2)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchPopularMovies(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val popTvDef = async {
-                    runCatching { tmdbClient.fetchPopularTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsTv(maxAgeRating = maxAge, sortBy = "popularity.desc", page = 2)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchPopularTv(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val topMoviesDef = async {
-                    runCatching { tmdbClient.fetchTopRatedMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsMovies(maxAgeRating = maxAge, sortBy = "vote_average.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchTopRatedMovies(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val topTvDef = async {
-                    runCatching { tmdbClient.fetchTopRatedTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsTv(maxAgeRating = maxAge, sortBy = "vote_average.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchTopRatedTv(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val nowPlayingDef = async {
-                    runCatching { tmdbClient.fetchNowPlayingMovies(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsMovies(maxAgeRating = maxAge, sortBy = "primary_release_date.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchNowPlayingMovies(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val onTheAirDef = async {
-                    runCatching { tmdbClient.fetchOnTheAirTv(page = 1).map { it.toSummary() } }.getOrDefault(emptyList())
+                    runCatching {
+                        if (isKids) {
+                            tmdbClient.discoverKidsTv(maxAgeRating = maxAge, sortBy = "first_air_date.desc", page = 1)
+                                .map { it.toSummary() }
+                        } else {
+                            tmdbClient.fetchOnTheAirTv(page = 1).map { it.toSummary() }
+                        }
+                    }.getOrDefault(emptyList())
                 }
                 val catalogAddonsDef = async {
                     val catalogAddons = addonRegistry.getActiveResolvers().filter {
                         AddonCapability.CATALOG in it.manifest.capabilities
                     }
-                    catalogAddons.flatMap { provider ->
+                    val raw = catalogAddons.flatMap { provider ->
                         runCatching { provider.fetchCatalog(MediaType.MOVIE, catalogId = "top") }.getOrDefault(emptyList())
-                    }.take(20)
+                    }
+                    val filtered = if (isKids) raw.filter { TmdbApiClient.isKidsAppropriate(it, maxAge) } else raw
+                    filtered.take(20)
                 }
 
+                val fallbackList = fallbackDiscoveryCatalog().let { fb ->
+                    if (isKids) fb.filter { TmdbApiClient.isKidsAppropriate(it, maxAge) }.ifEmpty { fb } else fb
+                }
                 val trendingMovies = trendingMoviesDef.await()
                 val trendingTv = trendingTvDef.await()
                 val combinedTrending = (trendingMovies + trendingTv)
+                    .distinctBy { "${it.type.name}_${it.id}" }
                     .sortedByDescending { it.voteAverage }
-                    .ifEmpty { fallbackDiscoveryCatalog() }
+                    .ifEmpty { fallbackList }
 
                 val popMovies = popMoviesDef.await()
-                    .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.MOVIE } }
+                    .ifEmpty { trendingMovies }
+                    .ifEmpty { fallbackList.filter { it.type == MediaType.MOVIE } }
                 val popTv = popTvDef.await()
-                    .ifEmpty { fallbackDiscoveryCatalog().filter { it.type == MediaType.SERIES } }
+                    .ifEmpty { trendingTv }
+                    .ifEmpty { fallbackList.filter { it.type == MediaType.SERIES } }
                 val topMovies = topMoviesDef.await().ifEmpty { popMovies }
                 val topTv = topTvDef.await().ifEmpty { popTv }
                 val nowPlaying = nowPlayingDef.await().ifEmpty { popMovies }
                 val onTheAir = onTheAirDef.await().ifEmpty { popTv }
                 val fromCatalogs = catalogAddonsDef.await().ifEmpty { nowPlaying.take(20) }
 
-                val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackDiscoveryCatalog() }
+                val recommended = (topTv.take(10) + topMovies.take(10)).ifEmpty { fallbackList }
                 val heroCandidates = combinedTrending.filter { !it.backdropUrl.isNullOrBlank() }
                     .ifEmpty { combinedTrending }
                     .take(6)
@@ -1086,7 +1222,10 @@ class KelpAppController(
                     val recsDef = async { runCatching { tmdbClient.fetchMovieRecommendations(tmdbId).map { it.toSummary() } }.getOrDefault(emptyList()) }
                     val clearLogo = clearLogoDef.await() ?: localLogoUri
                     val movie = movieDef.await() ?: initialOfflineMovieDetail
-                    val recs = recsDef.await()
+                    val recs = recsDef.await().let { raw ->
+                        val prof = storage.activeProfile.value
+                        if (prof.isKids) raw.filter { TmdbApiClient.isKidsAppropriate(it, prof.effectiveKidsMaxAgeRating) } else raw
+                    }
                     val resolvedSummary = movie?.toSummary() ?: offlineMovie?.toMediaSummary() ?: summary
                     _detailState.value = _detailState.value?.copy(
                         isLoading = false,
@@ -1108,7 +1247,10 @@ class KelpAppController(
                     val fetchedEps = runCatching { tmdbClient.fetchSeasonEpisodes(tmdbId, resolvedSeasonNum) }.getOrDefault(emptyList())
                     val eps = fetchedEps.ifEmpty { buildOfflineSeasonEpisodes(offlineShowItems, resolvedSeasonNum) }
                     val clearLogo = clearLogoDef.await() ?: localLogoUri
-                    val recs = recsDef.await()
+                    val recs = recsDef.await().let { raw ->
+                        val prof = storage.activeProfile.value
+                        if (prof.isKids) raw.filter { TmdbApiClient.isKidsAppropriate(it, prof.effectiveKidsMaxAgeRating) } else raw
+                    }
                     val resolvedSummary = tv?.toSummary() ?: offlineShowItems.firstOrNull()?.toMediaSummary() ?: summary
                     _detailState.value = _detailState.value?.copy(
                         isLoading = false,
@@ -1671,12 +1813,16 @@ class KelpAppController(
 
     fun buildDefaultStreamFilterPreferences(): StreamFilterPreferences {
         val cfg = _appSettings.value
-        val preferredAudioLangs = when (cfg.streamPreferredLanguageProfile.lowercase()) {
+        val activeProf = storage.activeProfile.value
+        val effectiveLangProfile = activeProf.streamPreferredLanguageProfile?.takeIf { it.isNotBlank() }
+            ?: cfg.streamPreferredLanguageProfile
+        val effectiveLang = activeProf.preferredLanguage?.takeIf { it.isNotBlank() } ?: cfg.language
+        val preferredAudioLangs = when (effectiveLangProfile.lowercase()) {
             "cz_sk_en" -> listOf("CZ", "SK", "EN")
             "sk_cz_en" -> listOf("SK", "CZ", "EN")
             "en_cz_sk" -> listOf("EN", "CZ", "SK")
             else -> {
-                val appLangLower = cfg.language.lowercase()
+                val appLangLower = effectiveLang.lowercase()
                 when {
                     appLangLower.startsWith("sk") -> listOf("SK", "CZ", "EN")
                     appLangLower.startsWith("en") -> listOf("EN", "CZ", "SK")
@@ -1739,11 +1885,17 @@ class KelpAppController(
                     val showsDef = async {
                         runCatching { tmdbClient.searchTv(trimmed) }.getOrDefault(emptyList())
                     }
-                    rankAndMergeSearchResults(
+                    val ranked = rankAndMergeSearchResults(
                         query = trimmed,
                         movies = moviesDef.await(),
                         shows = showsDef.await()
                     )
+                    val activeProf = storage.activeProfile.value
+                    if (activeProf.isKids) {
+                        ranked.filter { TmdbApiClient.isKidsAppropriate(it, activeProf.effectiveKidsMaxAgeRating) }
+                    } else {
+                        ranked
+                    }
                 }
                 _searchState.value = _searchState.value.copy(
                     isSearching = false,
@@ -1770,13 +1922,48 @@ class KelpAppController(
         _searchState.value = _searchState.value.copy(history = next)
     }
 
+    private fun searchHistoryCacheKey(profileId: String): String = "kelp_search_history_$profileId"
+
+    private fun loadSearchHistoryForProfile(profileId: String): List<String> {
+        val perProfileRaw = storage.getCachedMetadata(searchHistoryCacheKey(profileId))
+        if (perProfileRaw != null) {
+            return runCatching {
+                StremioAddonClient.DefaultStremioJson.decodeFromString(
+                    ListSerializer(String.serializer()),
+                    perProfileRaw
+                )
+            }.getOrDefault(emptyList())
+        }
+        if (profileId == KelpStorageRepository.DEFAULT_PROFILE_ID) {
+            val legacyRaw = storage.getCachedMetadata("kelp_search_history")
+            if (legacyRaw != null) {
+                val parsed = runCatching {
+                    StremioAddonClient.DefaultStremioJson.decodeFromString(
+                        ListSerializer(String.serializer()),
+                        legacyRaw
+                    )
+                }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) {
+                    storage.putCachedMetadata(
+                        searchHistoryCacheKey(profileId),
+                        legacyRaw,
+                        ttlMillis = 3650L * 24 * 3600 * 1000
+                    )
+                }
+                return parsed
+            }
+        }
+        return emptyList()
+    }
+
     private fun buildUpdatedSearchHistory(trimmed: String): List<String> {
         val next = (listOf(trimmed) + _searchState.value.history.filterNot {
             it.equals(trimmed, ignoreCase = true)
         }).take(10)
+        val profileId = storage.activeProfile.value.id
         runCatching {
             storage.putCachedMetadata(
-                "kelp_search_history",
+                searchHistoryCacheKey(profileId),
                 StremioAddonClient.DefaultStremioJson.encodeToString(ListSerializer(String.serializer()), next),
                 ttlMillis = 3650L * 24 * 3600 * 1000
             )
@@ -3082,23 +3269,263 @@ class KelpAppController(
         }
     }
 
+    // ==================== PROFILE MANAGEMENT, PIN SECURITY & PARENTAL CONTROL ====================
+
+    fun refreshProfileStats() {
+        _profileStatsById.value = storage.loadProfileStatsMap()
+    }
+
+    fun dismissProfilePickerOnStartup() {
+        _showProfilePickerOnStartup.value = false
+    }
+
+    fun openProfilePicker() {
+        refreshProfileStats()
+        _showProfilePickerOnStartup.value = true
+    }
+
+    fun selectProfile(profileId: String) {
+        if (_activeStream.value != null || _activeLiveSession.value != null) {
+            stopPlaybackAndSaveProgress()
+        }
+        _detailState.value = null
+        _streamSearchState.value = null
+        storage.selectProfile(profileId)
+        val active = storage.activeProfile.value
+        applyEffectiveLanguageForProfile(active, _appSettings.value)
+        applyPlayerEngineConfig(_appSettings.value, active)
+        _searchState.value = SearchViewState(history = loadSearchHistoryForProfile(active.id))
+        _showProfilePickerOnStartup.value = false
+    }
+
     fun createNewProfile(name: String, isKids: Boolean = false) {
-        if (name.isBlank()) return
-        val profile = AppProfile(
-            id = "profile_${currentTimeMillis()}",
-            name = name.trim(),
+        createProfile(
+            name = name,
             isKids = isKids,
-            createdAtEpochMs = currentTimeMillis()
+            copyAddonsFromProfileId = storage.activeProfile.value.id,
+            switchToNewProfile = true
+        )
+    }
+
+    fun createProfile(
+        name: String,
+        isKids: Boolean = false,
+        avatarColorHex: String? = null,
+        avatarIcon: String = PROFILE_ICON_MONOGRAM,
+        pin: String? = null,
+        kidsMaxAgeRating: Int = 12,
+        preferredLanguage: String? = null,
+        preferredAudioLanguage: String? = null,
+        preferredSubtitleLanguage: String? = null,
+        streamPreferredLanguageProfile: String? = null,
+        copyAddonsFromProfileId: String? = null,
+        switchToNewProfile: Boolean = true
+    ): AppProfile? {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return null
+        val now = currentTimeMillis()
+        val (pinHash, pinSalt) = if (!isKids && !pin.isNullOrBlank() && ProfilePinSecurity.isValidPin(pin)) {
+            ProfilePinSecurity.createPinHashAndSalt(pin)
+        } else {
+            null to null
+        }
+        val nextSortOrder = (storage.profiles.value.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        val normalizedColor = avatarColorHex?.let { ProfileAvatarCatalog.normalizeColorHex(it, isKids) }
+        val profile = AppProfile(
+            id = "profile_${now}_${(trimmed.hashCode() and 0x7FFF)}",
+            name = trimmed,
+            isKids = isKids,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            lastUsedAtEpochMs = if (switchToNewProfile) now else 0L,
+            avatarColorHex = normalizedColor,
+            avatarIcon = ProfileAvatarCatalog.normalizeIconId(avatarIcon),
+            pinHash = pinHash,
+            pinSalt = pinSalt,
+            kidsMaxAgeRating = if (kidsMaxAgeRating <= 7) 7 else 12,
+            preferredLanguage = preferredLanguage?.trim()?.takeIf { it.isNotBlank() },
+            preferredAudioLanguage = preferredAudioLanguage?.trim()?.takeIf { it.isNotBlank() },
+            preferredSubtitleLanguage = preferredSubtitleLanguage?.trim()?.takeIf { it.isNotBlank() },
+            streamPreferredLanguageProfile = streamPreferredLanguageProfile?.trim()?.takeIf { it.isNotBlank() },
+            sortOrder = nextSortOrder
         )
         storage.saveProfile(profile)
-        storage.selectProfile(profile.id)
+        if (!copyAddonsFromProfileId.isNullOrBlank()) {
+            storage.copyAddonsBetweenProfiles(
+                sourceProfileId = copyAddonsFromProfileId,
+                targetProfileId = profile.id
+            )
+        }
+        if (switchToNewProfile) {
+            selectProfile(profile.id)
+        } else {
+            refreshProfileStats()
+        }
+        return profile
+    }
+
+    fun updateProfile(
+        profileId: String,
+        name: String,
+        isKids: Boolean,
+        avatarColorHex: String? = null,
+        avatarIcon: String = PROFILE_ICON_MONOGRAM,
+        kidsMaxAgeRating: Int = 12,
+        preferredLanguage: String? = null,
+        preferredAudioLanguage: String? = null,
+        preferredSubtitleLanguage: String? = null,
+        streamPreferredLanguageProfile: String? = null,
+        pinChange: ProfilePinChange = ProfilePinChange.Keep
+    ): AppProfile? {
+        val existing = storage.profiles.value.firstOrNull { it.id == profileId } ?: return null
+        val trimmed = name.trim().ifBlank { existing.name }
+        val (nextPinHash, nextPinSalt) = when {
+            isKids -> null to null
+            pinChange is ProfilePinChange.Remove -> null to null
+            pinChange is ProfilePinChange.Set && ProfilePinSecurity.isValidPin(pinChange.pin) -> {
+                ProfilePinSecurity.createPinHashAndSalt(pinChange.pin)
+            }
+            else -> existing.pinHash to existing.pinSalt
+        }
+        val normalizedColor = avatarColorHex?.let { ProfileAvatarCatalog.normalizeColorHex(it, isKids) }
+        val updated = existing.copy(
+            name = trimmed,
+            isKids = isKids,
+            avatarColorHex = normalizedColor,
+            avatarIcon = ProfileAvatarCatalog.normalizeIconId(avatarIcon),
+            pinHash = nextPinHash,
+            pinSalt = nextPinSalt,
+            kidsMaxAgeRating = if (kidsMaxAgeRating <= 7) 7 else 12,
+            preferredLanguage = preferredLanguage?.trim()?.takeIf { it.isNotBlank() },
+            preferredAudioLanguage = preferredAudioLanguage?.trim()?.takeIf { it.isNotBlank() },
+            preferredSubtitleLanguage = preferredSubtitleLanguage?.trim()?.takeIf { it.isNotBlank() },
+            streamPreferredLanguageProfile = streamPreferredLanguageProfile?.trim()?.takeIf { it.isNotBlank() },
+            updatedAtEpochMs = currentTimeMillis()
+        )
+        storage.saveProfile(updated)
+        if (updated.id == storage.activeProfile.value.id) {
+            applyEffectiveLanguageForProfile(updated, _appSettings.value)
+            applyPlayerEngineConfig(_appSettings.value, updated)
+        }
+        refreshProfileStats()
+        return updated
     }
 
     fun updateActiveProfile(name: String, isKids: Boolean) {
         val current = storage.activeProfile.value
         val trimmed = name.trim().ifBlank { current.name }
         if (trimmed == current.name && isKids == current.isKids) return
-        storage.saveProfile(current.copy(name = trimmed, isKids = isKids))
+        val nextColor = if (current.avatarColorHex == null) null else current.avatarColorHex
+        storage.saveProfile(
+            current.copy(
+                name = trimmed,
+                isKids = isKids,
+                avatarColorHex = nextColor,
+                updatedAtEpochMs = currentTimeMillis()
+            )
+        )
+        refreshProfileStats()
+    }
+
+    fun deleteProfile(profileId: String): Boolean {
+        if (profileId == KelpStorageRepository.DEFAULT_PROFILE_ID) return false
+        if (storage.profiles.value.size <= 1) return false
+        if (storage.activeProfile.value.id == profileId) {
+            if (_activeStream.value != null || _activeLiveSession.value != null) {
+                stopPlaybackAndSaveProgress()
+            }
+            _detailState.value = null
+            _streamSearchState.value = null
+        }
+        runCatching { offlineManager.deleteDownloadsForProfile(profileId) }
+        val deleted = storage.deleteProfile(profileId)
+        if (deleted) {
+            val active = storage.activeProfile.value
+            applyEffectiveLanguageForProfile(active, _appSettings.value)
+            applyPlayerEngineConfig(_appSettings.value, active)
+            _searchState.value = SearchViewState(history = loadSearchHistoryForProfile(active.id))
+        }
+        pinAttemptsByKey.remove(profileId)
+        pinLockoutUntilByKey.remove(profileId)
+        refreshProfileStats()
+        return deleted
+    }
+
+    fun copyAddonsToProfile(sourceProfileId: String, targetProfileId: String): Int {
+        val copied = storage.copyAddonsBetweenProfiles(
+            sourceProfileId = sourceProfileId,
+            targetProfileId = targetProfileId,
+            overwriteExisting = false
+        )
+        if (copied > 0 && targetProfileId == storage.activeProfile.value.id) {
+            scope.launch {
+                val persisted = storage.loadInstalledAddons()
+                addonRegistry.restorePersistedAddons(persisted)
+                syncLocalDiskAddon(_appSettings.value.localStorageEnabled, _appSettings.value.localFolders)
+            }
+        }
+        refreshProfileStats()
+        return copied
+    }
+
+    fun clearProfileData(profileId: String) {
+        if (profileId == storage.activeProfile.value.id) {
+            clearActiveProfileData()
+        } else {
+            runCatching { offlineManager.deleteDownloadsForProfile(profileId) }
+            storage.clearAllDataForProfile(profileId)
+        }
+        refreshProfileStats()
+    }
+
+    fun requiresPinToSwitchTo(targetProfileId: String): Boolean {
+        val target = storage.profiles.value.firstOrNull { it.id == targetProfileId } ?: return false
+        return target.hasPin && target.id != storage.activeProfile.value.id
+    }
+
+    fun requiresParentalPinForProtectedAction(): Boolean {
+        if (!storage.activeProfile.value.isKids) return false
+        return storage.profiles.value.any { !it.isKids && it.hasPin }
+    }
+
+    fun verifyProfilePin(profileId: String, pin: String): PinVerifyResult {
+        val target = storage.profiles.value.firstOrNull { it.id == profileId }
+            ?: return PinVerifyResult.WrongPin(ProfilePinSecurity.MAX_FAILED_ATTEMPTS)
+        if (!target.hasPin) return PinVerifyResult.Success
+        return evaluatePinAttempt(profileId) {
+            ProfilePinSecurity.verifyPin(pin, target.pinHash, target.pinSalt)
+        }
+    }
+
+    fun verifyParentalPin(pin: String): PinVerifyResult {
+        val adultPinProfiles = storage.profiles.value.filter { !it.isKids && it.hasPin }
+        if (adultPinProfiles.isEmpty()) return PinVerifyResult.Success
+        return evaluatePinAttempt(PARENTAL_PIN_LOCK_KEY) {
+            adultPinProfiles.any { ProfilePinSecurity.verifyPin(pin, it.pinHash, it.pinSalt) }
+        }
+    }
+
+    private fun evaluatePinAttempt(lockKey: String, predicate: () -> Boolean): PinVerifyResult {
+        val now = currentTimeMillis()
+        val lockedUntil = pinLockoutUntilByKey[lockKey] ?: 0L
+        if (lockedUntil > now) {
+            val remainingSec = (((lockedUntil - now) + 999L) / 1000L).toInt().coerceAtLeast(1)
+            return PinVerifyResult.LockedOut(remainingSec)
+        }
+        if (predicate()) {
+            pinAttemptsByKey.remove(lockKey)
+            pinLockoutUntilByKey.remove(lockKey)
+            return PinVerifyResult.Success
+        }
+        val attempts = (pinAttemptsByKey[lockKey] ?: 0) + 1
+        return if (attempts >= ProfilePinSecurity.MAX_FAILED_ATTEMPTS) {
+            pinAttemptsByKey[lockKey] = 0
+            pinLockoutUntilByKey[lockKey] = now + ProfilePinSecurity.LOCKOUT_DURATION_MS
+            PinVerifyResult.LockedOut((ProfilePinSecurity.LOCKOUT_DURATION_MS / 1000L).toInt())
+        } else {
+            pinAttemptsByKey[lockKey] = attempts
+            PinVerifyResult.WrongPin(ProfilePinSecurity.MAX_FAILED_ATTEMPTS - attempts)
+        }
     }
 
     fun completeOnboarding() {
@@ -3138,8 +3565,16 @@ class KelpAppController(
 
     fun clearSearchHistory() {
         _searchState.value = _searchState.value.copy(history = emptyList())
+        val profileId = storage.activeProfile.value.id
         runCatching {
-            storage.putCachedMetadata("kelp_search_history", "[]", ttlMillis = 3650L * 24 * 3600 * 1000)
+            storage.putCachedMetadata(
+                searchHistoryCacheKey(profileId),
+                "[]",
+                ttlMillis = 3650L * 24 * 3600 * 1000
+            )
+            if (profileId == KelpStorageRepository.DEFAULT_PROFILE_ID) {
+                storage.putCachedMetadata("kelp_search_history", "[]", ttlMillis = 3650L * 24 * 3600 * 1000)
+            }
         }
     }
 
@@ -3224,11 +3659,10 @@ class KelpAppController(
         }
         val restoredSettings = bundle.settings
         _appSettings.value = restoredSettings
-        KelpI18n.setLanguageCode(restoredSettings.language)
-        tmdbClient.language = restoredSettings.language
+        applyEffectiveLanguageForProfile(storage.activeProfile.value, restoredSettings)
         persistSettings(restoredSettings)
         applyImageCacheProfile(restoredSettings.imageMemoryCacheProfile)
-        applyPlayerEngineConfig(restoredSettings)
+        applyPlayerEngineConfig(restoredSettings, storage.activeProfile.value)
         _streamPickerSortMode.value = parseStreamSortMode(restoredSettings.streamDefaultSortMode)
 
         _liveTvState.value = _liveTvState.value.copy(
@@ -3245,6 +3679,7 @@ class KelpAppController(
             addonRegistry.restorePersistedAddons(persistedAddons)
             syncLocalDiskAddon(restoredSettings.localStorageEnabled, restoredSettings.localFolders)
         }
+        refreshProfileStats()
         _homeWidgets.value = defaultHomeWidgets()
         refreshDiscoveryFeeds()
 
@@ -3335,15 +3770,18 @@ class KelpAppController(
         val resetLang = if (inMemoryDatabase) "cs-CZ" else detectSystemLanguageCode()
         val resetSettings = KelpAppSettings(language = resetLang)
         _appSettings.value = resetSettings
-        KelpI18n.setLanguageCode(resetSettings.language)
-        tmdbClient.language = resetSettings.language
+        applyEffectiveLanguageForProfile(storage.activeProfile.value, resetSettings)
         applyImageCacheProfile(resetSettings.imageMemoryCacheProfile)
-        applyPlayerEngineConfig(resetSettings)
+        applyPlayerEngineConfig(resetSettings, storage.activeProfile.value)
         _streamPickerSortMode.value = parseStreamSortMode(resetSettings.streamDefaultSortMode)
         _homeWidgets.value = defaultHomeWidgets()
         _currentTab.value = MainNavTab.HOME
         _isSettingsOpen.value = false
         _screenRoute.value = AppScreenRoute.WELCOME
+        _showProfilePickerOnStartup.value = false
+        pinAttemptsByKey.clear()
+        pinLockoutUntilByKey.clear()
+        refreshProfileStats()
         _showOnboarding.value = true
     }
 
@@ -3358,6 +3796,7 @@ class KelpAppController(
 
     companion object {
         private const val ONBOARDING_COMPLETED_CACHE_KEY = "kelp_onboarding_completed_v1"
+        private const val PARENTAL_PIN_LOCK_KEY = "__parental_lock__"
         private const val LIVE_TV_CACHE_TTL_MS = 4L * 3600L * 1000L
 
         fun defaultHomeWidgets(s: KelpStrings = KelpI18n.current): List<HomeWidgetConfig> = listOf(

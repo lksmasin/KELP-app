@@ -59,6 +59,7 @@ import page.kelp.ui.KelpAsyncImage
 import page.kelp.ui.KelpBrandLogo
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
+import page.kelp.ui.KelpProfileAvatar
 
 /**
  * Pure black TV palette following the Netflix TV reference layout.
@@ -173,9 +174,8 @@ fun TvChromeScaffold(
     activeProfile: AppProfile?,
     profiles: List<AppProfile> = emptyList(),
     onSelectProfile: (String) -> Unit = {},
-    onCreateProfile: (name: String, isKids: Boolean) -> Unit = { _, _ -> },
-    onDeleteProfile: (String) -> Unit = {},
-    onOpenProfiles: () -> Unit = {},
+    onOpenProfileSwitcher: () -> Unit = {},
+    onOpenProfileManager: () -> Unit = {},
     onOpenSettings: () -> Unit = { onSelectTab(TvSectionTab.SETTINGS) },
     installedAddonsCount: Int = 0,
     isForegroundActive: Boolean = true,
@@ -185,7 +185,6 @@ fun TvChromeScaffold(
 ) {
     val s = kelpStrings()
     var isSideMenuOpen by remember { mutableStateOf(false) }
-    var showAccountManagerModal by remember { mutableStateOf(false) }
     var showAboutModal by remember { mutableStateOf(false) }
 
     val visibleTabs = remember {
@@ -201,12 +200,12 @@ fun TvChromeScaffold(
     val selectedIndex = visibleTabs.indexOf(activeTab).coerceAtLeast(0)
     val tabFocusRequesters = remember { List(visibleTabs.size) { FocusRequester() } }
     val contentEntryFocusRequester = remember { FocusRequester() }
-    val drawerItemCount = profiles.size + 3
+    val drawerItemCount = profiles.size + 4
     val drawerItemRequesters = remember(drawerItemCount) { List(drawerItemCount) { FocusRequester() } }
     var isTopTabRowFocused by remember { mutableStateOf(false) }
     var doesChromeHaveFocus by remember { mutableStateOf(false) }
     val activeTabFocusRequester = tabFocusRequesters.getOrNull(selectedIndex)
-    val isAnyOverlayOpen = isSideMenuOpen || showAccountManagerModal || showAboutModal
+    val isAnyOverlayOpen = isSideMenuOpen || showAboutModal
     var wasOverlayOpen by remember { mutableStateOf(false) }
 
     fun restoreMainFocus() {
@@ -269,7 +268,6 @@ fun TvChromeScaffold(
     BackHandler(enabled = isAnyOverlayOpen) {
         when {
             showAboutModal -> showAboutModal = false
-            showAccountManagerModal -> showAccountManagerModal = false
             isSideMenuOpen -> closeSideMenu(returnFocusToTopBar = true)
         }
     }
@@ -332,10 +330,21 @@ fun TvChromeScaffold(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            TvProfileAvatarSquare(
-                                size = 28.dp,
-                                backgroundColor = if (activeProfile?.isKids == true) TvPalette.MatchGreen else TvPalette.Crimson
-                            )
+                            if (activeProfile != null) {
+                                val activeDisplay = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) {
+                                    s.profileMainDefault
+                                } else {
+                                    activeProfile.name
+                                }
+                                KelpProfileAvatar(
+                                    profile = activeProfile,
+                                    displayName = activeDisplay,
+                                    size = 28.dp,
+                                    cornerRadius = 4.dp
+                                )
+                            } else {
+                                TvProfileAvatarSquare(size = 28.dp)
+                            }
                             Text(
                                 text = "▾",
                                 color = TvPalette.TextSecondary,
@@ -470,9 +479,10 @@ fun TvChromeScaffold(
 
         // Side Navigation Menu Overlay (only mounted when explicitly opened)
         if (isSideMenuOpen) {
-            val manageIdx = profiles.size
-            val settingsIdx = profiles.size + 1
-            val aboutIdx = profiles.size + 2
+            val switchIdx = profiles.size
+            val manageIdx = profiles.size + 1
+            val settingsIdx = profiles.size + 2
+            val aboutIdx = profiles.size + 3
             val scrimInteraction = remember { MutableInteractionSource() }
             val drawerInteraction = remember { MutableInteractionSource() }
 
@@ -506,7 +516,7 @@ fun TvChromeScaffold(
                         )
                         .padding(horizontal = 24.dp, vertical = 32.dp)
                         .focusProperties {
-                            canFocus = isSideMenuOpen && !showAccountManagerModal && !showAboutModal
+                            canFocus = isSideMenuOpen && !showAboutModal
                         },
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -519,19 +529,30 @@ fun TvChromeScaffold(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.padding(bottom = 12.dp)
                     ) {
-                        TvProfileAvatarSquare(
-                            size = 36.dp,
-                            backgroundColor = Color(0xFF282828)
-                        )
+                        if (activeProfile != null) {
+                            KelpProfileAvatar(
+                                profile = activeProfile,
+                                displayName = activeProfileDisplayName,
+                                size = 38.dp,
+                                cornerRadius = 6.dp
+                            )
+                        } else {
+                            TvProfileAvatarSquare(size = 38.dp, backgroundColor = Color(0xFF282828))
+                        }
                         Column {
                             Text(
                                 text = activeProfileDisplayName,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (activeProfile?.isKids == true) s.profileKidsAccount else s.profileActiveAccount,
+                                text = buildList {
+                                    add(if (activeProfile?.isKids == true) s.profileKidsProfile else s.profileActiveProfile)
+                                    if (activeProfile?.hasPin == true) add("PIN")
+                                }.joinToString("  •  "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TvPalette.TextSecondary
                             )
@@ -562,8 +583,8 @@ fun TvChromeScaffold(
                         ListItem(
                             selected = isCurrent,
                             onClick = {
+                                closeSideMenu(returnFocusToTopBar = !profile.hasPin || isCurrent)
                                 onSelectProfile(profile.id)
-                                closeSideMenu(returnFocusToTopBar = true)
                             },
                             modifier = Modifier
                                 .tvActiveState { isItemFocused = it }
@@ -573,16 +594,19 @@ fun TvChromeScaffold(
                                     onRight = { closeSideMenu(returnFocusToTopBar = true) }
                                 ),
                             leadingContent = {
-                                KelpIcon(
-                                    icon = KelpIconType.USER_PROFILE,
-                                    color = if (isItemFocused) Color.Black else if (isCurrent) Color.White else TvPalette.TextSecondary,
-                                    size = 18.dp
+                                KelpProfileAvatar(
+                                    profile = profile,
+                                    displayName = displayName,
+                                    size = 24.dp,
+                                    cornerRadius = 4.dp
                                 )
                             },
                             headlineContent = {
                                 Text(
                                     text = displayName,
-                                    fontWeight = if (isCurrent || isItemFocused) FontWeight.SemiBold else FontWeight.Normal
+                                    fontWeight = if (isCurrent || isItemFocused) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             supportingContent = if (profile.isKids) {
@@ -594,6 +618,12 @@ fun TvChromeScaffold(
                                         icon = KelpIconType.CHECK,
                                         color = if (isItemFocused) Color.Black else Color.White,
                                         size = 16.dp
+                                    )
+                                } else if (profile.hasPin) {
+                                    KelpIcon(
+                                        icon = KelpIconType.LOCK,
+                                        color = if (isItemFocused) Color.Black else TvPalette.TextMuted,
+                                        size = 14.dp
                                     )
                                 }
                             },
@@ -610,13 +640,46 @@ fun TvChromeScaffold(
                         )
                     }
 
-                    // Správa účtů / Přidat účet
+                    // Přepnout profil („Kdo se dívá?“)
+                    var isSwitchFocused by remember { mutableStateOf(false) }
+                    ListItem(
+                        selected = false,
+                        onClick = {
+                            closeSideMenu(returnFocusToTopBar = false)
+                            onOpenProfileSwitcher()
+                        },
+                        modifier = Modifier
+                            .tvActiveState { isSwitchFocused = it }
+                            .tvTrappedVerticalNavigation(
+                                index = switchIdx,
+                                requesters = drawerItemRequesters,
+                                onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                            ),
+                        leadingContent = {
+                            KelpIcon(
+                                icon = KelpIconType.USER_PROFILE,
+                                color = if (isSwitchFocused) Color.Black else TvPalette.TextSecondary,
+                                size = 18.dp
+                            )
+                        },
+                        headlineContent = {
+                            Text(text = s.profileSwitchProfile)
+                        },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            focusedContainerColor = Color.White,
+                            contentColor = TvPalette.TextSecondary,
+                            focusedContentColor = Color.Black
+                        )
+                    )
+
+                    // Správa profilů
                     var isManageFocused by remember { mutableStateOf(false) }
                     ListItem(
                         selected = false,
                         onClick = {
                             closeSideMenu(returnFocusToTopBar = false)
-                            showAccountManagerModal = true
+                            onOpenProfileManager()
                         },
                         modifier = Modifier
                             .tvActiveState { isManageFocused = it }
@@ -627,13 +690,13 @@ fun TvChromeScaffold(
                             ),
                         leadingContent = {
                             KelpIcon(
-                                icon = KelpIconType.PLUS,
+                                icon = KelpIconType.EDIT,
                                 color = if (isManageFocused) Color.Black else TvPalette.TextSecondary,
                                 size = 18.dp
                             )
                         },
                         headlineContent = {
-                            Text(text = s.profileManageAccounts)
+                            Text(text = s.profileManageProfiles)
                         },
                         colors = ListItemDefaults.colors(
                             containerColor = Color.Transparent,
@@ -752,29 +815,6 @@ fun TvChromeScaffold(
             }
         }
 
-        // Full-screen Account Switcher & Profile Manager Modal
-        if (showAccountManagerModal) {
-            TvAccountManagerModal(
-                profiles = profiles,
-                activeProfile = activeProfile,
-                onSelectProfile = { profileId ->
-                    onSelectProfile(profileId)
-                    showAccountManagerModal = false
-                    runCatching { activeTabFocusRequester?.requestFocus() }
-                },
-                onCreateProfile = { name, isKids ->
-                    onCreateProfile(name, isKids)
-                },
-                onDeleteProfile = { profileId ->
-                    onDeleteProfile(profileId)
-                },
-                onDismiss = {
-                    showAccountManagerModal = false
-                    runCatching { activeTabFocusRequester?.requestFocus() }
-                }
-            )
-        }
-
         // Clean "O aplikaci" Modal
         if (showAboutModal) {
             val activeName = activeProfile?.name?.let {
@@ -788,175 +828,6 @@ fun TvChromeScaffold(
                     runCatching { activeTabFocusRequester?.requestFocus() }
                 }
             )
-        }
-    }
-}
-
-private data class TvAccountActionRow(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val trailing: String,
-    val isSelected: Boolean = false,
-    val icon: KelpIconType,
-    val onClick: () -> Unit
-)
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun TvAccountManagerModal(
-    profiles: List<AppProfile>,
-    activeProfile: AppProfile?,
-    onSelectProfile: (String) -> Unit,
-    onCreateProfile: (name: String, isKids: Boolean) -> Unit,
-    onDeleteProfile: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val s = kelpStrings()
-    val rows = remember(profiles, activeProfile, s) {
-        buildList {
-            profiles.forEach { profile ->
-                val isCurrent = profile.id == activeProfile?.id
-                val profileName = if (KelpI18n.isDefaultMainProfileName(profile.name)) s.profileMainDefault else profile.name
-                add(
-                    TvAccountActionRow(
-                        key = "select_${profile.id}",
-                        title = profileName,
-                        subtitle = if (profile.isKids) s.profileKidsAccount else s.profileStandardAccount,
-                        trailing = if (isCurrent) s.commonActive else s.profileSwitchBtn,
-                        isSelected = isCurrent,
-                        icon = KelpIconType.USER_PROFILE,
-                        onClick = { onSelectProfile(profile.id) }
-                    )
-                )
-                if (profiles.size > 1 && !isCurrent) {
-                    add(
-                        TvAccountActionRow(
-                            key = "delete_${profile.id}",
-                            title = s.profileDeleteAccount(profileName),
-                            subtitle = s.profileDeleteAccountDesc,
-                            trailing = s.commonDelete,
-                            icon = KelpIconType.TRASH,
-                            onClick = { onDeleteProfile(profile.id) }
-                        )
-                    )
-                }
-            }
-            add(
-                TvAccountActionRow(
-                    key = "create_standard",
-                    title = s.profileCreateNewAccount,
-                    subtitle = s.profileCreateNewAccountDesc,
-                    trailing = s.commonAdd,
-                    icon = KelpIconType.PLUS,
-                    onClick = { onCreateProfile(s.profileDefaultIndexed(profiles.size + 1), false) }
-                )
-            )
-            add(
-                TvAccountActionRow(
-                    key = "create_kids",
-                    title = s.profileCreateKidsAccount,
-                    subtitle = s.profileCreateKidsAccountDesc,
-                    trailing = s.commonAdd,
-                    icon = KelpIconType.PLUS,
-                    onClick = { onCreateProfile(s.profileKidsIndexed(profiles.size + 1), true) }
-                )
-            )
-            add(
-                TvAccountActionRow(
-                    key = "close_modal",
-                    title = s.profileCloseManageAccounts,
-                    subtitle = s.commonReturnPrevious,
-                    trailing = s.commonBack,
-                    icon = KelpIconType.CLOSE,
-                    onClick = onDismiss
-                )
-            )
-        }
-    }
-
-    val requesters = remember(rows.size) { List(rows.size) { FocusRequester() } }
-
-    LaunchedEffect(rows.size) {
-        withFrameNanos { }
-        runCatching { requesters.firstOrNull()?.requestFocus() }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.96f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .width(560.dp)
-                .desktopVerticalScroll(rememberScrollState())
-                .padding(vertical = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = s.profileManageAccountsTitle,
-                color = Color.White,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            rows.forEachIndexed { idx, row ->
-                var isFocused by remember { mutableStateOf(false) }
-
-                ListItem(
-                    selected = row.isSelected,
-                    onClick = row.onClick,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .tvActiveState { isFocused = it }
-                        .tvTrappedVerticalNavigation(
-                            index = idx,
-                            requesters = requesters
-                        ),
-                    colors = ListItemDefaults.colors(
-                        containerColor = Color.Transparent,
-                        focusedContainerColor = Color.White,
-                        selectedContainerColor = Color(0xFF1F1F1F),
-                        focusedSelectedContainerColor = Color.White,
-                        contentColor = Color.White,
-                        focusedContentColor = Color.Black,
-                        selectedContentColor = Color.White,
-                        focusedSelectedContentColor = Color.Black
-                    ),
-                    leadingContent = {
-                        KelpIcon(
-                            icon = row.icon,
-                            color = if (isFocused) Color.Black else Color(0xFF8E8E8E),
-                            size = 18.dp
-                        )
-                    },
-                    headlineContent = {
-                        Text(
-                            text = row.title,
-                            fontSize = 15.sp,
-                            fontWeight = if (isFocused || row.isSelected) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    },
-                    supportingContent = {
-                        Text(
-                            text = row.subtitle,
-                            color = if (isFocused) Color(0xFF333333) else Color(0xFF8E8E8E),
-                            fontSize = 12.sp
-                        )
-                    },
-                    trailingContent = {
-                        Text(
-                            text = row.trailing,
-                            color = if (isFocused) Color.Black else Color(0xFFB8B8B8),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                )
-            }
         }
     }
 }

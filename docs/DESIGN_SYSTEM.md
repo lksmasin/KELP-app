@@ -232,12 +232,15 @@ Používá se výchozí bezpatkové systémové písmo Compose / Material3 (`Fon
 
 ### 8.1 Globální chrom (`TvChromeScaffold` v `TvThemeAndChrome.kt`)
 - **Horní lišta (`48.dp H × 22.dp V`, skryta na obrazovce `SETTINGS`):**
-  - **Vlevo:** Avatar profilu (`28.dp` čtverec, `RoundedCornerShape(4.dp)`, `#E50914` dospělý / `#46D369` dětský + `USER_PROFILE` ikona `65 %`) + šipka `▾` (`12.sp #B3B3B3`).
+  - **Vlevo:** Avatar profilu (`KelpProfileAvatar`, `28.dp` čtverec, `RoundedCornerShape(4.dp)`, výchozí `#E50914` dospělý / `#46D369` dětský nebo jedna z 8 kurátorovaných barev avataru + bílý monogram iniciál nebo vektorová `KelpIcon`) + šipka `▾` (`12.sp #B3B3B3`).
   - **Uprostřed:** `TabRow` s 6 položkami: `SEARCH` (pouze lupa `18.dp`, `14×8.dp` pad), `Domů`, `Filmy`, `Seriály`, `TV`, `Knihovna` (`15.sp`, `18×8.dp` pad, aktivní pilulka `#282828`, na Desktopu hover `#1F1F1F` / aktivní hover `#383838`).
   - **Vpravo:** Oficiální vektorové logo KELP (`KelpBrandLogo(height = 26.dp)`, magentovo-červený Play symbol + bílý nápis `KELP`).
 - **Levý navigační šuplík (`340.dp` šířka, `#0A0A0A`, `24×32.dp` pad):**
-  - Hlavička aktivního účtu (`36.dp` `#282828` avatar, jméno + typ účtu), seznam profilů k rychlému přepnutí (aktuální má `CHECK`), `"Spravovat účty"`, `1.dp #282828` oddělovač, `"Nastavení"`, `"O aplikaci"`, a dole nefokusovatelná brandová patička (`KelpBrandLogo(18.dp)` + `v2.0.0`).
-  - Modály *Správa účtů* a *O aplikaci*: centrovaný sloupec `560.dp` nad `Black@96%` (v *O aplikaci* se zobrazuje oficiální ikona `KelpAppIcon(56.dp)`).
+  - Hlavička aktivního profilu (`38.dp` `KelpProfileAvatar`, jméno + typ účtu / PIN), scrollovatelný seznam profilů k rychlému přepnutí (aktuální má `CHECK`, zamčené PINem mají `LOCK`), `"Přepnout profil"` (otevře celoobrazovkové *„Kdo se dívá?“*), `"Spravovat profily"`, `1.dp #282828` oddělovač, `"Nastavení"`, `"O aplikaci"`, a dole nefokusovatelná brandová patička (`KelpBrandLogo(18.dp)` + `v2.0.0`).
+  - **Správa profilů a „Kdo se dívá?“ (`KelpTvProfilesScreen.kt`, `KelpDesktopProfilesScreen.kt`, `MobileProfilesScreen.kt`):**
+    - Volitelná startovní brána *„Kdo se dívá?“* (režimy `Při více profilech` / `Vždy` / `Nikdy`) s kartami `KelpProfileAvatar` (`136–144.dp` TV/Desktop, adaptivní mřížka Mobil), kartou `+ Přidat profil` a přepínačem do režimu úprav.
+    - Plnohodnotný editor profilu (na Android TV v nativním OS `Dialog` s uzavřeným D-padem): jméno + rychlé presety, kurátorovaná paleta 8 avatarových barev, styl (iniciály nebo vektorová `KelpIcon`), dětský režim se skutečným TMDb filtrováním obsahu a volbou věkového limitu (`7+` / `12+`), 4místný solený `SHA-256` PIN zámek (chrání přepnutí profilu i vstup z dětského profilu do Nastavení/Správy profilů), per-profile preference jazyka/audia/titulků/streamů, kopírování doplňků mezi profily, přehled dat profilu a bezpečné vymazání/smazání s potvrzovacím dialogem včetně úklidu offline složky na disku.
+  - Modál *O aplikaci*: centrovaný sloupec `560.dp` nad `Black@96%` (zobrazuje oficiální ikonu `KelpAppIcon(56.dp)`).
 
 ### 8.2 Domů / Filmy / Seriály (`KelpTvHomeScreen.kt`)
 - Bez samostatného horního hero banneru — **hlavním spotlightem je samotná 1. řada**.

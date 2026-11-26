@@ -13,6 +13,7 @@ import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import page.kelp.core.addon.AddonManifest
+import page.kelp.core.addon.AddonProtocolType
 import page.kelp.core.addon.InstalledAddonEntry
 import page.kelp.core.addon.StremioAddonClient
 import page.kelp.core.model.AppProfile
@@ -30,6 +31,8 @@ import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaListType
 import page.kelp.core.model.MediaSummary
 import page.kelp.core.model.OfflineDownloadItem
+import page.kelp.core.model.PROFILE_ICON_MONOGRAM
+import page.kelp.core.model.ProfileStatsSummary
 import page.kelp.core.model.SyncOperation
 import page.kelp.core.model.SyncQueueItem
 import page.kelp.core.model.TvEpisode
@@ -46,7 +49,7 @@ import page.kelp.core.sync.SyncProfileSnapshot
 import page.kelp.core.sync.SyncTombstone
 
 object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
-    override val version: Long = 4L
+    override val version: Long = 5L
 
     override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
         driver.execute(
@@ -60,7 +63,19 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
                 created_at_ms INTEGER NOT NULL,
                 trakt_access_token TEXT,
                 trakt_refresh_token TEXT,
-                trakt_username TEXT
+                trakt_username TEXT,
+                avatar_color_hex TEXT,
+                avatar_icon TEXT NOT NULL DEFAULT 'MONOGRAM',
+                pin_hash TEXT,
+                pin_salt TEXT,
+                kids_max_age INTEGER NOT NULL DEFAULT 12,
+                preferred_language TEXT,
+                preferred_audio_lang TEXT,
+                preferred_subtitle_lang TEXT,
+                stream_lang_profile TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                last_used_at_ms INTEGER NOT NULL DEFAULT 0
             );
             """.trimIndent(),
             0
@@ -361,12 +376,45 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
         return QueryResult.Unit
     }
 
+    fun ensureUserProfilesV5Columns(driver: SqlDriver) {
+        val alterStatements = listOf(
+            "ALTER TABLE user_profiles ADD COLUMN avatar_color_hex TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN avatar_icon TEXT NOT NULL DEFAULT 'MONOGRAM';",
+            "ALTER TABLE user_profiles ADD COLUMN pin_hash TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN pin_salt TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN kids_max_age INTEGER NOT NULL DEFAULT 12;",
+            "ALTER TABLE user_profiles ADD COLUMN preferred_language TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN preferred_audio_lang TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN preferred_subtitle_lang TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN stream_lang_profile TEXT;",
+            "ALTER TABLE user_profiles ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE user_profiles ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE user_profiles ADD COLUMN last_used_at_ms INTEGER NOT NULL DEFAULT 0;"
+        )
+        alterStatements.forEach { sql ->
+            runCatching { driver.execute(null, sql, 0) }
+        }
+        runCatching {
+            driver.execute(
+                null,
+                "UPDATE user_profiles SET updated_at_ms = created_at_ms WHERE updated_at_ms = 0;",
+                0
+            )
+        }
+    }
+
     override fun migrate(
         driver: SqlDriver,
         oldVersion: Long,
         newVersion: Long,
         vararg callbacks: app.cash.sqldelight.db.AfterVersion
-    ): QueryResult.Value<Unit> = create(driver)
+    ): QueryResult.Value<Unit> {
+        create(driver)
+        if (oldVersion < 5L) {
+            ensureUserProfilesV5Columns(driver)
+        }
+        return QueryResult.Unit
+    }
 }
 
 /**
@@ -432,6 +480,7 @@ class KelpStorageRepository(
     init {
         synchronized(dbLock) {
             KelpDatabaseSchema.create(driver)
+            KelpDatabaseSchema.ensureUserProfilesV5Columns(driver)
             purgeExpiredMetadataCacheLocked()
             ensureDefaultProfileLocked()
             reloadProfileStateLocked()
@@ -454,28 +503,47 @@ class KelpStorageRepository(
     private fun ensureDefaultProfileLocked() {
         val loaded = loadAllProfilesLocked()
         if (loaded.isEmpty()) {
+            val now = currentTimeMillis()
             val defaultProfile = AppProfile(
                 id = DEFAULT_PROFILE_ID,
                 name = page.kelp.core.i18n.KelpI18n.current.profileMainDefault,
-                createdAtEpochMs = currentTimeMillis()
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+                lastUsedAtEpochMs = now
             )
             saveProfileLocked(defaultProfile)
         }
         val currentProfiles = loadAllProfilesLocked()
         _profiles.value = currentProfiles
-        _activeProfile.value = currentProfiles.first()
+        val rememberedId = getCachedMetadataLocked(LAST_ACTIVE_PROFILE_CACHE_KEY)
+        _activeProfile.value = currentProfiles.firstOrNull { it.id == rememberedId }
+            ?: currentProfiles.first()
     }
 
     fun selectProfile(profileId: String): Unit = synchronized(dbLock) {
         val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
-        _activeProfile.value = target
+        val now = currentTimeMillis()
+        val updated = target.copy(lastUsedAtEpochMs = now)
+        runCatching {
+            driver.execute(null, "UPDATE user_profiles SET last_used_at_ms = ? WHERE id = ?;", 2) {
+                bindLong(0, now)
+                bindString(1, profileId)
+            }
+        }
+        putCachedMetadataLocked(LAST_ACTIVE_PROFILE_CACHE_KEY, profileId, ttlMillis = 3650L * 24 * 3600 * 1000)
+        _profiles.value = loadAllProfilesLocked()
+        _activeProfile.value = _profiles.value.firstOrNull { it.id == profileId } ?: updated
         reloadProfileStateLocked()
     }
 
     fun saveProfile(profile: AppProfile) {
         synchronized(dbLock) {
-            saveProfileLocked(profile)
-            clearTombstoneLocked(SyncEntityType.PROFILE, "", profile.id)
+            val now = currentTimeMillis()
+            val normalized = profile.copy(
+                updatedAtEpochMs = maxOf(profile.updatedAtEpochMs, now)
+            )
+            saveProfileLocked(normalized)
+            clearTombstoneLocked(SyncEntityType.PROFILE, "", normalized.id)
         }
         notifySyncMutation()
     }
@@ -486,10 +554,13 @@ class KelpStorageRepository(
             """
             INSERT OR REPLACE INTO user_profiles (
                 id, name, avatar_url, is_kids, created_at_ms,
-                trakt_access_token, trakt_refresh_token, trakt_username
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                trakt_access_token, trakt_refresh_token, trakt_username,
+                avatar_color_hex, avatar_icon, pin_hash, pin_salt, kids_max_age,
+                preferred_language, preferred_audio_lang, preferred_subtitle_lang,
+                stream_lang_profile, sort_order, updated_at_ms, last_used_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """.trimIndent(),
-            8
+            20
         ) {
             bindString(0, profile.id)
             bindString(1, profile.name)
@@ -499,17 +570,31 @@ class KelpStorageRepository(
             bindString(5, profile.traktAccessToken)
             bindString(6, profile.traktRefreshToken)
             bindString(7, profile.traktUsername)
+            bindString(8, profile.avatarColorHex)
+            bindString(9, profile.avatarIcon.ifBlank { PROFILE_ICON_MONOGRAM })
+            bindString(10, profile.pinHash)
+            bindString(11, profile.pinSalt)
+            bindLong(12, profile.effectiveKidsMaxAgeRating.toLong())
+            bindString(13, profile.preferredLanguage)
+            bindString(14, profile.preferredAudioLanguage)
+            bindString(15, profile.preferredSubtitleLanguage)
+            bindString(16, profile.streamPreferredLanguageProfile)
+            bindLong(17, profile.sortOrder.toLong())
+            bindLong(18, if (profile.updatedAtEpochMs > 0L) profile.updatedAtEpochMs else profile.createdAtEpochMs)
+            bindLong(19, profile.lastUsedAtEpochMs)
         }
         _profiles.value = loadAllProfilesLocked()
         if (_activeProfile.value.id == profile.id) {
-            _activeProfile.value = profile
+            _activeProfile.value = _profiles.value.firstOrNull { it.id == profile.id } ?: profile
         }
     }
 
-    fun deleteProfile(profileId: String) {
+    fun deleteProfile(profileId: String): Boolean {
         var mutated = false
         synchronized(dbLock) {
-            if (profileId == DEFAULT_PROFILE_ID) return
+            if (profileId == DEFAULT_PROFILE_ID) return false
+            val existing = loadAllProfilesLocked()
+            if (existing.size <= 1 || existing.none { it.id == profileId }) return false
             driver.execute(null, "DELETE FROM user_profiles WHERE id = ?;", 1) {
                 bindString(0, profileId)
             }
@@ -540,34 +625,214 @@ class KelpStorageRepository(
             driver.execute(null, "DELETE FROM live_tv_group_prefs WHERE profile_id = ?;", 1) {
                 bindString(0, profileId)
             }
+            deleteCachedMetadataLocked("kelp_hidden_upnext_$profileId")
+            deleteCachedMetadataLocked("kelp_search_history_$profileId")
             recordTombstoneLocked(SyncEntityType.PROFILE, "", profileId, currentTimeMillis())
             _profiles.value = loadAllProfilesLocked()
+            if (getCachedMetadataLocked(LAST_ACTIVE_PROFILE_CACHE_KEY) == profileId) {
+                val fallbackId = _profiles.value.firstOrNull()?.id ?: DEFAULT_PROFILE_ID
+                putCachedMetadataLocked(LAST_ACTIVE_PROFILE_CACHE_KEY, fallbackId, ttlMillis = 3650L * 24 * 3600 * 1000)
+            }
             if (_activeProfile.value.id == profileId) {
                 _activeProfile.value = _profiles.value.first()
+                putCachedMetadataLocked(LAST_ACTIVE_PROFILE_CACHE_KEY, _activeProfile.value.id, ttlMillis = 3650L * 24 * 3600 * 1000)
                 reloadProfileStateLocked()
             }
             mutated = true
         }
         if (mutated) notifySyncMutation()
+        return mutated
+    }
+
+    /**
+     * Copies remote/network add-ons (excluding device-local `LOCAL_DISK`) from [sourceProfileId]
+     * into [targetProfileId]. Returns the number of add-ons copied.
+     */
+    fun copyAddonsBetweenProfiles(
+        sourceProfileId: String,
+        targetProfileId: String,
+        overwriteExisting: Boolean = false
+    ): Int {
+        if (sourceProfileId == targetProfileId) return 0
+        var copied = 0
+        synchronized(dbLock) {
+            val sourceAddons = loadInstalledAddonsForProfileLocked(sourceProfileId)
+                .filter { it.manifest.protocolType != AddonProtocolType.LOCAL_DISK && it.manifest.id != "local_disk" }
+            if (sourceAddons.isEmpty()) return 0
+            val existingTargetIds = loadInstalledAddonsForProfileLocked(targetProfileId)
+                .map { it.manifest.id }
+                .toSet()
+            sourceAddons.forEach { entry ->
+                if (overwriteExisting || entry.manifest.id !in existingTargetIds) {
+                    saveInstalledAddonForProfileLocked(targetProfileId, entry)
+                    clearTombstoneLocked(SyncEntityType.ADDON, targetProfileId, entry.manifest.id)
+                    copied++
+                }
+            }
+        }
+        if (copied > 0) notifySyncMutation()
+        return copied
+    }
+
+    /**
+     * Loads lightweight per-profile usage statistics (in-progress, watched, collections, add-ons, offline storage).
+     */
+    fun loadProfileStatsMap(): Map<String, ProfileStatsSummary> = synchronized(dbLock) {
+        val allProfiles = loadAllProfilesLocked()
+        allProfiles.associate { profile ->
+            val pid = profile.id
+            var inProgress = 0
+            var watched = 0
+            driver.executeQuery(
+                null,
+                "SELECT status, COUNT(*) FROM watched_items WHERE profile_id = ? GROUP BY status;",
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        val st = cursor.getString(0).orEmpty()
+                        val cnt = (cursor.getLong(1) ?: 0L).toInt()
+                        if (st == WatchedStatus.WATCHED.name) watched += cnt
+                        else if (st == WatchedStatus.IN_PROGRESS.name) inProgress += cnt
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 1
+            ) { bindString(0, pid) }
+
+            val collections = countRowsForProfileLocked("media_lists", pid)
+            val savedItems = countRowsForProfileLocked("media_list_items", pid)
+            val addons = loadInstalledAddonsForProfileLocked(pid)
+                .count { it.manifest.id != "local_disk" && it.manifest.protocolType != AddonProtocolType.LOCAL_DISK }
+            val offlineItems = loadOfflineDownloadsForProfileLocked(pid)
+            val offlineCompleted = offlineItems.filter { it.isCompleted }
+            val offlineBytes = offlineItems.sumOf { maxOf(it.downloadedBytes, it.totalBytes) }
+
+            pid to ProfileStatsSummary(
+                profileId = pid,
+                inProgressCount = inProgress,
+                watchedCount = watched,
+                collectionCount = collections,
+                savedItemsCount = savedItems,
+                addonCount = addons,
+                offlineCount = offlineCompleted.size,
+                offlineBytes = offlineBytes
+            )
+        }
+    }
+
+    private fun countRowsForProfileLocked(tableName: String, profileId: String): Int {
+        var count = 0
+        runCatching {
+            driver.executeQuery(
+                null,
+                "SELECT COUNT(*) FROM $tableName WHERE profile_id = ?;",
+                mapper = { cursor ->
+                    if (cursor.next().value) count = (cursor.getLong(0) ?: 0L).toInt()
+                    QueryResult.Unit
+                },
+                parameters = 1
+            ) { bindString(0, profileId) }
+        }
+        return count
+    }
+
+    fun loadOfflineDownloadsForProfile(profileId: String): List<OfflineDownloadItem> = synchronized(dbLock) {
+        loadOfflineDownloadsForProfileLocked(profileId)
+    }
+
+    private fun loadOfflineDownloadsForProfileLocked(profileId: String): List<OfflineDownloadItem> {
+        val list = mutableListOf<OfflineDownloadItem>()
+        driver.executeQuery(
+            null,
+            "SELECT payload_json FROM offline_downloads WHERE profile_id = ? ORDER BY updated_at_ms DESC;",
+            mapper = { cursor ->
+                while (cursor.next().value) {
+                    val raw = cursor.getString(0).orEmpty()
+                    runCatching {
+                        json.decodeFromString(OfflineDownloadItem.serializer(), raw)
+                    }.getOrNull()?.let { list.add(it) }
+                }
+                QueryResult.Unit
+            },
+            parameters = 1
+        ) {
+            bindString(0, profileId)
+        }
+        return list
+    }
+
+    fun clearAllDataForProfile(profileId: String) {
+        synchronized(dbLock) {
+            val now = currentTimeMillis()
+            loadWatchedItemsForProfileLocked(profileId).forEach {
+                recordTombstoneLocked(SyncEntityType.WATCHED, profileId, it.id, now)
+            }
+            loadMediaListsForProfileLocked(profileId).forEach { list ->
+                if (list.id != FAVORITES_LIST_ID) {
+                    recordTombstoneLocked(SyncEntityType.COLLECTION, profileId, list.id, now)
+                }
+            }
+            loadMediaListItemsWithTimestampLocked(profileId).forEach { item ->
+                recordTombstoneLocked(SyncEntityType.COLLECTION_ITEM, profileId, "${item.listId}:${item.summary.id}", now)
+            }
+            driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM watchlist_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM media_list_items WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM media_lists WHERE profile_id = ? AND id != ?;", 2) {
+                bindString(0, profileId)
+                bindString(1, FAVORITES_LIST_ID)
+            }
+            driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM live_tv_channel_prefs WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            driver.execute(null, "DELETE FROM live_tv_group_prefs WHERE profile_id = ?;", 1) { bindString(0, profileId) }
+            saveHiddenUpNextKeysLocked(profileId, emptySet())
+            deleteCachedMetadataLocked("kelp_search_history_$profileId")
+            if (_activeProfile.value.id == profileId) {
+                reloadProfileStateLocked()
+            }
+        }
+        notifySyncMutation()
     }
 
     private fun loadAllProfilesLocked(): List<AppProfile> {
         val list = mutableListOf<AppProfile>()
         driver.executeQuery(
             null,
-            "SELECT id, name, avatar_url, is_kids, created_at_ms, trakt_access_token, trakt_refresh_token, trakt_username FROM user_profiles ORDER BY created_at_ms ASC;",
+            """
+            SELECT id, name, avatar_url, is_kids, created_at_ms,
+                   trakt_access_token, trakt_refresh_token, trakt_username,
+                   avatar_color_hex, avatar_icon, pin_hash, pin_salt, kids_max_age,
+                   preferred_language, preferred_audio_lang, preferred_subtitle_lang,
+                   stream_lang_profile, sort_order, updated_at_ms, last_used_at_ms
+            FROM user_profiles
+            ORDER BY sort_order ASC, created_at_ms ASC;
+            """.trimIndent(),
             mapper = { cursor: SqlCursor ->
                 while (cursor.next().value) {
+                    val created = cursor.getLong(4) ?: 0L
+                    val updated = cursor.getLong(18)?.takeIf { it > 0L } ?: created
                     list.add(
                         AppProfile(
                             id = cursor.getString(0) ?: DEFAULT_PROFILE_ID,
                             name = cursor.getString(1) ?: page.kelp.core.i18n.KelpI18n.current.profileTitle,
                             avatarUrl = cursor.getString(2),
                             isKids = (cursor.getLong(3) ?: 0L) != 0L,
-                            createdAtEpochMs = cursor.getLong(4) ?: 0L,
+                            createdAtEpochMs = created,
                             traktAccessToken = cursor.getString(5),
                             traktRefreshToken = cursor.getString(6),
-                            traktUsername = cursor.getString(7)
+                            traktUsername = cursor.getString(7),
+                            avatarColorHex = cursor.getString(8)?.takeIf { it.isNotBlank() },
+                            avatarIcon = cursor.getString(9)?.takeIf { it.isNotBlank() } ?: PROFILE_ICON_MONOGRAM,
+                            pinHash = cursor.getString(10)?.takeIf { it.isNotBlank() },
+                            pinSalt = cursor.getString(11)?.takeIf { it.isNotBlank() },
+                            kidsMaxAgeRating = (cursor.getLong(12) ?: 12L).toInt(),
+                            preferredLanguage = cursor.getString(13)?.takeIf { it.isNotBlank() },
+                            preferredAudioLanguage = cursor.getString(14)?.takeIf { it.isNotBlank() },
+                            preferredSubtitleLanguage = cursor.getString(15)?.takeIf { it.isNotBlank() },
+                            streamPreferredLanguageProfile = cursor.getString(16)?.takeIf { it.isNotBlank() },
+                            sortOrder = (cursor.getLong(17) ?: 0L).toInt(),
+                            updatedAtEpochMs = updated,
+                            lastUsedAtEpochMs = cursor.getLong(19) ?: 0L
                         )
                     )
                 }
@@ -1538,8 +1803,10 @@ class KelpStorageRepository(
                     'kelp_search_history',
                     'kelp_livetv_sources',
                     'kelp_sync_config_v1',
-                    'kelp_onboarding_completed_v1'
-                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%';
+                    'kelp_onboarding_completed_v1',
+                    'kelp_last_active_profile_id'
+                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%'
+                  AND cache_key NOT LIKE 'kelp_search_history_%';
                 """.trimIndent(),
                 mapper = { cursor ->
                     if (cursor.next().value) {
@@ -1591,8 +1858,10 @@ class KelpStorageRepository(
                     'kelp_search_history',
                     'kelp_livetv_sources',
                     'kelp_sync_config_v1',
-                    'kelp_onboarding_completed_v1'
-                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%';
+                    'kelp_onboarding_completed_v1',
+                    'kelp_last_active_profile_id'
+                ) AND cache_key NOT LIKE 'kelp_hidden_upnext_%'
+                  AND cache_key NOT LIKE 'kelp_search_history_%';
                 """.trimIndent(),
                 0
             )
@@ -1784,6 +2053,7 @@ class KelpStorageRepository(
             val addons = loadInstalledAddonsForProfileLocked(pid)
             val hiddenKeys = loadHiddenUpNextKeysLocked(pid)
             val maxUpdated = maxOf(
+                profile.updatedAtEpochMs,
                 profile.createdAtEpochMs,
                 watched.maxOfOrNull { it.updatedAtEpochMs } ?: 0L,
                 lists.maxOfOrNull { it.updatedAtEpochMs } ?: 0L
@@ -1816,9 +2086,16 @@ class KelpStorageRepository(
                 if (existing.id != DEFAULT_PROFILE_ID && existing.id !in mergedProfileIds) {
                     driver.execute(null, "DELETE FROM user_profiles WHERE id = ?;", 1) { bindString(0, existing.id) }
                     driver.execute(null, "DELETE FROM watched_items WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    driver.execute(null, "DELETE FROM sync_queue WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    driver.execute(null, "DELETE FROM watchlist_items WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
                     driver.execute(null, "DELETE FROM media_lists WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
                     driver.execute(null, "DELETE FROM media_list_items WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
                     driver.execute(null, "DELETE FROM installed_addons WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    driver.execute(null, "DELETE FROM offline_downloads WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    driver.execute(null, "DELETE FROM live_tv_channel_prefs WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    driver.execute(null, "DELETE FROM live_tv_group_prefs WHERE profile_id = ?;", 1) { bindString(0, existing.id) }
+                    deleteCachedMetadataLocked("kelp_hidden_upnext_${existing.id}")
+                    deleteCachedMetadataLocked("kelp_search_history_${existing.id}")
                 }
             }
 
@@ -2505,6 +2782,7 @@ class KelpStorageRepository(
     companion object {
         const val DEFAULT_PROFILE_ID = "default_profile"
         const val FAVORITES_LIST_ID = "favorites"
+        const val LAST_ACTIVE_PROFILE_CACHE_KEY = "kelp_last_active_profile_id"
     }
 }
 

@@ -57,6 +57,9 @@ import page.kelp.core.i18n.KelpI18n
 import page.kelp.core.i18n.KelpLanguage
 import page.kelp.core.i18n.KelpStrings
 import page.kelp.core.i18n.LocalKelpStrings
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_ALWAYS
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_MULTI
+import page.kelp.core.model.PROFILE_STARTUP_PROMPT_NEVER
 import page.kelp.core.model.formatOfflineBytes
 import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.getAppDataDirectoryPath
@@ -115,6 +118,7 @@ fun MobileSettingsScreen(
     controller: KelpAppController,
     initialPage: MobileSettingsPage = MobileSettingsPage.ROOT,
     onOpenQrScanner: () -> Unit,
+    onOpenProfileManager: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val s = LocalKelpStrings.current
@@ -249,6 +253,7 @@ fun MobileSettingsScreen(
 
             MobileSettingsPage.APP -> MobileAppSettingsSection(
                 controller = controller,
+                onOpenProfileManager = onOpenProfileManager,
                 onRestartOnboarding = {
                     onClose()
                     controller.restartOnboarding()
@@ -1756,6 +1761,7 @@ private fun MobileOfflineAndStorageSection(
 @Composable
 private fun MobileAppSettingsSection(
     controller: KelpAppController,
+    onOpenProfileManager: () -> Unit,
     onRestartOnboarding: () -> Unit,
     onFactoryResetComplete: () -> Unit,
     onStatus: (String) -> Unit,
@@ -1764,8 +1770,14 @@ private fun MobileAppSettingsSection(
     val s = LocalKelpStrings.current
     val settings by controller.appSettings.collectAsState()
     val activeProfile by controller.storage.activeProfile.collectAsState()
+    val profiles by controller.storage.profiles.collectAsState()
     val profileName = if (KelpI18n.isDefaultMainProfileName(activeProfile.name)) s.profileMainDefault else activeProfile.name
     val fontScales = listOf(85 to "85 %", 100 to "100 %", 115 to "115 %", 130 to "130 %")
+    val startupPromptOptions = listOf(
+        PROFILE_STARTUP_PROMPT_MULTI to s.profileStartupPromptMulti,
+        PROFILE_STARTUP_PROMPT_ALWAYS to s.profileStartupPromptAlways,
+        PROFILE_STARTUP_PROMPT_NEVER to s.profileStartupPromptNever
+    )
     val diagnostics = remember(settings.playerDecoderMode, settings.playerBufferProfile) {
         controller.getStorageAndMemoryDiagnostics()
     }
@@ -1775,6 +1787,23 @@ private fun MobileAppSettingsSection(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(key = "app_profiles") {
+            MobileSheetActionRow(
+                title = s.profileSettingsEntryTitle,
+                subtitle = s.profileSettingsEntryDesc(profiles.size, profileName),
+                icon = KelpIconType.USER_PROFILE,
+                trailingIcon = KelpIconType.CHEVRON_RIGHT,
+                onClick = onOpenProfileManager
+            )
+        }
+        item(key = "app_startup_profile_prompt") {
+            MobilePillGroupCard(
+                title = s.profileStartupPromptTitle,
+                options = startupPromptOptions,
+                selectedValue = settings.profileStartupPromptMode,
+                onSelect = { mode -> controller.updateSettings { it.copy(profileStartupPromptMode = mode) } }
+            )
+        }
         item(key = "app_lang") {
             MobilePillGroupCard(
                 title = s.settingsLanguageTitle,

@@ -462,6 +462,35 @@ class OfflineDownloadManager(
     }
 
     /**
+     * Cancels any active download jobs belonging to [profileId] and deletes its offline files on disk.
+     * Must be invoked before or alongside removing the profile from SQLite so no orphan GB remain on disk.
+     */
+    fun deleteDownloadsForProfile(profileId: String) {
+        val items = storage.loadOfflineDownloadsForProfile(profileId)
+        val itemIds = items.map { it.id }.toSet()
+        if (itemIds.isNotEmpty()) {
+            itemIds.forEach { id ->
+                activeJobs.remove(id)?.cancel()
+            }
+            _liveProgress.value = _liveProgress.value - itemIds
+            items.forEach { item ->
+                if (item.localDirPath.isNotBlank()) {
+                    deleteFileOrDirectory(item.localDirPath)
+                }
+            }
+        }
+        val activeRoot = resolveStorageRootDir()
+        if (activeRoot.isNotBlank()) {
+            deleteFileOrDirectory("$activeRoot/$profileId")
+        }
+        val defaultRoot = "${getAppDataDirectoryPath().trimEnd('/', '\\')}/offline"
+        if (defaultRoot != activeRoot) {
+            deleteFileOrDirectory("$defaultRoot/$profileId")
+        }
+        refreshStorageStats()
+    }
+
+    /**
      * Cancels all active downloads and removes every offline package directory across all profiles
      * (used during full application factory reset).
      */

@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -166,6 +167,55 @@ class TmdbApiClient(
     suspend fun fetchOnTheAirTv(page: Int = 1): List<TvShow> =
         fetchTvList("$BASE_URL/tv/on_the_air", mapOf("language" to language, "page" to page.toString()))
 
+    /**
+     * Kids-safe movie discovery via TMDb `/discover/movie` with strict adult exclusion,
+     * family/animation genre allowlist, mature genre blocklist, and US MPAA rating cap (`G` or `PG`).
+     */
+    suspend fun discoverKidsMovies(
+        maxAgeRating: Int = 12,
+        sortBy: String = "popularity.desc",
+        page: Int = 1
+    ): List<Movie> = fetchMovieList(
+        "$BASE_URL/discover/movie",
+        buildMap {
+            put("language", language)
+            put("page", page.toString())
+            put("include_adult", "false")
+            put("include_video", "false")
+            put("sort_by", sortBy)
+            put("with_genres", "16|10751")
+            put("without_genres", KIDS_BLOCKED_GENRE_IDS_CSV)
+            put("certification_country", "US")
+            put("certification.lte", if (maxAgeRating <= 7) "G" else "PG")
+            if (sortBy == "vote_average.desc") {
+                put("vote_count.gte", "200")
+            }
+        }
+    )
+
+    /**
+     * Kids-safe TV series discovery via TMDb `/discover/tv` restricted to Kids/Animation/Family
+     * genres and excluding mature genres (Horror, Thriller, Crime, War).
+     */
+    suspend fun discoverKidsTv(
+        maxAgeRating: Int = 12,
+        sortBy: String = "popularity.desc",
+        page: Int = 1
+    ): List<TvShow> = fetchTvList(
+        "$BASE_URL/discover/tv",
+        buildMap {
+            put("language", language)
+            put("page", page.toString())
+            put("include_adult", "false")
+            put("sort_by", sortBy)
+            put("with_genres", if (maxAgeRating <= 7) "10762|16" else "10762|16|10751")
+            put("without_genres", KIDS_BLOCKED_GENRE_IDS_CSV)
+            if (sortBy == "vote_average.desc") {
+                put("vote_count.gte", "100")
+            }
+        }
+    )
+
     suspend fun fetchMovieRecommendations(tmdbId: Int, page: Int = 1): List<Movie> =
         fetchMovieList("$BASE_URL/movie/$tmdbId/recommendations", mapOf("language" to language, "page" to page.toString()))
 
@@ -232,16 +282,26 @@ class TmdbApiClient(
         return count
     }
 
-    suspend fun searchMovies(query: String, page: Int = 1): List<Movie> =
+    suspend fun searchMovies(query: String, page: Int = 1, includeAdult: Boolean = false): List<Movie> =
         fetchMovieList(
             "$BASE_URL/search/movie",
-            mapOf("query" to query, "language" to language, "page" to page.toString())
+            mapOf(
+                "query" to query,
+                "language" to language,
+                "page" to page.toString(),
+                "include_adult" to includeAdult.toString()
+            )
         )
 
-    suspend fun searchTv(query: String, page: Int = 1): List<TvShow> =
+    suspend fun searchTv(query: String, page: Int = 1, includeAdult: Boolean = false): List<TvShow> =
         fetchTvList(
             "$BASE_URL/search/tv",
-            mapOf("query" to query, "language" to language, "page" to page.toString())
+            mapOf(
+                "query" to query,
+                "language" to language,
+                "page" to page.toString(),
+                "include_adult" to includeAdult.toString()
+            )
         )
 
     suspend fun fetchMovieDetails(tmdbId: Int, lang: String = language): Movie? = runCatching {
@@ -382,12 +442,17 @@ class TmdbApiClient(
         val explicitGenres = (obj["genres"] as? JsonArray)?.mapNotNull {
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
+        val explicitGenreIds = (obj["genres"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull
+        }.orEmpty()
+        val parsedGenreIds = explicitGenreIds.ifEmpty {
+            (obj["genre_ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+        }
         val genres = explicitGenres.ifEmpty {
             val strings = page.kelp.core.i18n.KelpI18n.stringsFor(language)
-            (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
-                el.jsonPrimitive.intOrNull?.let { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
-            }.orEmpty()
+            parsedGenreIds.mapNotNull { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
         }
+        val isAdult = obj["adult"]?.jsonPrimitive?.booleanOrNull == true
         val videos = ((obj["videos"] as? JsonObject)?.get("results") as? JsonArray)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(VideoClip.serializer(), it) }.getOrNull()
         }.orEmpty()
@@ -409,6 +474,8 @@ class TmdbApiClient(
             voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             voteCount = obj["vote_count"]?.jsonPrimitive?.intOrNull ?: 0,
             genres = genres,
+            genreIds = parsedGenreIds,
+            isAdult = isAdult,
             videos = videos,
             runtime = obj["runtime"]?.jsonPrimitive?.intOrNull,
             cast = cast
@@ -423,12 +490,17 @@ class TmdbApiClient(
         val explicitGenres = (obj["genres"] as? JsonArray)?.mapNotNull {
             (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         }.orEmpty()
+        val explicitGenreIds = (obj["genres"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull
+        }.orEmpty()
+        val parsedGenreIds = explicitGenreIds.ifEmpty {
+            (obj["genre_ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.intOrNull }.orEmpty()
+        }
         val genres = explicitGenres.ifEmpty {
             val strings = page.kelp.core.i18n.KelpI18n.stringsFor(language)
-            (obj["genre_ids"] as? JsonArray)?.mapNotNull { el ->
-                el.jsonPrimitive.intOrNull?.let { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
-            }.orEmpty()
+            parsedGenreIds.mapNotNull { strings.genreName(it).takeIf { g -> g.isNotBlank() } }
         }
+        val isAdult = obj["adult"]?.jsonPrimitive?.booleanOrNull == true
         val seasons = (obj["seasons"] as? JsonArray)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(TvSeason.serializer(), it) }.getOrNull()
         }.orEmpty()
@@ -460,6 +532,8 @@ class TmdbApiClient(
             voteAverage = obj["vote_average"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             voteCount = obj["vote_count"]?.jsonPrimitive?.intOrNull ?: 0,
             genres = genres,
+            genreIds = parsedGenreIds,
+            isAdult = isAdult,
             seasons = seasons,
             externalIds = externalIds,
             cast = cast
@@ -470,6 +544,35 @@ class TmdbApiClient(
         const val BASE_URL = "https://api.themoviedb.org/3"
         const val DEFAULT_READ_BEARER_TOKEN =
             "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIzMzUxNDI3NDJjNThkODQ5YmE0NGM4YTQyM2QxNGM4YyIsIm5iZiI6MTc0NzUwMDU0Mi43ODQ5OTk4LCJzdWIiOiI2ODI4YmRmZWVmNjg4Mzc3OWJmNTUzOGMiLCJzY29wZXMiOlsiYXBpX3JlYWQiXSwidmVyc2lvbiI6MX0._mK2ZeSJHqJ302yQdKOkNXe7mFdwJjlx3EsiNsb8mRI"
+
+        // Horror (27), Thriller (53), Crime (80), War (10752), War & Politics (10768)
+        const val KIDS_BLOCKED_GENRE_IDS_CSV = "27,53,80,10752,10768"
+        val KIDS_BLOCKED_GENRE_IDS = setOf(27, 53, 80, 10752, 10768)
+        // Animation (16), Family (10751), Kids (10762), Comedy (35), Adventure (12), Fantasy (14), Music (10402), Sci-Fi/Fantasy (10765)
+        val KIDS_SAFE_PRIMARY_GENRE_IDS = setOf(16, 10751, 10762)
+        val KIDS_ALLOWED_EXTENDED_GENRE_IDS = setOf(16, 10751, 10762, 12, 14, 35, 10402, 10765)
+
+        fun isKidsAppropriate(summary: MediaSummary, maxAgeRating: Int = 12): Boolean {
+            if (summary.isAdult) return false
+            val ids = summary.genreIds
+            if (ids.any { it in KIDS_BLOCKED_GENRE_IDS }) return false
+            if (ids.isNotEmpty()) {
+                return if (maxAgeRating <= 7) {
+                    ids.any { it in KIDS_SAFE_PRIMARY_GENRE_IDS }
+                } else {
+                    ids.any { it in KIDS_ALLOWED_EXTENDED_GENRE_IDS }
+                }
+            }
+            // Fallback when genreIds are absent (e.g. offline/fallback catalog items): check localized names safely
+            val lowerGenres = summary.genres.map { it.lowercase() }
+            if (lowerGenres.any { g ->
+                    g.contains("horor") || g.contains("horror") ||
+                        g.contains("thriller") || g.contains("krimi") || g.contains("crime") ||
+                        g.contains("váleč") || g.contains("vojn") || g.contains("war")
+                }
+            ) return false
+            return true
+        }
 
         private val PREFERRED_ALIAS_COUNTRIES = setOf("CZ", "SK", "US", "GB")
         private val EXTENDED_LATIN_ALIAS_COUNTRIES = setOf("JP", "KR", "FR", "DE", "ES", "IT", "PL", "CA", "AU")
