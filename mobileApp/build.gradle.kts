@@ -52,13 +52,13 @@ android {
 
     defaultConfig {
         // Shared Google Play listing `page.kelp` (Phones & Tablets track).
-        // Mobile versionCode always ends in `1` (e.g. 70001) so it never collides with Android TV (`70002`).
+        // Mobile versionCode always ends in `1` (e.g. 70011) so it never collides with Android TV (`70012`).
         applicationId = "page.kelp"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7000
+        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7001
         versionCode = baseVersionCode * 10 + 1
-        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.1"
+        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.2"
     }
 
     flavorDimensions += "distribution"

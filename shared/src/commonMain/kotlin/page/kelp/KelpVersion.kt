@@ -8,10 +8,10 @@ package page.kelp
  * and verified by unit tests in `SharedLogicDesktopTest`.
  */
 object KelpVersion {
-    const val NAME: String = "7.0.0-beta.1"
+    const val NAME: String = "7.0.0-beta.2"
     const val DISPLAY: String = "v$NAME"
     const val DESKTOP_PACKAGE_VERSION: String = "7.0.0"
-    const val BASE_VERSION_CODE: Int = 7000
+    const val BASE_VERSION_CODE: Int = 7001
     const val IS_PRERELEASE: Boolean = true
     const val USER_AGENT_PRODUCT: String = "KELP/$NAME"
 }

@@ -16,7 +16,7 @@ Tento dokument (společně s modulovými soubory `shared/AGENTS.md`, `androidApp
 | Android Mobile UI | Material 3 + CameraX `1.4.2` + ZXing `3.5.3` + Media3 Session `1.11.1` (pouze v `:mobileApp`) |
 | Android Gradle Plugin / Gradle | AGP `9.1.1` / Gradle `9.5.1` (`JDK 21+`, `jvmTarget = 17` pro Android) |
 | Android SDK | `compileSdk = 37`, `targetSdk = 37`, `minSdk = 29` |
-| Android aplikace ID / Verze | Sdílené `applicationId = "page.kelp"`, unikátní `versionCode`: Mobile `base*10+1` (`70001`), TV `base*10+2` (`70002`), `versionName = "7.0.0-beta.1"` (zdroj pravdy: `gradle.properties` + `KelpVersion.kt`) |
+| Android aplikace ID / Verze | Sdílené `applicationId = "page.kelp"`, unikátní `versionCode`: Mobile `base*10+1` (`70011`), TV `base*10+2` (`70012`), `versionName = "7.0.0-beta.2"` (zdroj pravdy: `gradle.properties` + `KelpVersion.kt`) |
 | Síť / Serializace / Korutiny | Ktor `3.6.1` (`CIO` + `OkHttp`), `kotlinx-serialization 1.12.0`, `kotlinx-coroutines 1.11.0` |
 | Databáze | SQLDelight `2.4.1` (`sqlite-jdbc 3.50.1.0` na JVM, `android-driver` na Androidu), raw schema v5 (16 tabulek) bez `.sq` souborů |
 | Přehrávače | Android TV & Mobile: `Media3 / ExoPlayer 1.11.1` (`SurfaceView` + AFR / MediaSession / PiP); Desktop: `libmpv` přes `JNA 5.19.1` |

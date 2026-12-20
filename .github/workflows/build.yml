@@ -78,7 +78,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.1}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -220,7 +220,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.1}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -351,7 +351,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.1}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -415,7 +415,7 @@ jobs:
         shell: pwsh
         run: |
           $line = (Get-Content gradle.properties | Where-Object { $_ -match '^kelpVersionName=' } | Select-Object -First 1)
-          $ver = if ($line) { ($line -split '=', 2)[1].Trim() } else { '7.0.0-beta.1' }
+          $ver = if ($line) { ($line -split '=', 2)[1].Trim() } else { '7.0.0-beta.2' }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Set up JDK 21
@@ -582,12 +582,12 @@ jobs:
           ## KELP ${VER}
 
           ### Novinky a opravy
-          - **Kontrola aktualizací v aplikaci** (Beta / Stable kanál) pro Android TV, Android Mobile i Desktop.
+          - **Oddělené distribuční varianty Android (\`sideload\` APK vs. \`play\` AAB):** Google Play balíčky (\`.aab\`) pro Android TV i Android Mobile již neobsahují oprávnění \`REQUEST_INSTALL_PACKAGES\` ani kód pro samoinstalaci APK; přímé \`.apk\` balíčky pro sideload si ponechávají plný in-app aktualizátor a přidávají lokalizovanou výzvu při nutnosti povolit neznámé zdroje.
+          - **Kontrola aktualizací v aplikaci** (Beta / Stable kanál) pro sideload Android TV, sideload Android Mobile a Desktop.
           - **Rozšířená domovská obrazovka a záložky Filmy / Seriály** včetně interaktivních žánrových filtrů, offline řady a skutečných katalogů z nainstalovaných doplňků.
           - **Otevření v externím přehrávači (VLC / MX Player / Nova / mpv)** jako záchrana přes dlouhé podržení / pravé tlačítko myši a z chybové obrazovky přehrávače.
-          - **Export diagnostických logů & Crash Reporter** s automatickou redakcí citlivých údajů.
+          - **Export diagnostických logů & Crash Reporter** s automatickou redakcí citlivých údajů (včetně rozlišení distribučního kanálu \`sideload\` / \`play\` / \`desktop\`).
           - **Pamatování pozice/velikosti okna a nativní mediální klávesy na Desktopu** (Linux MPRIS2 D-Bus + Windows globální mediální klávesy, hlasitost kolečkem myši a klávesou M, blokování uspání při přehrávání).
-          - **Opravy stability a TV UI** (uložení pozice při uspání TV, PiP a jas na mobilu, připnutý QR kód v synchronizaci, kompletní potvrzovací dialogy a vycentrovaný text tlačítek v onboardingu).
 
           ### Soubory ke stažení
           - **Android TV:** \`KELP-${VER}-android-tv.apk\` (sideload s in-app aktualizátorem) / \`KELP-${VER}-android-tv-play.aab\` (Google Play bez \`REQUEST_INSTALL_PACKAGES\`)
