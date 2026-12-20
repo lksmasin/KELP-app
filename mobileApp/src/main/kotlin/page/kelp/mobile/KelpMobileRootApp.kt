@@ -441,7 +441,8 @@ fun KelpMobileRootApp(
                     }
 
                     // 5c. Subtle Update Available banner (tapping opens Settings -> App)
-                    if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
+                    if (controller.isInAppUpdaterSupported &&
+                        updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
                         !updateBannerDismissed &&
                         !showOnboarding &&
                         activeStream == null &&

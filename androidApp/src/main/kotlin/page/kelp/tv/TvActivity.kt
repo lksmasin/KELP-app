@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import page.kelp.DistributionBootstrap
 import page.kelp.core.diagnostics.installKelpCrashReporter
 import page.kelp.core.platform.AndroidAppContextHolder
 import page.kelp.core.platform.PlatformRuntimeHints
@@ -30,6 +31,7 @@ class TvActivity : ComponentActivity() {
         AndroidSqlDriverContext.appContext = applicationContext
         AndroidAppContextHolder.filesDirPath = applicationContext.filesDir.absolutePath
         PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_TV"
+        DistributionBootstrap.init()
         installKelpCrashReporter()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

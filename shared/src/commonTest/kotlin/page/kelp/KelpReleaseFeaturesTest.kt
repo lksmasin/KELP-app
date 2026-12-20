@@ -14,7 +14,9 @@ import kotlinx.coroutines.test.runTest
 import page.kelp.core.diagnostics.KelpCrashReport
 import page.kelp.core.diagnostics.KelpDiagnosticsStore
 import page.kelp.core.diagnostics.KelpLogger
+import page.kelp.core.platform.PlatformRuntimeHints
 import page.kelp.core.update.AppUpdateChecker
+import page.kelp.core.update.AppUpdateStatus
 import page.kelp.core.update.ParsedSemVer
 import page.kelp.core.update.UpdateChannel
 import page.kelp.core.update.UpdatePlatformTarget
@@ -203,5 +205,34 @@ class KelpReleaseFeaturesTest {
         controller.dispose()
         // Calling dispose twice must never throw
         controller.dispose()
+    }
+
+    @Test
+    fun testPlayModeControllerDisablesInAppUpdateChecksAndPlatformHintsFailClosed() = runTest {
+        assertFalse(PlatformRuntimeHints.androidInAppUpdaterEnabled)
+        assertNull(PlatformRuntimeHints.androidUpdateHandler)
+
+        val requestedUrls = mutableListOf<String>()
+        val mockEngine = MockEngine { request ->
+            requestedUrls += request.url.toString()
+            respond(
+                content = """{"results":[]}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            )
+        }
+        val playController = KelpAppController(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            httpClient = HttpClient(mockEngine),
+            inMemoryDatabase = true,
+            isInAppUpdaterSupported = false
+        )
+        assertFalse(playController.isInAppUpdaterSupported)
+        playController.checkForUpdates(manual = true)
+        playController.downloadAndInstallUpdate()
+        playController.installDownloadedOrOpenReleasePage()
+        assertEquals(AppUpdateStatus.IDLE, playController.updateState.value.status)
+        assertTrue(requestedUrls.none { it.contains("github", ignoreCase = true) || it.contains("releases", ignoreCase = true) })
+        playController.dispose()
     }
 }

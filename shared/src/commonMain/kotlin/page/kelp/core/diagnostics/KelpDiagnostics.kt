@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import page.kelp.KelpVersion
 import page.kelp.core.addon.StremioAddonClient
+import page.kelp.core.platform.currentDistributionChannel
 import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.currentTimeMillis
 import page.kelp.core.platform.deleteFileOrDirectory
@@ -142,7 +143,7 @@ object KelpDiagnosticsStore {
         lastCrash: KelpCrashReport?
     ): String = buildString {
         appendLine("=== KELP DIAGNOSTIC REPORT ===")
-        appendLine("Version: ${KelpVersion.NAME} (baseCode=${KelpVersion.BASE_VERSION_CODE})")
+        appendLine("Version: ${KelpVersion.NAME} (baseCode=${KelpVersion.BASE_VERSION_CODE}, dist=${currentDistributionChannel()})")
         appendLine("Platform: ${currentPlatformKind()}")
         appendLine("OS / Runtime: $osSummary")
         appendLine("GeneratedAtEpochMs: ${currentTimeMillis()}")

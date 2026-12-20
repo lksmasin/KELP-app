@@ -157,8 +157,11 @@ fun KelpTvRootApp(
             controller.clearLibraryStatusMessage()
         }
     }
-    LaunchedEffect(updateState.status, updateBannerDismissed) {
-        if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE && !updateBannerDismissed) {
+    LaunchedEffect(controller.isInAppUpdaterSupported, updateState.status, updateBannerDismissed) {
+        if (controller.isInAppUpdaterSupported &&
+            updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
+            !updateBannerDismissed
+        ) {
             delay(9_000L)
             controller.dismissUpdateBanner()
         }
@@ -450,7 +453,11 @@ fun KelpTvRootApp(
                 // 8. Subtle non-focusable notifications (LAN "Na TV" push, external player, diagnostics, update available)
                 val toastText = remoteOpenToast
                     ?: libraryStatusMessage
-                    ?: if (updateState.status == AppUpdateStatus.UPDATE_AVAILABLE && !updateBannerDismissed && activeStream == null) {
+                    ?: if (controller.isInAppUpdaterSupported &&
+                        updateState.status == AppUpdateStatus.UPDATE_AVAILABLE &&
+                        !updateBannerDismissed &&
+                        activeStream == null
+                    ) {
                         val ver = updateState.availableRelease?.versionName.orEmpty()
                         if (ver.isNotBlank()) {
                             "${strings.updateAvailableBanner(ver)}  •  ${strings.settingsTitle}"

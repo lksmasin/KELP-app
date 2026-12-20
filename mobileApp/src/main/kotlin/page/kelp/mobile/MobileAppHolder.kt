@@ -37,6 +37,7 @@ object MobileAppHolder {
         AndroidSqlDriverContext.appContext = appCtx
         AndroidAppContextHolder.filesDirPath = appCtx.filesDir.absolutePath
         PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_MOBILE"
+        DistributionBootstrap.init()
 
         val existing = controllerInstance
         if (existing != null) {

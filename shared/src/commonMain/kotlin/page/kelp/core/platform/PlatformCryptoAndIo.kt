@@ -2,6 +2,8 @@ package page.kelp.core.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.serialization.Serializable
+import page.kelp.core.update.UpdateLaunchResult
+import kotlin.concurrent.Volatile
 
 @Serializable
 data class LocalMediaFileEntry(
@@ -97,11 +99,37 @@ expect fun defaultSyncDeviceName(): String
 
 expect fun currentPlatformKind(): String
 
+expect fun currentDistributionChannel(): String
+
+fun interface PlatformUpdateHandler {
+    fun installOrOpenUpdate(filePath: String?, fallbackUrl: String): UpdateLaunchResult
+}
+
 object PlatformRuntimeHints {
     /**
      * Explicit runtime form-factor hint set by entry modules (`ANDROID_TV`, `ANDROID_MOBILE`, `DESKTOP`).
      */
+    @Volatile
     var devicePlatformKindOverride: String? = null
+
+    /**
+     * Explicit distribution channel hint (`sideload`, `play`, `desktop`) for diagnostics & logging.
+     */
+    @Volatile
+    var distributionChannelOverride: String? = null
+
+    /**
+     * Enables GitHub in-app updater on Android only for direct `sideload` APK builds.
+     * Defaults to `false` (fail-closed) so Google Play builds never check or install external APKs.
+     */
+    @Volatile
+    var androidInAppUpdaterEnabled: Boolean = false
+
+    /**
+     * Android APK install handler registered exclusively by the `sideload` flavor (`:androidUpdater`).
+     */
+    @Volatile
+    var androidUpdateHandler: PlatformUpdateHandler? = null
 }
 
 expect fun directoryExists(path: String): Boolean

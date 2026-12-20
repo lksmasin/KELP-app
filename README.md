@@ -33,8 +33,9 @@ Nová generace **KELP 7** (přímý nástupce původní generace KELP 6) spojuje
 .
 ├── shared/        # Sdílená KMP logika (modely, SQLDelight SQLite v5, síť, addon enginy,
 │                  # vyhledávání a řazení streamů, offline manager, E2EE sync, přehrávače, i18n)
-├── androidApp/    # Nativní Android TV aplikace (androidx.tv.material3 + Media3 ExoPlayer)
-├── mobileApp/     # Nativní Android Mobile & Tablet aplikace (Material 3, PiP, CameraX+ZXing QR)
+├── androidApp/     # Nativní Android TV aplikace (androidx.tv.material3 + Media3 ExoPlayer)
+├── androidUpdater/ # In-app APK aktualizátor s REQUEST_INSTALL_PACKAGES (pouze pro flavor sideload)
+├── mobileApp/      # Nativní Android Mobile & Tablet aplikace (Material 3, PiP, CameraX+ZXing QR)
 ├── desktopApp/    # Desktopová aplikace pro Linux a Windows (Compose Desktop + libmpv)
 ├── sync-relay/    # Zero-Knowledge Cloudflare Worker Sync Relay (KV, E2EE)
 └── .github/       # CI workflow pro testy a release buildy všech 4 platforem
@@ -72,12 +73,11 @@ node sync-relay/test/relay.test.mjs
 ./gradlew :desktopApp:packageRpm      # Fedora / RHEL
 ./gradlew :desktopApp:packageMsi      # Windows
 
-# Sestavení Android TV (APK sideload + Play AAB)
-./gradlew :androidApp:assembleRelease -PkelpLeanbackRequired=false
-./gradlew :androidApp:bundleRelease -PkelpLeanbackRequired=true
+# Sestavení Android TV (sideload APK s in-app aktualizátorem + Google Play AAB bez REQUEST_INSTALL_PACKAGES)
+./gradlew :androidApp:assembleSideloadRelease :androidApp:bundlePlayRelease
 
-# Sestavení Android Mobile & Tablet (APK + Play AAB)
-./gradlew :mobileApp:assembleRelease :mobileApp:bundleRelease
+# Sestavení Android Mobile & Tablet (sideload APK s in-app aktualizátorem + Google Play AAB bez REQUEST_INSTALL_PACKAGES)
+./gradlew :mobileApp:assembleSideloadRelease :mobileApp:bundlePlayRelease
 ```
 
 ### Podepisování Android release APK / AAB

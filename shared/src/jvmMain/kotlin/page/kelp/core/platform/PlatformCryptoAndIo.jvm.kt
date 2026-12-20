@@ -431,6 +431,9 @@ actual fun defaultSyncDeviceName(): String {
 actual fun currentPlatformKind(): String =
     PlatformRuntimeHints.devicePlatformKindOverride ?: "DESKTOP"
 
+actual fun currentDistributionChannel(): String =
+    PlatformRuntimeHints.distributionChannelOverride ?: "desktop"
+
 actual fun directoryExists(path: String): Boolean = runCatching {
     val file = File(path)
     file.exists() && file.isDirectory

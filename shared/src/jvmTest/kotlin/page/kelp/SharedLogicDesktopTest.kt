@@ -185,4 +185,39 @@ class SharedLogicDesktopTest {
         assertTrue(vlcCmd.contains("--http-referrer=https://origin.example.invalid/"))
         assertEquals(req.url, vlcCmd.last())
     }
+
+    @Test
+    fun testAndroidPlayAndSideloadManifestUpdaterIsolation() {
+        val repoRoot = listOf(File(".."), File("."))
+            .firstOrNull { File(it, "settings.gradle.kts").isFile }
+        assertNotNull(repoRoot, "Repository root must be locatable from test working dir")
+
+        val tvMainManifest = File(repoRoot, "androidApp/src/main/AndroidManifest.xml").readText()
+        val mobileMainManifest = File(repoRoot, "mobileApp/src/main/AndroidManifest.xml").readText()
+        val tvPlayManifest = File(repoRoot, "androidApp/src/play/AndroidManifest.xml").readText()
+        val mobilePlayManifest = File(repoRoot, "mobileApp/src/play/AndroidManifest.xml").readText()
+        val updaterManifest = File(repoRoot, "androidUpdater/src/main/AndroidManifest.xml").readText()
+        val sharedAndroidUpdater = File(
+            repoRoot,
+            "shared/src/androidMain/kotlin/page/kelp/core/update/AppUpdateChecker.android.kt"
+        ).readText()
+
+        assertTrue(!tvMainManifest.contains("REQUEST_INSTALL_PACKAGES"), "androidApp main manifest must not request REQUEST_INSTALL_PACKAGES")
+        assertTrue(!mobileMainManifest.contains("REQUEST_INSTALL_PACKAGES"), "mobileApp main manifest must not request REQUEST_INSTALL_PACKAGES")
+        assertTrue(
+            tvPlayManifest.contains("REQUEST_INSTALL_PACKAGES") && tvPlayManifest.contains("tools:node=\"remove\""),
+            "androidApp play manifest must explicitly strip REQUEST_INSTALL_PACKAGES"
+        )
+        assertTrue(
+            mobilePlayManifest.contains("REQUEST_INSTALL_PACKAGES") && mobilePlayManifest.contains("tools:node=\"remove\""),
+            "mobileApp play manifest must explicitly strip REQUEST_INSTALL_PACKAGES"
+        )
+        assertTrue(
+            updaterManifest.contains("android.permission.REQUEST_INSTALL_PACKAGES"),
+            "androidUpdater manifest must declare REQUEST_INSTALL_PACKAGES for sideload APKs"
+        )
+        assertTrue(!sharedAndroidUpdater.contains("ACTION_MANAGE_UNKNOWN_APP_SOURCES"))
+        assertTrue(!sharedAndroidUpdater.contains("canRequestPackageInstalls"))
+        assertTrue(!sharedAndroidUpdater.contains("application/vnd.android.package-archive"))
+    }
 }

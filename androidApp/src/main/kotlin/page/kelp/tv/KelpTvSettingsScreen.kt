@@ -77,6 +77,7 @@ import page.kelp.core.model.PROFILE_STARTUP_PROMPT_ALWAYS
 import page.kelp.core.model.PROFILE_STARTUP_PROMPT_MULTI
 import page.kelp.core.model.PROFILE_STARTUP_PROMPT_NEVER
 import page.kelp.core.model.formatOfflineBytes
+import page.kelp.core.platform.currentDistributionChannel
 import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.sync.SyncConfig
@@ -204,7 +205,7 @@ fun TvSettingsScreen(
         TvWorkingCategory.SUBTITLES -> 8
         TvWorkingCategory.STREAMS -> 8
         TvWorkingCategory.OFFLINE -> 16
-        TvWorkingCategory.APP -> 21
+        TvWorkingCategory.APP -> if (controller.isInAppUpdaterSupported) 21 else 18
     }
 
     val rightRequesters = remember(activeTvCategory, activeAddonDetail?.manifest?.id, rightItemCount) {
@@ -1841,85 +1842,89 @@ fun TvSettingsScreen(
                                 )
                             }
 
-                            item { TvMonochromeSectionHeader(s.settingsSectionUpdates) }
-                            item {
-                                val channelOptions = listOf(
-                                    "beta" to s.settingsUpdateChannelBeta,
-                                    "stable" to s.settingsUpdateChannelStable
-                                )
-                                TvMonochromeChoiceItem(
-                                    title = s.settingsUpdateChannelTitle,
-                                    options = channelOptions,
-                                    selectedValue = settings.updateChannel,
-                                    onSelect = { ch ->
-                                        controller.updateSettings { it.copy(updateChannel = ch) }
-                                    },
-                                    index = 12,
-                                    requesters = rightRequesters,
-                                    onLeft = returnToLeftColumn
-                                )
-                            }
-                            item {
-                                TvMonochromeSwitchItem(
-                                    title = s.settingsAutoCheckUpdatesTitle,
-                                    subtitle = s.settingsAutoCheckUpdatesDesc,
-                                    checked = settings.autoCheckUpdatesEnabled,
-                                    onToggle = {
-                                        controller.updateSettings {
-                                            it.copy(autoCheckUpdatesEnabled = !it.autoCheckUpdatesEnabled)
-                                        }
-                                    },
-                                    modifier = Modifier.tvSettingsRightItemNav(13, rightRequesters, returnToLeftColumn)
-                                )
-                            }
-                            item {
-                                val updTitle = when (updateState.status) {
-                                    AppUpdateStatus.UPDATE_AVAILABLE ->
-                                        s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
-                                    AppUpdateStatus.DOWNLOADING ->
-                                        s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
-                                    AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
-                                    else -> s.settingsCheckUpdatesNow
+                            val showInAppUpdates = controller.isInAppUpdaterSupported
+                            if (showInAppUpdates) {
+                                item { TvMonochromeSectionHeader(s.settingsSectionUpdates) }
+                                item {
+                                    val channelOptions = listOf(
+                                        "beta" to s.settingsUpdateChannelBeta,
+                                        "stable" to s.settingsUpdateChannelStable
+                                    )
+                                    TvMonochromeChoiceItem(
+                                        title = s.settingsUpdateChannelTitle,
+                                        options = channelOptions,
+                                        selectedValue = settings.updateChannel,
+                                        onSelect = { ch ->
+                                            controller.updateSettings { it.copy(updateChannel = ch) }
+                                        },
+                                        index = 12,
+                                        requesters = rightRequesters,
+                                        onLeft = returnToLeftColumn
+                                    )
                                 }
-                                val updSubtitle = when (updateState.status) {
-                                    AppUpdateStatus.CHECKING -> s.updateChecking
-                                    AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
-                                    AppUpdateStatus.UPDATE_AVAILABLE ->
-                                        updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
-                                            ?: s.updateDownloadAndInstall
-                                    AppUpdateStatus.DOWNLOADING ->
-                                        "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
-                                    AppUpdateStatus.READY_TO_INSTALL ->
-                                        updateState.downloadedFilePath ?: s.updateInstallNow
-                                    AppUpdateStatus.ERROR ->
-                                        s.updateErrorMessage(updateState.errorMessage.orEmpty())
-                                    AppUpdateStatus.IDLE ->
-                                        "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+                                item {
+                                    TvMonochromeSwitchItem(
+                                        title = s.settingsAutoCheckUpdatesTitle,
+                                        subtitle = s.settingsAutoCheckUpdatesDesc,
+                                        checked = settings.autoCheckUpdatesEnabled,
+                                        onToggle = {
+                                            controller.updateSettings {
+                                                it.copy(autoCheckUpdatesEnabled = !it.autoCheckUpdatesEnabled)
+                                            }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(13, rightRequesters, returnToLeftColumn)
+                                    )
                                 }
-                                val updTrailing = when (updateState.status) {
-                                    AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
-                                    AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
-                                    AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
-                                    AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
-                                    else -> s.commonRefresh
+                                item {
+                                    val updTitle = when (updateState.status) {
+                                        AppUpdateStatus.UPDATE_AVAILABLE ->
+                                            s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
+                                        AppUpdateStatus.DOWNLOADING ->
+                                            s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
+                                        AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
+                                        else -> s.settingsCheckUpdatesNow
+                                    }
+                                    val updSubtitle = when (updateState.status) {
+                                        AppUpdateStatus.CHECKING -> s.updateChecking
+                                        AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
+                                        AppUpdateStatus.UPDATE_AVAILABLE ->
+                                            updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
+                                                ?: s.updateDownloadAndInstall
+                                        AppUpdateStatus.DOWNLOADING ->
+                                            "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
+                                        AppUpdateStatus.READY_TO_INSTALL ->
+                                            updateState.downloadedFilePath ?: s.updateInstallNow
+                                        AppUpdateStatus.ERROR ->
+                                            s.updateErrorMessage(updateState.errorMessage.orEmpty())
+                                        AppUpdateStatus.IDLE ->
+                                            "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+                                    }
+                                    val updTrailing = when (updateState.status) {
+                                        AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
+                                        AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
+                                        AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
+                                        AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
+                                        else -> s.commonRefresh
+                                    }
+                                    TvMonochromeActionItem(
+                                        title = updTitle,
+                                        subtitle = updSubtitle,
+                                        trailingText = updTrailing,
+                                        icon = KelpIconType.DOWNLOAD,
+                                        onClick = {
+                                            when (updateState.status) {
+                                                AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
+                                                AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
+                                                AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
+                                                else -> controller.checkForUpdates(manual = true)
+                                            }
+                                        },
+                                        modifier = Modifier.tvSettingsRightItemNav(14, rightRequesters, returnToLeftColumn)
+                                    )
                                 }
-                                TvMonochromeActionItem(
-                                    title = updTitle,
-                                    subtitle = updSubtitle,
-                                    trailingText = updTrailing,
-                                    icon = KelpIconType.DOWNLOAD,
-                                    onClick = {
-                                        when (updateState.status) {
-                                            AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
-                                            AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
-                                            AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
-                                            else -> controller.checkForUpdates(manual = true)
-                                        }
-                                    },
-                                    modifier = Modifier.tvSettingsRightItemNav(14, rightRequesters, returnToLeftColumn)
-                                )
                             }
 
+                            val postUpdatesBaseIndex = if (showInAppUpdates) 15 else 12
                             item { TvMonochromeSectionHeader(s.settingsSectionDiagnostics) }
                             item {
                                 TvRuntimeAboutDiagnosticsCard(
@@ -1942,7 +1947,7 @@ fun TvSettingsScreen(
                                             s.diagnosticsExportFailedToast
                                         }
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(15, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex, rightRequesters, returnToLeftColumn)
                                 )
                             }
 
@@ -1957,7 +1962,7 @@ fun TvSettingsScreen(
                                         controller.clearSearchHistory()
                                         statusBanner = s.settingsClearSearchHistoryToast
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(16, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex + 1, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1978,7 +1983,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(17, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex + 2, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -1999,7 +2004,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(18, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex + 3, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -2020,7 +2025,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(19, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex + 4, rightRequesters, returnToLeftColumn)
                                 )
                             }
                             item {
@@ -2039,7 +2044,7 @@ fun TvSettingsScreen(
                                             }
                                         )
                                     },
-                                    modifier = Modifier.tvSettingsRightItemNav(20, rightRequesters, returnToLeftColumn)
+                                    modifier = Modifier.tvSettingsRightItemNav(postUpdatesBaseIndex + 5, rightRequesters, returnToLeftColumn)
                                 )
                             }
                         }
@@ -3080,7 +3085,7 @@ private fun TvRuntimeAboutDiagnosticsCard(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            text = "KELP ${page.kelp.KelpVersion.DISPLAY}  •  ${currentPlatformKind()}",
+            text = "KELP ${page.kelp.KelpVersion.DISPLAY}  •  ${currentPlatformKind()} (${currentDistributionChannel()})",
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold

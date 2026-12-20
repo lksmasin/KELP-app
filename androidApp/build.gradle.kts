@@ -36,30 +36,6 @@ kotlin {
     }
 }
 
-dependencies {
-    implementation(project(":shared"))
-
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.tv.foundation)
-    implementation(libs.androidx.tv.material)
-    implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.exoplayer.hls)
-    implementation(libs.androidx.media3.exoplayer.dash)
-    implementation(libs.androidx.media3.ui)
-    implementation(libs.androidx.media3.common)
-
-    implementation(libs.compose.runtime)
-    implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.ui)
-    implementation(libs.compose.uiToolingPreview)
-    implementation(libs.kotlinx.coroutines.core)
-    implementation(libs.ktor.client.core)
-    debugImplementation(libs.compose.uiTooling)
-}
-
 android {
     namespace = "page.kelp"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
@@ -73,14 +49,24 @@ android {
         val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7000
         versionCode = baseVersionCode * 10 + 2
         versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.1"
-
-        // Automatically require leanback for Google Play AAB bundles (Android TV only track),
-        // while keeping sideload APKs compatible with uncertified Android boxes.
-        val isBundleTask = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
-        val leanbackRequired = providers.gradleProperty("kelpLeanbackRequired").orNull
-            ?: if (isBundleTask) "true" else "false"
-        manifestPlaceholders["leanbackRequired"] = leanbackRequired
     }
+
+    flavorDimensions += "distribution"
+    val leanbackOverride = providers.gradleProperty("kelpLeanbackRequired").orNull
+    productFlavors {
+        create("sideload") {
+            dimension = "distribution"
+            isDefault = true
+            // Keep sideload APKs compatible with uncertified Android boxes unless explicitly overridden.
+            manifestPlaceholders["leanbackRequired"] = leanbackOverride ?: "false"
+        }
+        create("play") {
+            dimension = "distribution"
+            // Google Play Android TV track requires Leanback without REQUEST_INSTALL_PACKAGES or self-updater.
+            manifestPlaceholders["leanbackRequired"] = leanbackOverride ?: "true"
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -123,4 +109,29 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+dependencies {
+    implementation(project(":shared"))
+    "sideloadImplementation"(project(":androidUpdater"))
+
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.tv.foundation)
+    implementation(libs.androidx.tv.material)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.exoplayer.dash)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.common)
+
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.uiToolingPreview)
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.ktor.client.core)
+    debugImplementation(libs.compose.uiTooling)
 }

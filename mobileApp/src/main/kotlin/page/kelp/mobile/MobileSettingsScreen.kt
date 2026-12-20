@@ -61,6 +61,7 @@ import page.kelp.core.model.PROFILE_STARTUP_PROMPT_ALWAYS
 import page.kelp.core.model.PROFILE_STARTUP_PROMPT_MULTI
 import page.kelp.core.model.PROFILE_STARTUP_PROMPT_NEVER
 import page.kelp.core.model.formatOfflineBytes
+import page.kelp.core.platform.currentDistributionChannel
 import page.kelp.core.platform.currentPlatformKind
 import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.sync.SyncConfig
@@ -1835,75 +1836,77 @@ private fun MobileAppSettingsSection(
             )
         }
 
-        // In-App Updates (Beta / Stable)
-        item(key = "hdr_updates") {
-            Spacer(Modifier.height(4.dp))
-            MobileSettingsGroupHeader(s.settingsSectionUpdates)
-        }
-        item(key = "upd_channel") {
-            MobilePillGroupCard(
-                title = s.settingsUpdateChannelTitle,
-                options = listOf(
-                    "beta" to s.settingsUpdateChannelBeta,
-                    "stable" to s.settingsUpdateChannelStable
-                ),
-                selectedValue = settings.updateChannel,
-                onSelect = { ch -> controller.updateSettings { it.copy(updateChannel = ch) } }
-            )
-        }
-        item(key = "upd_auto") {
-            MobileSwitchRow(
-                title = s.settingsAutoCheckUpdatesTitle,
-                subtitle = s.settingsAutoCheckUpdatesDesc,
-                checked = settings.autoCheckUpdatesEnabled,
-                onCheckedChange = { v -> controller.updateSettings { it.copy(autoCheckUpdatesEnabled = v) } }
-            )
-        }
-        item(key = "upd_action") {
-            val updTitle = when (updateState.status) {
-                AppUpdateStatus.UPDATE_AVAILABLE ->
-                    s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
-                AppUpdateStatus.DOWNLOADING ->
-                    s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
-                AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
-                else -> s.settingsCheckUpdatesNow
+        if (controller.isInAppUpdaterSupported) {
+            // In-App Updates (Beta / Stable) — only available in sideload APK distribution
+            item(key = "hdr_updates") {
+                Spacer(Modifier.height(4.dp))
+                MobileSettingsGroupHeader(s.settingsSectionUpdates)
             }
-            val updSubtitle = when (updateState.status) {
-                AppUpdateStatus.CHECKING -> s.updateChecking
-                AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
-                AppUpdateStatus.UPDATE_AVAILABLE ->
-                    updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
-                        ?: s.updateDownloadAndInstall
-                AppUpdateStatus.DOWNLOADING ->
-                    "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
-                AppUpdateStatus.READY_TO_INSTALL ->
-                    updateState.downloadedFilePath ?: s.updateInstallNow
-                AppUpdateStatus.ERROR ->
-                    s.updateErrorMessage(updateState.errorMessage.orEmpty())
-                AppUpdateStatus.IDLE ->
-                    "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+            item(key = "upd_channel") {
+                MobilePillGroupCard(
+                    title = s.settingsUpdateChannelTitle,
+                    options = listOf(
+                        "beta" to s.settingsUpdateChannelBeta,
+                        "stable" to s.settingsUpdateChannelStable
+                    ),
+                    selectedValue = settings.updateChannel,
+                    onSelect = { ch -> controller.updateSettings { it.copy(updateChannel = ch) } }
+                )
             }
-            val updTrailing = when (updateState.status) {
-                AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
-                AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
-                AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
-                AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
-                else -> s.commonRefresh
+            item(key = "upd_auto") {
+                MobileSwitchRow(
+                    title = s.settingsAutoCheckUpdatesTitle,
+                    subtitle = s.settingsAutoCheckUpdatesDesc,
+                    checked = settings.autoCheckUpdatesEnabled,
+                    onCheckedChange = { v -> controller.updateSettings { it.copy(autoCheckUpdatesEnabled = v) } }
+                )
             }
-            MobileSheetActionRow(
-                title = updTitle,
-                subtitle = updSubtitle,
-                icon = KelpIconType.DOWNLOAD,
-                trailingText = updTrailing,
-                onClick = {
-                    when (updateState.status) {
-                        AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
-                        AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
-                        AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
-                        else -> controller.checkForUpdates(manual = true)
-                    }
+            item(key = "upd_action") {
+                val updTitle = when (updateState.status) {
+                    AppUpdateStatus.UPDATE_AVAILABLE ->
+                        s.updateAvailableTitle(updateState.availableRelease?.versionName.orEmpty())
+                    AppUpdateStatus.DOWNLOADING ->
+                        s.updateDownloadingProgress((updateState.downloadProgress * 100f).toInt())
+                    AppUpdateStatus.READY_TO_INSTALL -> s.updateInstallNow
+                    else -> s.settingsCheckUpdatesNow
                 }
-            )
+                val updSubtitle = when (updateState.status) {
+                    AppUpdateStatus.CHECKING -> s.updateChecking
+                    AppUpdateStatus.UP_TO_DATE -> "${s.updateUpToDate} (${updateState.currentVersion})"
+                    AppUpdateStatus.UPDATE_AVAILABLE ->
+                        updateState.availableRelease?.releaseNotes?.lines()?.firstOrNull { it.isNotBlank() }
+                            ?: s.updateDownloadAndInstall
+                    AppUpdateStatus.DOWNLOADING ->
+                        "${formatOfflineBytes(updateState.downloadedBytes)} / ${formatOfflineBytes(updateState.totalBytes)}"
+                    AppUpdateStatus.READY_TO_INSTALL ->
+                        updateState.downloadedFilePath ?: s.updateInstallNow
+                    AppUpdateStatus.ERROR ->
+                        s.updateErrorMessage(updateState.errorMessage.orEmpty())
+                    AppUpdateStatus.IDLE ->
+                        "${s.aboutVersionLabel}: ${updateState.currentVersion}"
+                }
+                val updTrailing = when (updateState.status) {
+                    AppUpdateStatus.CHECKING -> s.commonLoadingEllipsis
+                    AppUpdateStatus.UPDATE_AVAILABLE -> s.updateDownloadAndInstall
+                    AppUpdateStatus.DOWNLOADING -> "${(updateState.downloadProgress * 100f).toInt()} %"
+                    AppUpdateStatus.READY_TO_INSTALL -> s.commonInstall
+                    else -> s.commonRefresh
+                }
+                MobileSheetActionRow(
+                    title = updTitle,
+                    subtitle = updSubtitle,
+                    icon = KelpIconType.DOWNLOAD,
+                    trailingText = updTrailing,
+                    onClick = {
+                        when (updateState.status) {
+                            AppUpdateStatus.UPDATE_AVAILABLE -> controller.downloadAndInstallUpdate()
+                            AppUpdateStatus.READY_TO_INSTALL -> controller.installDownloadedOrOpenReleasePage()
+                            AppUpdateStatus.CHECKING, AppUpdateStatus.DOWNLOADING -> Unit
+                            else -> controller.checkForUpdates(manual = true)
+                        }
+                    }
+                )
+            }
         }
 
         // Runtime Diagnostics Card
@@ -1928,7 +1931,7 @@ private fun MobileAppSettingsSection(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${s.aboutMobileVersionLine}  •  ${currentPlatformKind()}",
+                    text = "${s.aboutMobileVersionLine}  •  ${currentPlatformKind()} (${currentDistributionChannel()})",
                     color = MobilePalette.TextSecondary,
                     fontSize = 12.sp
                 )

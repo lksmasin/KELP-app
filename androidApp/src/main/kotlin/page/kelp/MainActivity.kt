@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
         AndroidSqlDriverContext.appContext = applicationContext
         AndroidAppContextHolder.filesDirPath = applicationContext.filesDir.absolutePath
         PlatformRuntimeHints.devicePlatformKindOverride = "ANDROID_TV"
+        DistributionBootstrap.init()
         installKelpCrashReporter()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

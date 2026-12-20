@@ -5,6 +5,8 @@ import java.awt.Desktop
 import java.io.File
 import java.net.URI
 
+actual fun supportsInAppUpdater(): Boolean = true
+
 actual fun detectUpdatePlatformTarget(): UpdatePlatformTarget {
     val os = System.getProperty("os.name").orEmpty().lowercase()
     return when {

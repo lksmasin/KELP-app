@@ -1703,6 +1703,8 @@ object SlovakStrings : KelpStrings {
     override val updateLater = "Neskôr"
     override val updateChangelogTitle = "Novinky v tejto verzii"
     override fun updateErrorMessage(detail: String) = "Kontrola aktualizácií zlyhala: $detail"
+    override val updateUnknownSourcesPermissionPrompt =
+        "Povoľte v nastaveniach systému inštaláciu aplikácií z tohto zdroja a spustite inštaláciu znova."
 
     override val settingsExportDiagnosticsTitle = "Exportovať diagnostiku a logy"
     override val settingsExportDiagnosticsDesc = "Uloží anonymizovaný technický report (bez hesiel, kľúčov a tokenov) pre hlásenie beta chýb"

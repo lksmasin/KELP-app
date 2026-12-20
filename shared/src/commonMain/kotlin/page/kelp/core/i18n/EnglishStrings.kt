@@ -1653,6 +1653,8 @@ object EnglishStrings : KelpStrings {
     override val updateLater = "Later"
     override val updateChangelogTitle = "What's new"
     override fun updateErrorMessage(detail: String) = "Update check failed: $detail"
+    override val updateUnknownSourcesPermissionPrompt =
+        "Allow installing unknown apps in system settings, then tap Install again."
 
     override val settingsExportDiagnosticsTitle = "Export diagnostics & logs"
     override val settingsExportDiagnosticsDesc = "Saves an anonymized technical report (passwords, keys, and tokens redacted) for beta bug reports"

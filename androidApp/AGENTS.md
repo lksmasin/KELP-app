@@ -44,7 +44,7 @@ Před jakoukoliv změnou UI v tomto modulu si přečti kompletní designovou spe
 ## 3. Ověření po úpravě
 
 ```bash
-./gradlew :androidApp:assembleDebug
+./gradlew :androidApp:assembleSideloadDebug :androidApp:assemblePlayDebug
 # Před vydáním / při změně build.gradle.kts také:
-./gradlew :androidApp:assembleRelease
+./gradlew :androidApp:assembleSideloadRelease :androidApp:bundlePlayRelease
 ```

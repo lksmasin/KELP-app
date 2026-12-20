@@ -87,8 +87,9 @@ Základní pilíře vizuálního jazyka KELP:
 │       ├── androidMain/        # ExoPlayerSurfaceBackend, AndroidSqliteDriver, PlatformCryptoAndIo
 │       ├── jvmMain/            # LibMpvJnaBackend, JdbcSqliteDriver, PlatformCryptoAndIo
 │       └── commonTest/jvmTest/ # Jednotkové testy parseru, skórování, škálování, DB, aktualizací a orchestrace
-├── androidApp/                 # Nativní Android TV UI (viz androidApp/AGENTS.md)
-├── mobileApp/                  # Nativní Android Mobile & Tablet UI (viz mobileApp/AGENTS.md)
+├── androidApp/                 # Nativní Android TV UI (`sideload` APK + `play` AAB, viz androidApp/AGENTS.md)
+├── androidUpdater/             # In-app APK aktualizátor + `REQUEST_INSTALL_PACKAGES` (pouze pro flavor `sideload`)
+├── mobileApp/                  # Nativní Android Mobile & Tablet UI (`sideload` APK + `play` AAB, viz mobileApp/AGENTS.md)
 ├── desktopApp/                 # Desktop UI pro Linux & Windows (viz desktopApp/AGENTS.md)
 ├── sync-relay/                 # Open-source Cloudflare Worker Zero-Knowledge Sync Relay (KV, E2EE)
 └── .github/workflows/build.yml # CI: testy + Android TV APK/AAB + Android Mobile APK/AAB + Linux x64 + Windows x64
@@ -110,11 +111,11 @@ Při práci v konkrétním modulu respektuj i jeho lokální instrukce:
 ./gradlew :shared:jvmTest
 node sync-relay/test/relay.test.mjs
 
-# 2. Android TV a Android Mobile sestavení
-./gradlew :androidApp:assembleDebug :mobileApp:assembleDebug
+# 2. Android TV a Android Mobile sestavení (`sideload` APK vs. `play` AAB bez REQUEST_INSTALL_PACKAGES)
+./gradlew :androidApp:assembleSideloadDebug :androidApp:assemblePlayDebug :mobileApp:assembleSideloadDebug :mobileApp:assemblePlayDebug
 # Případně release/Play AAB:
-./gradlew :androidApp:bundleRelease -PkelpLeanbackRequired=true
-./gradlew :mobileApp:bundleRelease
+./gradlew :androidApp:assembleSideloadRelease :androidApp:bundlePlayRelease
+./gradlew :mobileApp:assembleSideloadRelease :mobileApp:bundlePlayRelease
 
 # 3. Desktop sestavení (po změně v desktopApp/ nebo shared/)
 ./gradlew :desktopApp:createDistributable

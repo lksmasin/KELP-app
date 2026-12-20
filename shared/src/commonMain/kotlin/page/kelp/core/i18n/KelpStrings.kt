@@ -1562,6 +1562,7 @@ interface KelpStrings {
     val updateLater: String
     val updateChangelogTitle: String
     fun updateErrorMessage(detail: String): String
+    val updateUnknownSourcesPermissionPrompt: String
 
     val settingsExportDiagnosticsTitle: String
     val settingsExportDiagnosticsDesc: String

@@ -292,6 +292,7 @@ class AppUpdateChecker(
     }
 }
 
+expect fun supportsInAppUpdater(): Boolean
 expect fun detectUpdatePlatformTarget(): UpdatePlatformTarget
 expect fun resolveUpdateDownloadFilePath(fileName: String): String
 expect fun installOrOpenUpdate(filePath: String?, fallbackUrl: String): UpdateLaunchResult

@@ -115,6 +115,7 @@ import page.kelp.core.update.AppUpdateStatus
 import page.kelp.core.update.AppUpdateUiState
 import page.kelp.core.update.UpdateChannel
 import page.kelp.core.update.installOrOpenUpdate
+import page.kelp.core.update.supportsInAppUpdater
 import page.kelp.core.search.ParallelStreamSearchOrchestrator
 import page.kelp.core.search.StreamSearchUpdate
 import page.kelp.core.search.StreamSortMode
@@ -429,7 +430,8 @@ class KelpAppController(
             json(StremioAddonClient.DefaultStremioJson)
         }
     },
-    private val inMemoryDatabase: Boolean = false
+    private val inMemoryDatabase: Boolean = false,
+    val isInAppUpdaterSupported: Boolean = supportsInAppUpdater()
 ) {
     private val ownsScope: Boolean = scope == null
     val scope: CoroutineScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -817,9 +819,12 @@ class KelpAppController(
         syncCoordinator.startIfEnabled()
 
         if (!inMemoryDatabase) {
-            KelpLogger.info("APP", "KELP ${page.kelp.KelpVersion.NAME} started (lang=${_effectiveLanguage.value})")
+            KelpLogger.info(
+                "APP",
+                "KELP ${page.kelp.KelpVersion.NAME} started (lang=${_effectiveLanguage.value}, dist=${page.kelp.core.platform.currentDistributionChannel()})"
+            )
             _pendingCrashReport.value = runCatching { KelpDiagnosticsStore.loadPendingCrashReport() }.getOrNull()
-            if (_appSettings.value.autoCheckUpdatesEnabled) {
+            if (isInAppUpdaterSupported && _appSettings.value.autoCheckUpdatesEnabled) {
                 val lastCheckMs = storage.getCachedMetadata(UPDATE_LAST_CHECK_CACHE_KEY)?.toLongOrNull() ?: 0L
                 val now = currentTimeMillis()
                 if (now - lastCheckMs >= UPDATE_AUTO_CHECK_INTERVAL_MS) {
@@ -3506,6 +3511,7 @@ class KelpAppController(
     // ==================== IN-APP UPDATE CHECKER (BETA & STABLE) ====================
 
     fun checkForUpdates(manual: Boolean = true) {
+        if (!isInAppUpdaterSupported) return
         updateJob?.cancel()
         val channel = UpdateChannel.fromWire(_appSettings.value.updateChannel)
         _updateState.value = _updateState.value.copy(
@@ -3549,11 +3555,12 @@ class KelpAppController(
     }
 
     fun downloadAndInstallUpdate() {
+        if (!isInAppUpdaterSupported) return
         val release = _updateState.value.availableRelease ?: return
         if (release.assetDownloadUrl.isNullOrBlank()) {
             val launched = installOrOpenUpdate(null, release.htmlUrl)
             if (!launched.launched && !launched.message.isNullOrBlank()) {
-                _libraryStatusMessage.value = launched.message
+                _libraryStatusMessage.value = formatUpdateLaunchMessage(launched.message)
             }
             return
         }
@@ -3586,7 +3593,7 @@ class KelpAppController(
                 )
                 val installResult = installOrOpenUpdate(localPath, release.htmlUrl)
                 if (!installResult.launched && !installResult.message.isNullOrBlank()) {
-                    _libraryStatusMessage.value = installResult.message
+                    _libraryStatusMessage.value = formatUpdateLaunchMessage(installResult.message)
                 }
             }.onFailure { err ->
                 KelpLogger.error("UPDATE", "Update download failed", err)
@@ -3599,13 +3606,21 @@ class KelpAppController(
     }
 
     fun installDownloadedOrOpenReleasePage() {
+        if (!isInAppUpdaterSupported) return
         val state = _updateState.value
         val fallbackUrl = state.availableRelease?.htmlUrl ?: AppUpdateChecker.DEFAULT_RELEASES_PAGE_URL
         val res = installOrOpenUpdate(state.downloadedFilePath, fallbackUrl)
         if (!res.launched && !res.message.isNullOrBlank()) {
-            _libraryStatusMessage.value = res.message
+            _libraryStatusMessage.value = formatUpdateLaunchMessage(res.message)
         }
     }
+
+    private fun formatUpdateLaunchMessage(rawMessage: String): String =
+        if (rawMessage == "UNKNOWN_SOURCES_PERMISSION_REQUIRED") {
+            KelpI18n.current.updateUnknownSourcesPermissionPrompt
+        } else {
+            rawMessage
+        }
 
     fun dismissUpdateBanner() {
         _updateBannerDismissed.value = true

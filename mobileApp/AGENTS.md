@@ -52,7 +52,7 @@ Před jakoukoliv změnou UI v tomto modulu si přečti kompletní designovou spe
 ## 4. Ověření po úpravě
 
 ```bash
-./gradlew :mobileApp:assembleDebug
-# Pro vydání na Google Play Console (track Telefony a tablety):
-./gradlew :mobileApp:bundleRelease
+./gradlew :mobileApp:assembleSideloadDebug :mobileApp:assemblePlayDebug
+# Pro vydání sideload APK a Google Play AAB (bez REQUEST_INSTALL_PACKAGES):
+./gradlew :mobileApp:assembleSideloadRelease :mobileApp:bundlePlayRelease
 ```
