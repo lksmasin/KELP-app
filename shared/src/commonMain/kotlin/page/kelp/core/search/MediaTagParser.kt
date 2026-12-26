@@ -25,6 +25,7 @@ enum class StreamSourceTier(
 @Serializable
 enum class StreamSortMode {
     RECOMMENDED,
+    ADDON_ORDER,
     RESOLUTION,
     LANGUAGE,
     SIZE_DESC,
@@ -32,6 +33,7 @@ enum class StreamSortMode {
 
     fun localizedLabel(strings: KelpStrings = KelpI18n.current): String = when (this) {
         RECOMMENDED -> strings.streamSortRecommended
+        ADDON_ORDER -> strings.streamSortAddonOrder
         RESOLUTION -> strings.streamSortResolution
         LANGUAGE -> strings.streamSortLanguage
         SIZE_DESC -> strings.streamSortSizeDesc

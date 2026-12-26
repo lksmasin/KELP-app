@@ -44,11 +44,11 @@ android {
         applicationId = "page.kelp"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        // Shared Google Play listing `page.kelp`: TV builds always end in `2` (e.g. 70012),
-        // Mobile builds always end in `1` (e.g. 70011). Strictly >= 10 for in-place updates over Flutter v6 (code 9).
-        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7001
+        // Shared Google Play listing `page.kelp`: TV builds always end in `2` (e.g. 70022),
+        // Mobile builds always end in `1` (e.g. 70021). Strictly >= 10 for in-place updates over Flutter v6 (code 9).
+        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7002
         versionCode = baseVersionCode * 10 + 2
-        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.2"
+        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.3"
     }
 
     flavorDimensions += "distribution"
@@ -64,6 +64,14 @@ android {
             dimension = "distribution"
             // Google Play Android TV track requires Leanback without REQUEST_INSTALL_PACKAGES or self-updater.
             manifestPlaceholders["leanbackRequired"] = leanbackOverride ?: "true"
+        }
+    }
+
+    bundle {
+        language {
+            // KELP performs UI localization in Kotlin; disabling Play language splits prevents
+            // empty/mismatched locale split resource tables from corrupting manifest labels.
+            enableSplit = false
         }
     }
 

@@ -52,13 +52,13 @@ android {
 
     defaultConfig {
         // Shared Google Play listing `page.kelp` (Phones & Tablets track).
-        // Mobile versionCode always ends in `1` (e.g. 70011) so it never collides with Android TV (`70012`).
+        // Mobile versionCode always ends in `1` (e.g. 70021) so it never collides with Android TV (`70022`).
         applicationId = "page.kelp"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7001
+        val baseVersionCode = providers.gradleProperty("kelpVersionCode").orNull?.toIntOrNull() ?: 7002
         versionCode = baseVersionCode * 10 + 1
-        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.2"
+        versionName = providers.gradleProperty("kelpVersionName").orNull ?: "7.0.0-beta.3"
     }
 
     flavorDimensions += "distribution"
@@ -69,6 +69,14 @@ android {
         }
         create("play") {
             dimension = "distribution"
+        }
+    }
+
+    bundle {
+        language {
+            // KELP performs UI localization in Kotlin; disabling Play language splits prevents
+            // empty/mismatched locale split resource tables from corrupting manifest labels.
+            enableSplit = false
         }
     }
 

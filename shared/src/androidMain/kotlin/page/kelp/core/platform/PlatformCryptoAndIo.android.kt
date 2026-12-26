@@ -1,8 +1,10 @@
 package page.kelp.core.platform
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import page.kelp.core.storage.AndroidSqlDriverContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -107,8 +109,22 @@ actual fun scanLocalMediaDirectory(
 }
 
 actual fun readTextFileOrNull(path: String): String? = runCatching {
-    val file = File(path)
-    if (file.exists() && file.isFile) file.readText(Charsets.UTF_8) else null
+    val trimmed = path.trim()
+    val rawText = if (trimmed.startsWith("content://", ignoreCase = true)) {
+        val ctx = AndroidSqlDriverContext.appContext ?: return null
+        ctx.contentResolver.openInputStream(Uri.parse(trimmed))?.use { stream ->
+            stream.bufferedReader(Charsets.UTF_8).readText()
+        }
+    } else {
+        val clean = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            Uri.parse(trimmed).path ?: trimmed.removePrefix("file://")
+        } else {
+            trimmed
+        }
+        val file = File(clean)
+        if (file.exists() && file.isFile) file.readText(Charsets.UTF_8) else null
+    }
+    rawText?.removePrefix("\uFEFF")
 }.getOrNull()
 
 actual fun writeTextFile(path: String, content: String): Boolean = runCatching {
@@ -119,8 +135,19 @@ actual fun writeTextFile(path: String, content: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 actual fun readBytesFileOrNull(path: String): ByteArray? = runCatching {
-    val file = File(path)
-    if (file.exists() && file.isFile) file.readBytes() else null
+    val trimmed = path.trim()
+    if (trimmed.startsWith("content://", ignoreCase = true)) {
+        val ctx = AndroidSqlDriverContext.appContext ?: return null
+        ctx.contentResolver.openInputStream(Uri.parse(trimmed))?.use { it.readBytes() }
+    } else {
+        val clean = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            Uri.parse(trimmed).path ?: trimmed.removePrefix("file://")
+        } else {
+            trimmed
+        }
+        val file = File(clean)
+        if (file.exists() && file.isFile) file.readBytes() else null
+    }
 }.getOrNull()
 
 actual fun writeBytesFile(path: String, bytes: ByteArray): Boolean = runCatching {

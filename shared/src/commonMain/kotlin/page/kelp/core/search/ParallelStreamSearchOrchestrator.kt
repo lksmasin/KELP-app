@@ -134,6 +134,8 @@ class ParallelStreamSearchOrchestrator(
         val activeAddonNames = activeResolvers.map { it.name }
         val enrichedRequest = request.copy(alternativeTitles = allAliases)
 
+        val addonPriorityById = addonRegistry.installedAddons.value.associate { it.manifest.id to it.priority }
+
         fun scoreAccumulated(snapshot: List<RawStreamCandidate>): List<ResolvedStream> =
             StreamProcessor.filterAndScore(
                 candidates = snapshot,
@@ -144,7 +146,8 @@ class ParallelStreamSearchOrchestrator(
                 episodeNumber = request.episodeNumber ?: 0,
                 preferences = filterPreferences,
                 trustedIdResolvedSources = trustedIdResolvedSources,
-                runtimeMinutes = request.runtimeMinutes
+                runtimeMinutes = request.runtimeMinutes,
+                addonPriorityById = addonPriorityById
             )
 
         // Emit initial starting state

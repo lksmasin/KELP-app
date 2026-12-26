@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
@@ -25,6 +26,7 @@ import javax.imageio.ImageIO
 import kotlinx.coroutines.delay
 import org.jetbrains.skia.Image
 import page.kelp.core.diagnostics.installKelpCrashReporter
+import page.kelp.core.player.LibMpvJnaBackend
 import page.kelp.desktop.DesktopDisplayScale
 import page.kelp.desktop.DesktopMediaKeyActions
 import page.kelp.desktop.DesktopMediaKeysBridge
@@ -93,8 +95,106 @@ fun main() {
             )
         }
 
+        fun handleGlobalKeyEvent(event: KeyEvent): Boolean {
+            if (event.type != KeyEventType.KeyDown) {
+                return false
+            }
+            return when (event.key) {
+                Key.F11 -> {
+                    toggleFullscreen()
+                    true
+                }
+                Key.MediaPlayPause -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        c.playerBackend.togglePlayPause()
+                        true
+                    } else false
+                }
+                Key.MediaPlay -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        c.playerBackend.play()
+                        true
+                    } else false
+                }
+                Key.MediaPause -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        c.playerBackend.pause()
+                        true
+                    } else false
+                }
+                Key.MediaStop -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        val d = c.detailState.value
+                        c.stopPlaybackAndSaveProgress(d?.selectedSeason ?: 1, d?.selectedEpisode ?: 1)
+                        true
+                    } else false
+                }
+                Key.MediaNext -> {
+                    val c = controllerRef
+                    if (c != null && c.activeLiveSession.value != null) {
+                        c.zapLiveChannel(+1)
+                        true
+                    } else if (c != null && c.activeStream.value != null) {
+                        val d = c.detailState.value
+                        if (c.nextEpisodeTarget.value != null) {
+                            c.playNextEpisodeImmediate(d?.selectedSeason ?: 1, d?.selectedEpisode ?: 1)
+                        } else {
+                            val stepMs = c.appSettings.value.seekStepSeconds.coerceIn(5, 60) * 1_000L
+                            c.playerBackend.seekTo(c.playerBackend.state.value.positionMs + stepMs)
+                        }
+                        true
+                    } else false
+                }
+                Key.MediaPrevious -> {
+                    val c = controllerRef
+                    if (c != null && c.activeLiveSession.value != null) {
+                        c.zapLiveChannel(-1)
+                        true
+                    } else if (c != null && c.activeStream.value != null) {
+                        val stepMs = c.appSettings.value.seekStepSeconds.coerceIn(5, 60) * 1_000L
+                        c.playerBackend.seekTo((c.playerBackend.state.value.positionMs - stepMs).coerceAtLeast(0L))
+                        true
+                    } else false
+                }
+                Key.VolumeMute -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        c.playerBackend.toggleMute()
+                        true
+                    } else false
+                }
+                Key.VolumeUp -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        val next = (c.playerBackend.state.value.volumePercent + 5).coerceIn(0, 150)
+                        c.playerBackend.setVolume(next)
+                        true
+                    } else false
+                }
+                Key.VolumeDown -> {
+                    val c = controllerRef
+                    if (c != null && c.activeStream.value != null) {
+                        val next = (c.playerBackend.state.value.volumePercent - 5).coerceIn(0, 150)
+                        c.playerBackend.setVolume(next)
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
+
         Window(
             onCloseRequest = {
+                controllerRef?.let { c ->
+                    if (c.activeStream.value != null && c.activeLiveSession.value == null) {
+                        c.saveCurrentPlaybackProgress(periodic = false)
+                    }
+                    c.dispose()
+                }
                 DesktopWindowStateStore.save(
                     windowState = windowState,
                     lastFloatingSize = lastFloatingSize,
@@ -105,100 +205,13 @@ fun main() {
             state = windowState,
             title = "KELP",
             icon = windowIcon,
-            onPreviewKeyEvent = { event ->
-                if (event.type != KeyEventType.KeyDown) {
-                    false
-                } else {
-                    when (event.key) {
-                        Key.F11 -> {
-                            toggleFullscreen()
-                            true
-                        }
-                        Key.MediaPlayPause -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                c.playerBackend.togglePlayPause()
-                                true
-                            } else false
-                        }
-                        Key.MediaPlay -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                c.playerBackend.play()
-                                true
-                            } else false
-                        }
-                        Key.MediaPause -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                c.playerBackend.pause()
-                                true
-                            } else false
-                        }
-                        Key.MediaStop -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                val d = c.detailState.value
-                                c.stopPlaybackAndSaveProgress(d?.selectedSeason ?: 1, d?.selectedEpisode ?: 1)
-                                true
-                            } else false
-                        }
-                        Key.MediaNext -> {
-                            val c = controllerRef
-                            if (c != null && c.activeLiveSession.value != null) {
-                                c.zapLiveChannel(+1)
-                                true
-                            } else if (c != null && c.activeStream.value != null) {
-                                val d = c.detailState.value
-                                if (c.nextEpisodeTarget.value != null) {
-                                    c.playNextEpisodeImmediate(d?.selectedSeason ?: 1, d?.selectedEpisode ?: 1)
-                                } else {
-                                    val stepMs = c.appSettings.value.seekStepSeconds.coerceIn(5, 60) * 1_000L
-                                    c.playerBackend.seekTo(c.playerBackend.state.value.positionMs + stepMs)
-                                }
-                                true
-                            } else false
-                        }
-                        Key.MediaPrevious -> {
-                            val c = controllerRef
-                            if (c != null && c.activeLiveSession.value != null) {
-                                c.zapLiveChannel(-1)
-                                true
-                            } else if (c != null && c.activeStream.value != null) {
-                                val stepMs = c.appSettings.value.seekStepSeconds.coerceIn(5, 60) * 1_000L
-                                c.playerBackend.seekTo((c.playerBackend.state.value.positionMs - stepMs).coerceAtLeast(0L))
-                                true
-                            } else false
-                        }
-                        Key.VolumeMute -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                c.playerBackend.toggleMute()
-                                true
-                            } else false
-                        }
-                        Key.VolumeUp -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                val next = (c.playerBackend.state.value.volumePercent + 5).coerceIn(0, 150)
-                                c.playerBackend.setVolume(next)
-                                true
-                            } else false
-                        }
-                        Key.VolumeDown -> {
-                            val c = controllerRef
-                            if (c != null && c.activeStream.value != null) {
-                                val next = (c.playerBackend.state.value.volumePercent - 5).coerceIn(0, 150)
-                                c.playerBackend.setVolume(next)
-                                true
-                            } else false
-                        }
-                        else -> false
-                    }
+            onPreviewKeyEvent = ::handleGlobalKeyEvent
+        ) {
+            val controller = remember {
+                KelpAppController().also { c ->
+                    (c.playerBackend as? LibMpvJnaBackend)?.enableNativeWindowSupport(true)
                 }
             }
-        ) {
-            val controller = remember { KelpAppController() }
             SideEffect { controllerRef = controller }
 
             val activeStream by controller.activeStream.collectAsState()
@@ -292,8 +305,22 @@ fun main() {
             }
             KelpTvRootApp(
                 controller = controller,
+                hostWindow = window,
                 isWindowMinimized = windowState.isMinimized,
-                onToggleFullscreen = ::toggleFullscreen
+                onPreviewGlobalKeyEvent = ::handleGlobalKeyEvent,
+                onToggleFullscreen = ::toggleFullscreen,
+                onExitApp = {
+                    if (controller.activeStream.value != null && controller.activeLiveSession.value == null) {
+                        controller.saveCurrentPlaybackProgress(periodic = false)
+                    }
+                    DesktopWindowStateStore.save(
+                        windowState = windowState,
+                        lastFloatingSize = lastFloatingSize,
+                        lastFloatingPosition = lastFloatingPosition
+                    )
+                    controller.dispose()
+                    exitApplication()
+                }
             )
         }
     }

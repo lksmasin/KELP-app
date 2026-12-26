@@ -302,7 +302,8 @@ fun TvLibraryScreen(
                     tmdbId = tmdbId,
                     title = item.title,
                     type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                    posterUrl = item.posterUrl
+                    posterUrl = item.posterUrl,
+                    backdropUrl = item.backdropUrl?.takeIf { it.isNotBlank() && it != item.posterUrl }
                 ),
                 typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                 statusBadge = statusText,
@@ -393,7 +394,8 @@ fun TvLibraryScreen(
                             tmdbId = tmdbId,
                             title = item.showTitle?.takeIf { it.isNotBlank() } ?: item.title,
                             type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                            posterUrl = item.posterPath
+                            posterUrl = item.posterPath,
+                            backdropUrl = item.backdropPath?.takeIf { it.isNotBlank() && it != item.posterPath }
                         ),
                         typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                         statusBadge = statusText,

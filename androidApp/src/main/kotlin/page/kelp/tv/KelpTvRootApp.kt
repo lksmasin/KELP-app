@@ -60,7 +60,8 @@ private data class TvRootPinGate(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun KelpTvRootApp(
-    controller: KelpAppController
+    controller: KelpAppController,
+    onExitApp: (() -> Unit)? = null
 ) {
     val detailState by controller.detailState.collectAsState()
     val activeStream by controller.activeStream.collectAsState()
@@ -170,9 +171,9 @@ fun KelpTvRootApp(
     val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
     val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive && pendingCrashReport == null
 
-    // Dismiss active screensaver when app moves to background
-    LaunchedEffect(isActivityResumed) {
-        if (!isActivityResumed) {
+    // Dismiss active screensaver when app moves to background or playback starts
+    LaunchedEffect(isActivityResumed, activeStream != null, activeLiveSession != null) {
+        if (!isActivityResumed || activeStream != null || activeLiveSession != null) {
             isMenuScreensaverActive = false
         }
     }
@@ -304,6 +305,7 @@ fun KelpTvRootApp(
                             activeTvTab = TvSectionTab.SETTINGS
                         }
                     },
+                    onExitApp = onExitApp,
                     installedAddonsCount = installedAddons.size,
                     isForegroundActive = isMainChromeActive
                 ) {
@@ -337,7 +339,7 @@ fun KelpTvRootApp(
                                             title = up.title,
                                             type = mediaType,
                                             posterUrl = up.posterUrl,
-                                            backdropUrl = up.posterUrl
+                                            backdropUrl = up.backdropUrl?.takeIf { it.isNotBlank() && it != up.posterUrl }
                                         ),
                                         season = up.seasonNumber ?: 1,
                                         episode = up.episodeNumber ?: 1
@@ -378,15 +380,13 @@ fun KelpTvRootApp(
                     TvLivePlayerScreen(
                         controller = controller,
                         session = activeLiveSession!!,
-                        isGlobalScreensaverActive = isMenuScreensaverActive,
-                        onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
+                        isGlobalScreensaverActive = false
                     )
                 } else if (activeStream != null) {
                     TvPlayerScreen(
                         controller = controller,
                         stream = activeStream!!,
-                        isGlobalScreensaverActive = isMenuScreensaverActive,
-                        onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
+                        isGlobalScreensaverActive = false
                     )
                 }
 

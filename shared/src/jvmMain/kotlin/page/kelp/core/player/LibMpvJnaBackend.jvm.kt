@@ -316,11 +316,43 @@ class LibMpvJnaBackend(
     var lastDiagnostic: String = "uninitialized"
         private set
 
+    val hardwareProfile: DesktopHardwareProfile = DesktopHardwareProbe.probe()
+
+    @Volatile
+    private var nativeHostSupported: Boolean = false
+    @Volatile
+    private var nativeGpuFailedRuntime: Boolean = false
+    @Volatile
+    private var attachedWindowId: Long = 0L
+    @Volatile
+    private var activeVoRuntime: String = ""
+    @Volatile
+    private var activeHwdecRuntime: String = ""
+
+    private data class PendingMpvOpen(
+        val cleanUrl: String,
+        val headers: Map<String, String>,
+        val startPositionMs: Long,
+        val externalSubtitles: List<ExternalSubtitleTrack>,
+        val isLiveStream: Boolean,
+        val targetSpeed: Float,
+        val subsOffByDefault: Boolean
+    )
+
+    @Volatile
+    private var pendingNativeOpen: PendingMpvOpen? = null
+
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     private val _videoFrame = MutableStateFlow<ImageBitmap?>(null)
     val videoFrame: StateFlow<ImageBitmap?> = _videoFrame.asStateFlow()
+
+    private val _nativeGpuWindowActive = MutableStateFlow(false)
+    val nativeGpuWindowActive: StateFlow<Boolean> = _nativeGpuWindowActive.asStateFlow()
+
+    private val _wantNativeGpuHost = MutableStateFlow(false)
+    val wantNativeGpuHost: StateFlow<Boolean> = _wantNativeGpuHost.asStateFlow()
 
     private val frameUpdatePending = AtomicBoolean(false)
 
@@ -329,7 +361,7 @@ class LibMpvJnaBackend(
         frameUpdatePending.set(true)
     }
 
-    // Pre-allocated native render buffers (1920x1080 default, supports 720p/1080p/1440p/2160p BGRA_8888, 64-byte aligned)
+    // Pre-allocated native render buffers (SW fallback only; native GPU renders directly at monitor resolution)
     private var renderWidth = 1920
     private var renderHeight = 1080
     private var currentVolumePercent: Int = 100
@@ -351,12 +383,14 @@ class LibMpvJnaBackend(
     private var blockTargetTimeMemory: Memory? = null
     private var renderParamsMemory: Memory? = null
 
-    // Double-buffered reusable Skia bitmaps so 60 FPS video rendering allocates 0 native/JVM bitmaps per frame
+    // Double-buffered reusable Skia bitmaps so SW fallback 60 FPS video rendering allocates 0 bitmaps per frame
     private var skiaFrameBitmaps: Array<Bitmap>? = null
     private var composeFrameBitmaps: Array<ImageBitmap>? = null
     private var activeFrameBufferIndex: Int = 0
 
     private var engineConfig: PlayerEngineConfig = PlayerEngineConfig()
+    private var activeResolvedPlan: DesktopMpvResolvedPlan =
+        DesktopHardwareProbe.resolvePlan(engineConfig, hardwareProfile, nativeHostEnabled = false)
     private var subtitleDelayMs: Int = 0
 
     private val chapterStateLock = Any()
@@ -492,79 +526,298 @@ class LibMpvJnaBackend(
         }
     }
 
+    private fun resolveUserAgent(): String {
+        val osToken = System.getProperty("os.name").orEmpty().lowercase().let {
+            when {
+                it.contains("win") -> "Windows NT 10.0; Win64; x64"
+                it.contains("mac") -> "Macintosh; Intel Mac OS X 14_0"
+                else -> "X11; Linux x86_64"
+            }
+        }
+        return "Mozilla/5.0 ($osToken) ${page.kelp.KelpVersion.USER_AGENT_PRODUCT}"
+    }
+
+    private fun configureMpvOptionsBeforeInitUnlocked(
+        lib: LibMpvNative,
+        handle: Pointer,
+        plan: DesktopMpvResolvedPlan,
+        wid: Long
+    ) {
+        val forNativeWindow = plan.useNativeGpuWindow && wid > 0L
+        if (forNativeWindow) {
+            lib.mpv_set_option_string(handle, "wid", wid.toString())
+            lib.mpv_set_option_string(handle, "vo", plan.vo)
+            if (plan.gpuApi != "auto") {
+                lib.mpv_set_option_string(handle, "gpu-api", plan.gpuApi)
+            }
+            if (plan.gpuContext != "auto") {
+                lib.mpv_set_option_string(handle, "gpu-context", plan.gpuContext)
+            }
+            when (plan.profile) {
+                "fast" -> {
+                    lib.mpv_set_option_string(handle, "profile", "fast")
+                    lib.mpv_set_option_string(handle, "scale", "bilinear")
+                    lib.mpv_set_option_string(handle, "dscale", "bilinear")
+                    lib.mpv_set_option_string(handle, "dither", "no")
+                }
+                "high-quality" -> {
+                    lib.mpv_set_option_string(handle, "profile", "high-quality")
+                }
+            }
+            lib.mpv_set_option_string(handle, "hdr-compute-peak", if (plan.hdrComputePeak) "yes" else "no")
+            lib.mpv_set_option_string(handle, "tone-mapping", plan.toneMapping)
+        } else {
+            lib.mpv_set_option_string(handle, "vo", "libmpv")
+            lib.mpv_set_option_string(handle, "vd-lavc-dr", "no")
+            lib.mpv_set_option_string(handle, "sws-fast", "yes")
+            lib.mpv_set_option_string(handle, "hdr-compute-peak", "no")
+            lib.mpv_set_option_string(handle, "tone-mapping", plan.toneMapping)
+        }
+
+        lib.mpv_set_option_string(handle, "hwdec", plan.hwdec)
+        lib.mpv_set_option_string(handle, "vd-lavc-threads", "0")
+        lib.mpv_set_option_string(handle, "terminal", "no")
+        lib.mpv_set_option_string(handle, "keep-open", "yes")
+        lib.mpv_set_option_string(handle, "osd-level", "0")
+        lib.mpv_set_option_string(handle, "input-default-bindings", "no")
+        lib.mpv_set_option_string(handle, "input-vo-keyboard", "no")
+        lib.mpv_set_option_string(handle, "cursor-autohide", "no")
+        // Subtitles are rendered by Compose OSD via `sub-text`.
+        lib.mpv_set_option_string(handle, "sub-visibility", "no")
+        lib.mpv_set_option_string(handle, "sub-auto", "no")
+        lib.mpv_set_option_string(
+            handle,
+            "sub-codepage",
+            SubtitleCharsetDecoder.mpvSubCodepageOption(engineConfig.subtitleEncoding)
+        )
+        lib.mpv_set_option_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+        lib.mpv_set_option_string(handle, "cache", "yes")
+        lib.mpv_set_option_string(handle, "demuxer-max-bytes", plan.demuxerMaxBytes)
+        lib.mpv_set_option_string(handle, "demuxer-max-back-bytes", plan.demuxerMaxBackBytes)
+        lib.mpv_set_option_string(handle, "cache-secs", plan.cacheSecs)
+        lib.mpv_set_option_string(handle, "demuxer-seekable-cache", "yes")
+        lib.mpv_set_option_string(handle, "hr-seek", plan.hrSeek)
+        lib.mpv_set_option_string(handle, "audio-normalize-downmix", if (plan.audioNormalizeDownmix) "yes" else "no")
+        lib.mpv_set_option_string(handle, "tls-verify", if (engineConfig.allowInsecureTls) "no" else "yes")
+        lib.mpv_set_option_string(handle, "network-timeout", engineConfig.networkTimeoutSec.coerceIn(10, 120).toString())
+        lib.mpv_set_option_string(handle, "user-agent", resolveUserAgent())
+        lib.mpv_set_option_string(handle, "volume", currentVolumePercent.toString())
+        lib.mpv_set_option_string(handle, "mute", if (currentMuted) "yes" else "no")
+
+        val deinterlaceVal = when (engineConfig.deinterlaceMode.lowercase()) {
+            "yes", "on" -> "yes"
+            "no", "off" -> "no"
+            else -> "auto"
+        }
+        val audioChannelsVal = if (engineConfig.audioChannelMode.equals("stereo", ignoreCase = true)) "stereo" else "auto-safe"
+        val spdifVal = if (engineConfig.audioPassthroughEnabled) "ac3,eac3,dts,dts-hd,truehd" else ""
+        val exclusiveVal = if (engineConfig.audioExclusiveEnabled) "yes" else "no"
+        val afVal = if (engineConfig.audioLoudnessNormEnabled) "lavfi=[dynaudnorm=f=150:g=15]" else ""
+        val alangVal = engineConfig.resolvedAudioLanguageCodes().joinToString(",")
+        val slangVal = engineConfig.resolvedSubtitleLanguageCodes().joinToString(",")
+
+        lib.mpv_set_option_string(handle, "deinterlace", deinterlaceVal)
+        lib.mpv_set_option_string(handle, "audio-channels", audioChannelsVal)
+        lib.mpv_set_option_string(handle, "audio-spdif", spdifVal)
+        lib.mpv_set_option_string(handle, "audio-exclusive", exclusiveVal)
+        lib.mpv_set_option_string(handle, "af", afVal)
+        lib.mpv_set_option_string(handle, "alang", alangVal)
+        lib.mpv_set_option_string(handle, "slang", slangVal)
+    }
+
+    private fun destroyCurrentMpvHandleUnlocked(lib: LibMpvNative?) {
+        frameUpdatePending.set(false)
+        synchronized(renderLock) {
+            renderContext?.let { ctx ->
+                lib?.mpv_render_context_set_update_callback(ctx, null, null)
+                lib?.mpv_render_context_free(ctx)
+            }
+            renderContext = null
+        }
+        mpvHandle?.let { handle ->
+            lib?.mpv_terminate_destroy(handle)
+        }
+        mpvHandle = null
+        activeVoRuntime = ""
+        activeHwdecRuntime = ""
+        _nativeGpuWindowActive.value = false
+    }
+
+    private fun ensureSwHandleInitializedUnlocked(lib: LibMpvNative): Boolean {
+        if (mpvHandle != null && renderContext != null && !_nativeGpuWindowActive.value) {
+            return true
+        }
+        destroyCurrentMpvHandleUnlocked(lib)
+        val swPlan = DesktopHardwareProbe.resolvePlan(engineConfig, hardwareProfile, nativeHostEnabled = false)
+        activeResolvedPlan = swPlan
+        return runCatching {
+            NativeLocaleLib.ensureCNumLocale()
+            val handle = lib.mpv_create() ?: run {
+                lastDiagnostic = "mpv_create returned null"
+                return@runCatching false
+            }
+            configureMpvOptionsBeforeInitUnlocked(lib, handle, swPlan, wid = 0L)
+            val initRc = lib.mpv_initialize(handle)
+            if (initRc < 0) {
+                lastDiagnostic = "mpv_initialize (SW) failed: $initRc"
+                lib.mpv_terminate_destroy(handle)
+                return@runCatching false
+            }
+            mpvHandle = handle
+            initRenderBuffers()
+
+            val apiTypeMem = Memory(8L).apply { setString(0L, "sw", "ASCII") }
+            val ptrSize = Native.POINTER_SIZE.toLong()
+            val structStride = ptrSize * 2L
+            val createParams = Memory(structStride * 2L).apply { clear() }
+            writeRenderParam(createParams, 0, LibMpvNative.MPV_RENDER_PARAM_API_TYPE, apiTypeMem)
+            writeRenderParam(createParams, 1, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
+
+            val ctxRef = PointerByReference()
+            val rc = lib.mpv_render_context_create(ctxRef, handle, createParams)
+            lastDiagnostic = "SW initRc=$initRc, renderCtxCreateRc=$rc, ctx=${ctxRef.value != null}, hwdec=${swPlan.hwdec}"
+            if (rc >= 0 && ctxRef.value != null) {
+                renderContext = ctxRef.value
+                lib.mpv_render_context_set_update_callback(ctxRef.value, renderUpdateCallback, null)
+                true
+            } else {
+                destroyCurrentMpvHandleUnlocked(lib)
+                false
+            }
+        }.onFailure { e ->
+            lastDiagnostic = "init exception: ${e::class.simpleName}: ${e.message}"
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Enables native GPU (`vo=gpu` / `vo=gpu-next` + `wid`) surface support when running inside
+     * the Desktop UI with a translucent Compose OSD overlay host.
+     */
+    fun enableNativeWindowSupport(enabled: Boolean) {
+        val effective = enabled && hardwareProfile.supportsNativeGpuWindow
+        synchronized(mpvCoreLock) {
+            nativeHostSupported = effective
+            activeResolvedPlan = DesktopHardwareProbe.resolvePlan(
+                engineConfig,
+                hardwareProfile,
+                nativeHostEnabled = nativeHostSupported && !nativeGpuFailedRuntime
+            )
+            _wantNativeGpuHost.value = activeResolvedPlan.useNativeGpuWindow
+            // Free idle SW context when native GPU window mode is active so menus use zero video RAM.
+            if (activeResolvedPlan.useNativeGpuWindow && attachedWindowId == 0L && lastOpenUrl.isBlank()) {
+                destroyCurrentMpvHandleUnlocked(nativeLib)
+                lastDiagnostic = "nativeGPU ready (${activeResolvedPlan.compactSummary()})"
+            }
+        }
+    }
+
+    fun resolveCurrentPlan(): DesktopMpvResolvedPlan =
+        DesktopHardwareProbe.resolvePlan(
+            engineConfig,
+            hardwareProfile,
+            nativeHostEnabled = nativeHostSupported && !nativeGpuFailedRuntime
+        )
+
+    /**
+     * Attaches a displayable heavyweight AWT Canvas native handle (X11 Window ID on Linux, HWND on Windows)
+     * and initializes `libmpv` with true GPU zero-copy rendering (`vo=gpu` / `vo=gpu-next`).
+     * Automatically falls back to embedded SW mode if native GPU initialization fails.
+     */
+    fun attachNativeWindow(wid: Long): Boolean {
+        val lib = nativeLib ?: return false
+        if (wid <= 0L) return false
+        return synchronized(mpvCoreLock) {
+            if (attachedWindowId == wid && mpvHandle != null && _nativeGpuWindowActive.value) {
+                pendingNativeOpen?.let { pending ->
+                    pendingNativeOpen = null
+                    executeMpvOpenUnlocked(lib, mpvHandle!!, pending)
+                }
+                return@synchronized true
+            }
+            destroyCurrentMpvHandleUnlocked(lib)
+            val plan = DesktopHardwareProbe.resolvePlan(
+                engineConfig,
+                hardwareProfile,
+                nativeHostEnabled = nativeHostSupported && !nativeGpuFailedRuntime
+            )
+            activeResolvedPlan = plan
+            if (!plan.useNativeGpuWindow) {
+                val okSw = ensureSwHandleInitializedUnlocked(lib)
+                if (okSw) {
+                    pendingNativeOpen?.let { pending ->
+                        pendingNativeOpen = null
+                        executeMpvOpenUnlocked(lib, mpvHandle!!, pending)
+                    }
+                }
+                return@synchronized false
+            }
+
+            val okNative = runCatching {
+                NativeLocaleLib.ensureCNumLocale()
+                val handle = lib.mpv_create() ?: return@runCatching false
+                configureMpvOptionsBeforeInitUnlocked(lib, handle, plan, wid = wid)
+                val initRc = lib.mpv_initialize(handle)
+                if (initRc >= 0) {
+                    mpvHandle = handle
+                    attachedWindowId = wid
+                    _nativeGpuWindowActive.value = true
+                    lastDiagnostic = "nativeGPU initRc=$initRc wid=$wid (${plan.compactSummary()})"
+                    applyResizeModeUnlocked(lib, handle, videoResizeMode)
+                    true
+                } else {
+                    lastDiagnostic = "nativeGPU init failed (rc=$initRc), falling back to SW"
+                    lib.mpv_terminate_destroy(handle)
+                    false
+                }
+            }.onFailure { e ->
+                lastDiagnostic = "nativeGPU exception: ${e::class.simpleName}: ${e.message}"
+            }.getOrDefault(false)
+
+            if (okNative) {
+                pendingNativeOpen?.let { pending ->
+                    pendingNativeOpen = null
+                    executeMpvOpenUnlocked(lib, mpvHandle!!, pending)
+                }
+                true
+            } else {
+                attachedWindowId = 0L
+                nativeGpuFailedRuntime = true
+                _nativeGpuWindowActive.value = false
+                _wantNativeGpuHost.value = false
+                if (ensureSwHandleInitializedUnlocked(lib)) {
+                    pendingNativeOpen?.let { pending ->
+                        pendingNativeOpen = null
+                        executeMpvOpenUnlocked(lib, mpvHandle!!, pending)
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /**
+     * Synchronously destroys the native GPU `libmpv` instance BEFORE the AWT Canvas is removed from the hierarchy,
+     * preventing X11 `BadWindow` or Vulkan/D3D11 swapchain teardown errors.
+     */
+    fun detachNativeWindow(wid: Long = 0L) {
+        synchronized(mpvCoreLock) {
+            if (wid != 0L && attachedWindowId != 0L && attachedWindowId != wid) {
+                return
+            }
+            pendingNativeOpen = null
+            if (_nativeGpuWindowActive.value || attachedWindowId != 0L) {
+                destroyCurrentMpvHandleUnlocked(nativeLib)
+                attachedWindowId = 0L
+                lastDiagnostic = "nativeGPU detached"
+            }
+        }
+    }
+
     init {
         val lib = nativeLib
         if (lib != null) {
-            runCatching {
-                NativeLocaleLib.ensureCNumLocale()
-                val handle = lib.mpv_create()
-                if (handle != null) {
-                    // Configure embedded software render context options before mpv_initialize
-                    lib.mpv_set_option_string(handle, "vo", "libmpv")
-                    // Use multi-threaded CPU decoding directly into system RAM for MPV_RENDER_API_TYPE_SW
-                    lib.mpv_set_option_string(handle, "hwdec", "no")
-                    lib.mpv_set_option_string(handle, "vd-lavc-threads", "0")
-                    lib.mpv_set_option_string(handle, "vd-lavc-dr", "no")
-                    lib.mpv_set_option_string(handle, "sws-fast", "yes")
-                    lib.mpv_set_option_string(handle, "keep-open", "yes")
-                    lib.mpv_set_option_string(handle, "osd-level", "0")
-                    // Subtitles are rendered by Compose OSD via `sub-text`; disabling libass burn-in
-                    // avoids stalling MPV_RENDER_API_TYPE_SW on MKV files with embedded ASS/SRT tracks.
-                    lib.mpv_set_option_string(handle, "sub-visibility", "no")
-                    lib.mpv_set_option_string(handle, "sub-auto", "no")
-                    lib.mpv_set_option_string(handle, "cache", "yes")
-                    lib.mpv_set_option_string(handle, "demuxer-max-bytes", "64MiB")
-                    lib.mpv_set_option_string(handle, "demuxer-max-back-bytes", "16MiB")
-                    lib.mpv_set_option_string(handle, "demuxer-seekable-cache", "yes")
-                    lib.mpv_set_option_string(handle, "tls-verify", "yes")
-                    lib.mpv_set_option_string(handle, "network-timeout", "25")
-                    val osToken = System.getProperty("os.name").orEmpty().lowercase().let {
-                        when {
-                            it.contains("win") -> "Windows NT 10.0; Win64; x64"
-                            it.contains("mac") -> "Macintosh; Intel Mac OS X 14_0"
-                            else -> "X11; Linux x86_64"
-                        }
-                    }
-                    lib.mpv_set_option_string(
-                        handle,
-                        "user-agent",
-                        "Mozilla/5.0 ($osToken) ${page.kelp.KelpVersion.USER_AGENT_PRODUCT}"
-                    )
-
-                    val initRc = lib.mpv_initialize(handle)
-                    if (initRc >= 0) {
-                        mpvHandle = handle
-                        initRenderBuffers()
-
-                        val apiTypeMem = Memory(8L).apply {
-                            setString(0L, "sw", "ASCII")
-                        }
-                        val ptrSize = Native.POINTER_SIZE.toLong()
-                        val structStride = ptrSize * 2L
-                        val createParams = Memory(structStride * 2L).apply { clear() }
-                        writeRenderParam(createParams, 0, LibMpvNative.MPV_RENDER_PARAM_API_TYPE, apiTypeMem)
-                        writeRenderParam(createParams, 1, LibMpvNative.MPV_RENDER_PARAM_INVALID, null)
-
-                        val ctxRef = PointerByReference()
-                        val rc = lib.mpv_render_context_create(ctxRef, handle, createParams)
-                        lastDiagnostic = "initRc=$initRc, renderCtxCreateRc=$rc, ctx=${ctxRef.value != null}"
-                        if (rc >= 0 && ctxRef.value != null) {
-                            renderContext = ctxRef.value
-                            lib.mpv_render_context_set_update_callback(
-                                ctxRef.value,
-                                renderUpdateCallback,
-                                null
-                            )
-                        }
-                    } else {
-                        lastDiagnostic = "mpv_initialize failed: $initRc"
-                        lib.mpv_terminate_destroy(handle)
-                    }
-                } else {
-                    lastDiagnostic = "mpv_create returned null"
-                }
-            }.onFailure { e ->
-                lastDiagnostic = "init exception: ${e::class.simpleName}: ${e.message}"
+            synchronized(mpvCoreLock) {
+                ensureSwHandleInitializedUnlocked(lib)
             }
         }
     }
@@ -576,9 +829,16 @@ class LibMpvJnaBackend(
     }
 
     override fun applyEngineConfig(config: PlayerEngineConfig) {
+        val prevEncoding = engineConfig.subtitleEncoding
+        val prevVo = engineConfig.desktopVideoOutput
+        val prevApi = engineConfig.desktopGpuApi
         engineConfig = config
         autoFrameRateEnabled = config.autoFrameRateEnabled
         subtitleDelayMs = config.subtitleDelayMs.coerceIn(-5_000, 5_000)
+
+        if (prevVo != config.desktopVideoOutput || prevApi != config.desktopGpuApi) {
+            nativeGpuFailedRuntime = false
+        }
 
         val (targetW, targetH) = when (config.desktopRenderResolution.lowercase()) {
             "720p" -> 1280 to 720
@@ -586,22 +846,23 @@ class LibMpvJnaBackend(
             "2160p", "4k" -> 3840 to 2160
             else -> 1920 to 1080
         }
-        if (mpvHandle != null && (targetW != renderWidth || targetH != renderHeight)) {
+        if (renderContext != null && (targetW != renderWidth || targetH != renderHeight)) {
             initRenderBuffers(targetW, targetH)
-        } else if (mpvHandle == null) {
+        } else if (renderContext == null) {
             renderWidth = targetW
             renderHeight = targetH
         }
 
+        val plan = DesktopHardwareProbe.resolvePlan(
+            config,
+            hardwareProfile,
+            nativeHostEnabled = nativeHostSupported && !nativeGpuFailedRuntime
+        )
+        activeResolvedPlan = plan
+        _wantNativeGpuHost.value = plan.useNativeGpuWindow
+
         val lib = nativeLib
         if (lib != null) {
-            val (maxBytes, maxBackBytes, cacheSecs) = when (config.bufferProfile.lowercase()) {
-                "low" -> Triple("32MiB", "8MiB", "20")
-                "high" -> Triple("128MiB", "32MiB", "90")
-                "max" -> Triple("256MiB", "64MiB", "120")
-                else -> Triple("64MiB", "16MiB", "50")
-            }
-            val hwdecVal = if (config.decoderMode.equals("hw", ignoreCase = true)) "auto-copy" else "no"
             val deinterlaceVal = when (config.deinterlaceMode.lowercase()) {
                 "yes", "on" -> "yes"
                 "no", "off" -> "no"
@@ -613,14 +874,19 @@ class LibMpvJnaBackend(
             val afVal = if (config.audioLoudnessNormEnabled) "lavfi=[dynaudnorm=f=150:g=15]" else ""
             val alangVal = config.resolvedAudioLanguageCodes().joinToString(",")
             val slangVal = config.resolvedSubtitleLanguageCodes().joinToString(",")
+            val subCodepageVal = SubtitleCharsetDecoder.mpvSubCodepageOption(config.subtitleEncoding)
 
             synchronized(mpvCoreLock) {
                 val handle = mpvHandle
                 if (handle != null) {
-                    lib.mpv_set_property_string(handle, "hwdec", hwdecVal)
-                    lib.mpv_set_property_string(handle, "demuxer-max-bytes", maxBytes)
-                    lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", maxBackBytes)
-                    lib.mpv_set_property_string(handle, "cache-secs", cacheSecs)
+                    lib.mpv_set_property_string(handle, "hwdec", plan.hwdec)
+                    lib.mpv_set_property_string(handle, "demuxer-max-bytes", plan.demuxerMaxBytes)
+                    lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", plan.demuxerMaxBackBytes)
+                    lib.mpv_set_property_string(handle, "cache-secs", plan.cacheSecs)
+                    lib.mpv_set_property_string(handle, "hr-seek", plan.hrSeek)
+                    lib.mpv_set_property_string(handle, "hdr-compute-peak", if (plan.hdrComputePeak) "yes" else "no")
+                    lib.mpv_set_property_string(handle, "tone-mapping", plan.toneMapping)
+                    lib.mpv_set_property_string(handle, "audio-normalize-downmix", if (plan.audioNormalizeDownmix) "yes" else "no")
                     lib.mpv_set_property_string(handle, "network-timeout", config.networkTimeoutSec.coerceIn(10, 120).toString())
                     lib.mpv_set_property_string(handle, "deinterlace", deinterlaceVal)
                     lib.mpv_set_property_string(handle, "audio-channels", audioChannelsVal)
@@ -630,8 +896,12 @@ class LibMpvJnaBackend(
                     lib.mpv_set_property_string(handle, "alang", alangVal)
                     lib.mpv_set_property_string(handle, "slang", slangVal)
                     lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+                    lib.mpv_set_property_string(handle, "sub-codepage", subCodepageVal)
                     lib.mpv_set_property_string(handle, "tls-verify", if (config.allowInsecureTls) "no" else "yes")
                 }
+            }
+            if (prevEncoding != config.subtitleEncoding && lastOpenUrl.isNotBlank()) {
+                execMpvCommand("sub-reload")
             }
         }
         _state.value = _state.value.copy(subtitleDelayMs = subtitleDelayMs)
@@ -655,28 +925,37 @@ class LibMpvJnaBackend(
         _state.value = cur.copy(subtitleDelayMs = clamped, activeSubtitleText = activeCue)
     }
 
-    override fun getDiagnosticSummary(): String =
-        "$backendName  •  ${renderWidth}×$renderHeight  •  buffer=${engineConfig.bufferProfile}  •  $lastDiagnostic"
+    override fun getDiagnosticSummary(): String {
+        val plan = resolveCurrentPlan()
+        val liveVo = activeVoRuntime.takeIf { it.isNotBlank() }?.let { "vo=$it" }
+        val liveHw = activeHwdecRuntime.takeIf { it.isNotBlank() }?.let { "hwdec=$it" }
+        val livePart = listOfNotNull(liveVo, liveHw).joinToString(" • ").ifBlank { plan.compactSummary() }
+        return "$backendName  •  $livePart  •  ${hardwareProfile.gpuSummary}  •  buffer=${engineConfig.bufferProfile}"
+    }
+
+    private fun applyResizeModeUnlocked(lib: LibMpvNative, handle: Pointer, mode: Int) {
+        when (mode) {
+            1 -> { // Zoom / Crop
+                lib.mpv_set_property_string(handle, "panscan", "1.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "yes")
+            }
+            2 -> { // Fill / Stretch
+                lib.mpv_set_property_string(handle, "panscan", "0.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "no")
+            }
+            else -> { // Fit
+                lib.mpv_set_property_string(handle, "panscan", "0.0")
+                lib.mpv_set_property_string(handle, "keepaspect", "yes")
+            }
+        }
+    }
 
     fun setResizeMode(mode: Int) {
         videoResizeMode = mode
         val lib = nativeLib ?: return
         synchronized(mpvCoreLock) {
             val handle = mpvHandle ?: return
-            when (mode) {
-                1 -> { // Zoom / Crop
-                    lib.mpv_set_property_string(handle, "panscan", "1.0")
-                    lib.mpv_set_property_string(handle, "keepaspect", "yes")
-                }
-                2 -> { // Fill / Stretch
-                    lib.mpv_set_property_string(handle, "panscan", "0.0")
-                    lib.mpv_set_property_string(handle, "keepaspect", "no")
-                }
-                else -> { // Fit
-                    lib.mpv_set_property_string(handle, "panscan", "0.0")
-                    lib.mpv_set_property_string(handle, "keepaspect", "yes")
-                }
-            }
+            applyResizeModeUnlocked(lib, handle, mode)
         }
         frameUpdatePending.set(true)
     }
@@ -749,6 +1028,8 @@ class LibMpvJnaBackend(
                     lastLoadedTrackCount = -1
                     lastLoadedChapterCount = -1
                     liveReconnectAttempts = 0
+                    activeVoRuntime = ""
+                    activeHwdecRuntime = ""
                     synchronized(chapterStateLock) {
                         detectedVideoFrameRate = 0f
                         chaptersDirty = true
@@ -1008,6 +1289,16 @@ class LibMpvJnaBackend(
                     aCodec = readPropertyStringUnlocked(lib, handle, "audio-codec-name")?.takeIf { it.isNotBlank() }
                     aChannels = readPropertyStringUnlocked(lib, handle, "audio-params/channel-count")?.toIntOrNull()
                 }
+                if (activeVoRuntime.isBlank()) {
+                    readPropertyStringUnlocked(lib, handle, "current-vo")
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { activeVoRuntime = it }
+                }
+                if (activeHwdecRuntime.isBlank() && timePosSec != null) {
+                    readPropertyStringUnlocked(lib, handle, "hwdec-current")
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { activeHwdecRuntime = it }
+                }
                 pausedForCache = readPropertyStringUnlocked(lib, handle, "paused-for-cache") == "yes"
                 eofReached = readPropertyStringUnlocked(lib, handle, "eof-reached") == "yes"
                 if (needMpvSubText) {
@@ -1112,6 +1403,75 @@ class LibMpvJnaBackend(
         _state.value = current.copy(positionMs = nextPos)
     }
 
+    private fun executeMpvOpenUnlocked(
+        lib: LibMpvNative,
+        handle: Pointer,
+        req: PendingMpvOpen
+    ) {
+        val plan = activeResolvedPlan
+        if (req.headers.isNotEmpty()) {
+            val userAgent = req.headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            if (!userAgent.isNullOrBlank()) {
+                lib.mpv_set_property_string(handle, "user-agent", userAgent)
+            }
+            val otherHeaders = req.headers.entries.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
+            if (otherHeaders.isNotEmpty()) {
+                val joined = otherHeaders.joinToString(",") { "${it.key}: ${it.value}" }
+                lib.mpv_set_property_string(handle, "http-header-fields", joined)
+            } else {
+                lib.mpv_set_property_string(handle, "http-header-fields", "")
+            }
+        } else {
+            lib.mpv_set_property_string(handle, "http-header-fields", "")
+        }
+
+        val isHttpUrl = req.cleanUrl.startsWith("http://", ignoreCase = true) ||
+            req.cleanUrl.startsWith("https://", ignoreCase = true)
+
+        if (req.isLiveStream) {
+            lib.mpv_set_property_string(handle, "force-seekable", "no")
+            lib.mpv_set_property_string(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=4")
+            lib.mpv_set_property_string(handle, "demuxer-max-bytes", "24MiB")
+            lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", "8MiB")
+            lib.mpv_set_property_string(handle, "cache-secs", "10")
+            val liveDeinterlace = if (engineConfig.deinterlaceMode.equals("no", ignoreCase = true)) "no" else "auto"
+            lib.mpv_set_property_string(handle, "deinterlace", liveDeinterlace)
+            lib.mpv_set_property_string(handle, "start", "none")
+        } else {
+            lib.mpv_set_property_string(handle, "force-seekable", "yes")
+            lib.mpv_set_property_string(
+                handle,
+                "stream-lavf-o",
+                if (isHttpUrl) "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5" else ""
+            )
+            lib.mpv_set_property_string(handle, "demuxer-max-bytes", plan.demuxerMaxBytes)
+            lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", plan.demuxerMaxBackBytes)
+            lib.mpv_set_property_string(handle, "cache-secs", plan.cacheSecs)
+            lib.mpv_set_property_string(handle, "hr-seek", plan.hrSeek)
+            if (req.startPositionMs > 0L) {
+                lib.mpv_set_property_string(handle, "start", "${req.startPositionMs / 1000.0}")
+            } else {
+                lib.mpv_set_property_string(handle, "start", "none")
+            }
+        }
+        lib.mpv_set_property_string(handle, "speed", req.targetSpeed.toString())
+        lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
+        lib.mpv_set_property_string(
+            handle,
+            "sub-codepage",
+            SubtitleCharsetDecoder.mpvSubCodepageOption(engineConfig.subtitleEncoding)
+        )
+        lib.mpv_set_property_string(handle, "vid", "auto")
+        lib.mpv_set_property_string(handle, "aid", "auto")
+        lib.mpv_set_property_string(handle, "sid", if (req.subsOffByDefault) "no" else "auto")
+        lib.mpv_set_property_string(handle, "pause", "no")
+        lib.mpv_command(handle, StringArray(arrayOf("loadfile", req.cleanUrl, "replace")))
+        for (sub in req.externalSubtitles) {
+            lib.mpv_command(handle, StringArray(arrayOf("sub-add", sub.url, if (req.subsOffByDefault) "cached" else "auto")))
+        }
+        frameUpdatePending.set(true)
+    }
+
     override suspend fun open(
         url: String,
         headers: Map<String, String>,
@@ -1124,12 +1484,14 @@ class LibMpvJnaBackend(
         isTvEpisodeMode = isTvEpisode
         isLiveStreamMode = isLiveStream
         liveReconnectAttempts = 0
+        activeVoRuntime = ""
+        activeHwdecRuntime = ""
         loadedCues = emptyList()
         synchronized(chapterStateLock) {
             externalChapters = if (isLiveStream) emptyList() else chapters
             containerChapters = emptyList()
             detectedVideoFrameRate = 0f
-            hasRealDuration = (!isLiveStream && (mpvHandle == null || nativeLib == null))
+            hasRealDuration = (!isLiveStream && nativeLib == null)
             lastResolvedDurationSec = -1.0
             lastResolvedFps = -1f
             chaptersDirty = true
@@ -1154,7 +1516,7 @@ class LibMpvJnaBackend(
             return
         }
 
-        if ((nativeLib == null || mpvHandle == null) && !allowHeadlessFallback) {
+        if (nativeLib == null && !allowHeadlessFallback) {
             val osName = System.getProperty("os.name").orEmpty().lowercase()
             val installHint = if (osName.contains("win")) {
                 page.kelp.core.i18n.KelpI18n.current.playerErrMissingLibmpvWindows
@@ -1172,7 +1534,7 @@ class LibMpvJnaBackend(
             return
         }
 
-        val headlessFallbackAudio = if (mpvHandle == null || nativeLib == null) {
+        val headlessFallbackAudio = if (nativeLib == null) {
             listOf(
                 AudioTrackInfo(0, "aid_1", page.kelp.core.i18n.KelpI18n.current.playerOriginalAudioTrack, "cs", "eac3", 6),
                 AudioTrackInfo(1, "aid_2", "English Audio Track", "en", "ac3", 6)
@@ -1197,76 +1559,19 @@ class LibMpvJnaBackend(
         val subsOffByDefault = engineConfig.preferredSubtitleLanguage.equals("off", ignoreCase = true)
         setResizeMode(mapResizeModeSetting(engineConfig.defaultResizeMode))
 
-        val lib = nativeLib
-        var openedNative = false
-        if (lib != null) {
-            synchronized(mpvCoreLock) {
-                val handle = mpvHandle
-                if (handle != null) {
-                    openedNative = true
-                    if (headers.isNotEmpty()) {
-                        val userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                        if (!userAgent.isNullOrBlank()) {
-                            lib.mpv_set_property_string(handle, "user-agent", userAgent)
-                        }
-                        val otherHeaders = headers.entries.filterNot { it.key.equals("User-Agent", ignoreCase = true) }
-                        if (otherHeaders.isNotEmpty()) {
-                            val joined = otherHeaders.joinToString(",") { "${it.key}: ${it.value}" }
-                            lib.mpv_set_property_string(handle, "http-header-fields", joined)
-                        } else {
-                            lib.mpv_set_property_string(handle, "http-header-fields", "")
-                        }
-                    } else {
-                        lib.mpv_set_property_string(handle, "http-header-fields", "")
-                    }
-
-                    if (isLiveStream) {
-                        lib.mpv_set_property_string(handle, "force-seekable", "no")
-                        lib.mpv_set_property_string(handle, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_delay_max=4")
-                        lib.mpv_set_property_string(handle, "demuxer-max-bytes", "24MiB")
-                        lib.mpv_set_property_string(handle, "demuxer-max-back-bytes", "8MiB")
-                        lib.mpv_set_property_string(handle, "cache-secs", "10")
-                        val liveDeinterlace = if (engineConfig.deinterlaceMode.equals("no", ignoreCase = true)) "no" else "auto"
-                        lib.mpv_set_property_string(handle, "deinterlace", liveDeinterlace)
-                        lib.mpv_set_property_string(handle, "start", "none")
-                    } else {
-                        lib.mpv_set_property_string(handle, "force-seekable", "yes")
-                        lib.mpv_set_property_string(handle, "stream-lavf-o", "")
-                        if (startPositionMs > 0L) {
-                            lib.mpv_set_property_string(handle, "start", "${startPositionMs / 1000.0}")
-                        } else {
-                            lib.mpv_set_property_string(handle, "start", "none")
-                        }
-                    }
-                    lib.mpv_set_property_string(handle, "speed", targetSpeed.toString())
-                    lib.mpv_set_property_string(handle, "sub-delay", "${subtitleDelayMs / 1000.0}")
-                    lib.mpv_set_property_string(handle, "vid", "auto")
-                    lib.mpv_set_property_string(handle, "aid", "auto")
-                    lib.mpv_set_property_string(handle, "sid", if (subsOffByDefault) "no" else "auto")
-                    lib.mpv_set_property_string(handle, "pause", "no")
-                    lib.mpv_command(handle, StringArray(arrayOf("loadfile", cleanUrl, "replace")))
-                    for (sub in externalSubtitles) {
-                        lib.mpv_command(handle, StringArray(arrayOf("sub-add", sub.url, if (subsOffByDefault) "cached" else "auto")))
-                    }
-                }
-            }
-            if (openedNative) {
-                frameUpdatePending.set(true)
-            }
-        }
-
         val initialIntro = if (isLiveStream) null else ChapterDetector.findActiveIntroChapter(
             chapters = chapters,
             currentPositionSeconds = startPositionMs / 1000.0,
             isTvEpisode = isTvEpisode
         )
+        val lib = nativeLib
 
         _state.value = PlayerState(
             isPlaying = true,
-            isBuffering = openedNative,
+            isBuffering = lib != null,
             isCompleted = false,
             positionMs = if (isLiveStream) 0L else startPositionMs,
-            durationMs = if (isLiveStream) 0L else if (openedNative) 0L else 3_600_000L,
+            durationMs = if (isLiveStream) 0L else if (lib != null) 0L else 3_600_000L,
             audioTracks = headlessFallbackAudio,
             subtitleTracks = mappedSubs,
             selectedAudioIndex = 0,
@@ -1282,6 +1587,60 @@ class LibMpvJnaBackend(
             volumePercent = currentVolumePercent,
             isMuted = currentMuted
         )
+
+        if (lib != null) {
+            val req = PendingMpvOpen(
+                cleanUrl = cleanUrl,
+                headers = headers,
+                startPositionMs = startPositionMs,
+                externalSubtitles = externalSubtitles,
+                isLiveStream = isLiveStream,
+                targetSpeed = targetSpeed,
+                subsOffByDefault = subsOffByDefault
+            )
+            var queuedForNativeWindow = false
+            synchronized(mpvCoreLock) {
+                val plan = resolveCurrentPlan()
+                activeResolvedPlan = plan
+                _wantNativeGpuHost.value = plan.useNativeGpuWindow
+                if (plan.useNativeGpuWindow) {
+                    val activeHandle = mpvHandle
+                    if (attachedWindowId > 0L && activeHandle != null && _nativeGpuWindowActive.value) {
+                        pendingNativeOpen = null
+                        executeMpvOpenUnlocked(lib, activeHandle, req)
+                    } else {
+                        pendingNativeOpen = req
+                        queuedForNativeWindow = true
+                    }
+                } else {
+                    pendingNativeOpen = null
+                    if (ensureSwHandleInitializedUnlocked(lib)) {
+                        mpvHandle?.let { executeMpvOpenUnlocked(lib, it, req) }
+                    }
+                }
+            }
+
+            if (queuedForNativeWindow) {
+                // Wait briefly for DesktopGpuPlayerHost's SwingPanel Canvas to become displayable and attach its wid.
+                val deadline = System.currentTimeMillis() + 2000L
+                while (System.currentTimeMillis() < deadline && pendingNativeOpen === req && lastOpenUrl == cleanUrl) {
+                    delay(20L)
+                }
+                if (pendingNativeOpen === req && lastOpenUrl == cleanUrl) {
+                    synchronized(mpvCoreLock) {
+                        if (pendingNativeOpen === req && lastOpenUrl == cleanUrl) {
+                            pendingNativeOpen = null
+                            nativeGpuFailedRuntime = true
+                            _wantNativeGpuHost.value = false
+                            lastDiagnostic = "nativeGPU wid attach timed out, falling back to SW"
+                            if (ensureSwHandleInitializedUnlocked(lib)) {
+                                mpvHandle?.let { executeMpvOpenUnlocked(lib, it, req) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun setVolume(percent: Int) {
@@ -1332,12 +1691,15 @@ class LibMpvJnaBackend(
     }
 
     override fun stop() {
+        pendingNativeOpen = null
         frameUpdatePending.set(false)
         execMpvCommand("stop")
         isLiveStreamMode = false
         lastOpenUrl = ""
         lastOpenHeaders = emptyMap()
         liveReconnectAttempts = 0
+        activeVoRuntime = ""
+        activeHwdecRuntime = ""
         loadedCues = emptyList()
         externalSubTracks = emptyList()
         synchronized(chapterStateLock) {
@@ -1486,23 +1848,19 @@ class LibMpvJnaBackend(
 
     override fun release() {
         val lib = nativeLib
+        pendingNativeOpen = null
         frameUpdatePending.set(false)
         _videoFrame.value = null
+        synchronized(mpvCoreLock) {
+            destroyCurrentMpvHandleUnlocked(lib)
+            attachedWindowId = 0L
+        }
         synchronized(renderLock) {
-            renderContext?.let { ctx ->
-                lib?.mpv_render_context_set_update_callback(ctx, null, null)
-                lib?.mpv_render_context_free(ctx)
-            }
-            renderContext = null
             composeFrameBitmaps = null
             skiaFrameBitmaps?.forEach { bmp ->
                 runCatching { bmp.close() }
             }
             skiaFrameBitmaps = null
-        }
-        synchronized(mpvCoreLock) {
-            mpvHandle?.let { lib?.mpv_terminate_destroy(it) }
-            mpvHandle = null
         }
         _state.value = PlayerState()
     }
@@ -1516,16 +1874,29 @@ actual fun PlatformVideoSurface(
     modifier: Modifier
 ) {
     val mpvBackend = backend as? LibMpvJnaBackend
-    val videoFrame = if (mpvBackend != null) {
+    val isNativeGpuActive = if (mpvBackend != null) {
+        val active by mpvBackend.nativeGpuWindowActive.collectAsState()
+        active
+    } else {
+        false
+    }
+    val wantNativeGpu = if (mpvBackend != null) {
+        val want by mpvBackend.wantNativeGpuHost.collectAsState()
+        want
+    } else {
+        false
+    }
+    val useTransparentSurface = isNativeGpuActive || wantNativeGpu
+    val videoFrame = if (mpvBackend != null && !useTransparentSurface) {
         val frame by mpvBackend.videoFrame.collectAsState()
         frame
     } else {
         null
     }
 
-    // Dedicated high-priority render loop (~60 FPS) isolated from property polling
-    LaunchedEffect(mpvBackend) {
-        if (mpvBackend == null) return@LaunchedEffect
+    // Dedicated SW render loop (~60 FPS) ONLY when running in embedded SW fallback mode
+    LaunchedEffect(mpvBackend, useTransparentSurface) {
+        if (mpvBackend == null || useTransparentSurface) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             while (isActive) {
                 mpvBackend.renderFrameIfNeeded()
@@ -1534,7 +1905,7 @@ actual fun PlatformVideoSurface(
         }
     }
 
-    // Separate property & track polling loop (300ms)
+    // Property, subtitle, chapter & live-diagnostic polling loop (300ms) for both Native GPU and SW modes
     LaunchedEffect(mpvBackend) {
         if (mpvBackend == null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
@@ -1558,10 +1929,10 @@ actual fun PlatformVideoSurface(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(if (useTransparentSurface) Color.Transparent else Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        if (videoFrame != null) {
+        if (!useTransparentSurface && videoFrame != null) {
             Image(
                 bitmap = videoFrame,
                 contentDescription = null,
@@ -1570,7 +1941,12 @@ actual fun PlatformVideoSurface(
             )
         } else {
             val state by backend.state.collectAsState()
-            if (state.isBuffering || state.isPlaying) {
+            val showLoading = if (useTransparentSurface) {
+                state.isBuffering && state.positionMs == 0L && state.streamVideoWidth == 0
+            } else {
+                state.isBuffering || state.isPlaying
+            }
+            if (showLoading) {
                 Text(
                     text = page.kelp.core.i18n.LocalKelpStrings.current.playerLoadingVideo,
                     color = Color(0xFF6E6E6E),

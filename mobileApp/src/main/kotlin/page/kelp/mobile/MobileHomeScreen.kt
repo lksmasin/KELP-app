@@ -531,11 +531,12 @@ private fun MobileUpNextCard(
                 .background(MobilePalette.Surface)
                 .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
         ) {
+            val hasRealBackdrop = !item.backdropUrl.isNullOrBlank() && item.backdropUrl != item.posterUrl
             KelpAsyncImage(
-                url = item.backdropUrl ?: item.posterUrl,
+                url = if (hasRealBackdrop) item.backdropUrl else item.posterUrl,
                 contentDescription = item.title,
                 httpClient = httpClient,
-                contentScale = ContentScale.Crop,
+                contentScale = if (hasRealBackdrop) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
             Box(

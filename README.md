@@ -1,6 +1,6 @@
 # KELP 7 Beta
 
-**K**elp **E**ntertains **L**azy **P**eople (`v7.0.0-beta.2`) — moderní, neutrální open-source mediální centrum postavené na **Kotlin Multiplatform** a **Compose Multiplatform** pro **Android TV**, **Android telefony a tablety**, **Linux** a **Windows**.
+**K**elp **E**ntertains **L**azy **P**eople (`v7.0.0-beta.3`) — moderní, neutrální open-source mediální centrum postavené na **Kotlin Multiplatform** a **Compose Multiplatform** pro **Android TV**, **Android telefony a tablety**, **Linux** a **Windows**.
 
 Nová generace **KELP 7** (přímý nástupce původní generace KELP 6) spojuje minimalistický vysokokontrastní monochromatický vzhled navržený pro 10-foot ovládání ovladačem (D-pad) na TV, nativní dotykové Material 3 rozhraní na telefonech a tabletech i plnohodnotné ovládání myší, dotykem a klávesnicí na desktopu.
 
@@ -51,11 +51,11 @@ Nová generace **KELP 7** (přímý nástupce původní generace KELP 6) spojuje
 - **Linux runtime pro přehrávání videa:** nainstalovaný `libmpv` (`sudo dnf install mpv-libs` na Fedoře nebo `sudo apt install libmpv2` na Debianu/Ubuntu)
 - **Windows runtime pro přehrávání videa:** knihovna `libmpv-2.dll` (CI release buildy ji automaticky přibalují do MSI instalátoru i portable ZIPu; při lokálním běhu z zdrojového kódu ji umístěte do `PATH` nebo `desktopApp/packaging/runtime-resources/windows/libmpv-2.dll`)
 
-### Verzování (`7.0.0-beta.2`)
+### Verzování (`7.0.0-beta.3`)
 Jediným zdrojem pravdy pro verzi je [`gradle.properties`](gradle.properties) a [`shared/src/commonMain/kotlin/page/kelp/KelpVersion.kt`](shared/src/commonMain/kotlin/page/kelp/KelpVersion.kt):
-- `kelpVersionName=7.0.0-beta.2`
+- `kelpVersionName=7.0.0-beta.3`
 - `kelpDesktopPackageVersion=7.0.0` (číselný formát `X.Y.Z` vyžadovaný nástrojem `jpackage` pro MSI/DEB/RPM)
-- `kelpVersionCode=7001` → Android Mobile `70011`, Android TV `70012` (sdílený Google Play listing `page.kelp`, plynulý in-place update přes předchozí KELP 6 s `versionCode = 9`)
+- `kelpVersionCode=7002` → Android Mobile `70021`, Android TV `70022` (sdílený Google Play listing `page.kelp`, plynulý in-place update přes předchozí KELP 6 s `versionCode = 9`)
 
 ### Příkazy Gradle
 

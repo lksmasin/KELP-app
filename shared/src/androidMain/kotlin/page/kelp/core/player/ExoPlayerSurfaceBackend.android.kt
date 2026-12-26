@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
@@ -30,6 +31,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -42,8 +44,13 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.metadata.Chapter
 import androidx.media3.extractor.metadata.id3.ChapterFrame
+import androidx.media3.extractor.text.CuesWithTiming
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.Subtitle
+import androidx.media3.extractor.text.SubtitleParser as Media3SubtitleParser
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlin.math.abs
@@ -121,6 +128,7 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
             prev.decoderMode != config.decoderMode ||
             prev.tunnelingEnabled != config.tunnelingEnabled ||
             prev.audioPassthroughEnabled != config.audioPassthroughEnabled
+        val encodingChanged = prev.subtitleEncoding != config.subtitleEncoding
 
         runOnMain {
             val player = exoPlayer
@@ -131,6 +139,14 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                     player.stop()
                     player.release()
                     exoPlayer = null
+                } else if (encodingChanged && lastOpenUrl.isNotBlank() && !isLiveStreamMode) {
+                    val resumePos = player.currentPosition.coerceAtLeast(_state.value.positionMs)
+                    prepareAndPlayOnMain(
+                        url = lastOpenUrl,
+                        headers = lastOpenHeaders,
+                        startPositionMs = resumePos,
+                        validExternalSubs = lastOpenSubs
+                    )
                 } else {
                     applyTrackSelectionPreferences(player)
                     applyLoudnessNormalization(player)
@@ -566,7 +582,11 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
                 mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs)
             }
 
-            val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+            val subtitleParserFactory = TranscodingSubtitleParserFactory { engineConfig.subtitleEncoding }
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setSubtitleParserFactory(subtitleParserFactory)
+
+            val mediaSource = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory, subtitleParserFactory)
                 .createMediaSource(mediaItemBuilder.build())
 
             attachedPlayerView?.player = player
@@ -1172,6 +1192,76 @@ class ExoPlayerSurfaceBackend : MediaPlayerBackend {
 }
 
 actual fun createPlatformPlayerBackend(): MediaPlayerBackend = ExoPlayerSurfaceBackend()
+
+@OptIn(UnstableApi::class)
+private class TranscodingSubtitleParserFactory(
+    private val encodingModeProvider: () -> String
+) : Media3SubtitleParser.Factory {
+    private val delegate = DefaultSubtitleParserFactory()
+
+    private fun isTextSubtitleMime(mimeType: String?): Boolean = when (mimeType) {
+        MimeTypes.APPLICATION_SUBRIP,
+        MimeTypes.TEXT_SSA,
+        MimeTypes.TEXT_VTT,
+        MimeTypes.APPLICATION_TTML,
+        MimeTypes.APPLICATION_TX3G,
+        MimeTypes.APPLICATION_MP4VTT -> true
+        else -> false
+    }
+
+    override fun supportsFormat(format: Format): Boolean = delegate.supportsFormat(format)
+
+    override fun getCueReplacementBehavior(format: Format): Int = delegate.getCueReplacementBehavior(format)
+
+    override fun create(format: Format): Media3SubtitleParser {
+        if (!isTextSubtitleMime(format.sampleMimeType)) {
+            return delegate.create(format)
+        }
+        val effectiveFormat = if (format.initializationData.isNotEmpty() && format.sampleMimeType == MimeTypes.TEXT_SSA) {
+            val mode = encodingModeProvider()
+            val transcodedInit = format.initializationData.map { chunk ->
+                SubtitleCharsetDecoder.transcodeToUtf8Bytes(chunk, mode = mode)
+            }
+            format.buildUpon().setInitializationData(transcodedInit).build()
+        } else {
+            format
+        }
+        val inner = delegate.create(effectiveFormat)
+        return object : Media3SubtitleParser {
+            override fun parse(
+                data: ByteArray,
+                offset: Int,
+                length: Int,
+                outputOptions: Media3SubtitleParser.OutputOptions,
+                output: Consumer<CuesWithTiming>
+            ) {
+                val utf8 = SubtitleCharsetDecoder.transcodeToUtf8Bytes(
+                    bytes = data,
+                    offset = offset,
+                    length = length,
+                    mode = encodingModeProvider()
+                )
+                inner.parse(utf8, 0, utf8.size, outputOptions, output)
+            }
+
+            override fun parseToLegacySubtitle(data: ByteArray, offset: Int, length: Int): Subtitle {
+                val utf8 = SubtitleCharsetDecoder.transcodeToUtf8Bytes(
+                    bytes = data,
+                    offset = offset,
+                    length = length,
+                    mode = encodingModeProvider()
+                )
+                return inner.parseToLegacySubtitle(utf8, 0, utf8.size)
+            }
+
+            override fun reset() {
+                inner.reset()
+            }
+
+            override fun getCueReplacementBehavior(): Int = inner.cueReplacementBehavior
+        }
+    }
+}
 
 @OptIn(UnstableApi::class)
 @Composable

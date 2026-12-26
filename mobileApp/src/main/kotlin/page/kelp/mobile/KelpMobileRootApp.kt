@@ -462,7 +462,7 @@ fun KelpMobileRootApp(
                                     .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
                                     .clickable {
                                         controller.dismissUpdateBanner()
-                                        openParentalProtected { settingsPage = MobileSettingsPage.APP }
+                                        openParentalProtected { settingsPage = MobileSettingsPage.SYSTEM }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,

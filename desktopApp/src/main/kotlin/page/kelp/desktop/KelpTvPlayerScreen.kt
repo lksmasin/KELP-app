@@ -144,7 +144,15 @@ fun TvPlayerScreen(
     onToggleFullscreen: () -> Unit = {}
 ) {
     val s = kelpStrings()
-    val playerState by controller.playerBackend.state.collectAsState()
+    val rawPlayerState by controller.playerBackend.state.collectAsState()
+    val p2pState by controller.p2pSessionState.collectAsState()
+    val p2pError by controller.p2pStartupError.collectAsState()
+    val playerState = remember(rawPlayerState, p2pState, p2pError) {
+        rawPlayerState.copy(
+            errorMessage = p2pError ?: rawPlayerState.errorMessage,
+            isBuffering = rawPlayerState.isBuffering || p2pState.isConnecting
+        )
+    }
     val settings by controller.appSettings.collectAsState()
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detail by controller.detailState.collectAsState()
@@ -363,17 +371,7 @@ fun TvPlayerScreen(
         }
     }
 
-    // OLED protection: escalate a long-paused player into the ambient menu slideshow
-    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
-        menuScreensaverMinutes = settings.menuScreensaverMinutes,
-        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
-    )
-    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
-        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
-            delay(longPauseEscalationSec * 1_000L)
-            onEscalatePauseToScreensaver()
-        }
-    }
+    // Menu screensaver runs exclusively in menus and never escalates from playback pause.
 
     LaunchedEffect(isGlobalScreensaverActive) {
         if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {
@@ -536,10 +534,11 @@ fun TvPlayerScreen(
         List(bottomControls.size) { FocusRequester() }
     }
 
+    val isGpuOverlay = LocalDesktopGpuOverlayActive.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(if (isGpuOverlay) Color.Transparent else Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Move) { pointerEvent ->
@@ -860,12 +859,30 @@ fun TvPlayerScreen(
                 }
             }
         } else if (playerState.isBuffering) {
-            Box(
-                modifier = Modifier.align(Alignment.Center)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = if (p2pState.isActive) 0.78f else 0f))
+                    .then(
+                        if (p2pState.isActive) Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                        else Modifier
+                    )
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                val p2pPercent = (p2pState.bufferProgress * 100f).toInt().coerceIn(0, 100)
+                val primaryText = when {
+                    p2pState.isActive && !p2pState.statusMessage.isNullOrBlank() && p2pState.peers == 0 ->
+                        p2pState.statusMessage!!
+                    p2pState.isActive ->
+                        s.p2pBufferingHud(p2pPercent, p2pState.peers, p2pState.formattedSpeed())
+                    else -> s.playerLoadingStream
+                }
                 Text(
-                    text = s.playerLoadingStream,
-                    color = Color.White.copy(alpha = 0.85f),
+                    text = primaryText,
+                    color = Color.White.copy(alpha = 0.92f),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -1633,6 +1650,7 @@ fun TvPlayerScreen(
                 resizeMode,
                 resizeModeLabel,
                 settings.autoFrameRateEnabled,
+                settings.subtitleEncoding,
                 playerState.playbackSpeed,
                 playerState.subtitleDelayMs,
                 chapters,
@@ -1687,6 +1705,25 @@ fun TvPlayerScreen(
                                     )
                                 )
                             }
+                            val encModes = listOf(
+                                "auto" to s.settingsSubEncodingAuto,
+                                "utf-8" to s.settingsSubEncodingUtf8,
+                                "windows-1250" to s.settingsSubEncodingCp1250,
+                                "iso-8859-2" to s.settingsSubEncodingIso2
+                            )
+                            val curEncIdx = encModes.indexOfFirst { it.first.equals(settings.subtitleEncoding, ignoreCase = true) }.coerceAtLeast(0)
+                            add(
+                                TvPlayerModalEntry(
+                                    id = "sub_encoding",
+                                    title = s.playerSubEncodingTitle(encModes[curEncIdx].second),
+                                    subtitle = s.playerSubEncodingDesc,
+                                    selected = curEncIdx != 0,
+                                    onSelect = {
+                                        val nextMode = encModes[(curEncIdx + 1) % encModes.size].first
+                                        controller.updateSettings { it.copy(subtitleEncoding = nextMode) }
+                                    }
+                                )
+                            )
                         }
                     }
                     TvPlayerModal.EPISODES -> {

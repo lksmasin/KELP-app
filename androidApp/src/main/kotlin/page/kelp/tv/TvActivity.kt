@@ -53,7 +53,16 @@ class TvActivity : ComponentActivity() {
                     controller.dispose()
                 }
             }
-            KelpTvRootApp(controller = controller)
+            KelpTvRootApp(
+                controller = controller,
+                onExitApp = {
+                    if (controller.activeStream.value != null && controller.activeLiveSession.value == null) {
+                        controller.saveCurrentPlaybackProgress(periodic = false)
+                    }
+                    controller.dispose()
+                    finishAffinity()
+                }
+            )
         }
     }
 

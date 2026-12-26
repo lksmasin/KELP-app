@@ -804,8 +804,11 @@ class OfflineDownloadManager(
                         headers.forEach { (k, v) -> header(k, v) }
                     }
                     if (resp.status.isSuccess()) {
-                        val bytes = resp.readRawBytes()
-                        bytes.isNotEmpty() && writeBytesFile(subPath, bytes)
+                        val rawBytes = resp.readRawBytes()
+                        if (rawBytes.isNotEmpty()) {
+                            val utf8Bytes = page.kelp.core.player.SubtitleCharsetDecoder.transcodeToUtf8Bytes(rawBytes)
+                            writeBytesFile(subPath, utf8Bytes)
+                        } else false
                     } else false
                 }.getOrDefault(false)
                 if (ok) {

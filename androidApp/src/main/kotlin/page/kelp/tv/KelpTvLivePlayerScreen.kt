@@ -232,16 +232,7 @@ fun TvLivePlayerScreen(
         }
     }
 
-    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
-        menuScreensaverMinutes = settings.menuScreensaverMinutes,
-        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
-    )
-    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
-        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
-            delay(longPauseEscalationSec * 1_000L)
-            onEscalatePauseToScreensaver()
-        }
-    }
+    // Menu screensaver runs exclusively in menus and never escalates from playback pause.
 
     LaunchedEffect(isGlobalScreensaverActive) {
         if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {

@@ -95,10 +95,27 @@ data class TvShow(
     val videos: List<VideoClip> = emptyList(),
     val seasons: List<TvSeason> = emptyList(),
     val externalIds: MediaExternalIds? = null,
-    val cast: List<CastMember> = emptyList()
+    val cast: List<CastMember> = emptyList(),
+    val status: String = "",
+    val lastEpisodeToAir: TvEpisodeAirSummary? = null,
+    val nextEpisodeToAir: TvEpisodeAirSummary? = null
 ) {
     val firstAirYear: String
         get() = firstAirDate?.takeIf { it.length >= 4 }?.substring(0, 4).orEmpty()
+
+    fun toSeriesProgressInfo(fetchedAtEpochMs: Long = 0L): SeriesProgressInfo {
+        val summary = toSummary()
+        return SeriesProgressInfo(
+            tmdbId = id,
+            status = status,
+            seasons = seasons.filter { it.seasonNumber > 0 },
+            lastEpisodeToAir = lastEpisodeToAir,
+            nextEpisodeToAir = nextEpisodeToAir,
+            backdropUrl = summary.backdropUrl,
+            posterUrl = summary.posterUrl,
+            fetchedAtEpochMs = fetchedAtEpochMs
+        )
+    }
 
     fun toSummary(imageBaseUrl: String = "https://image.tmdb.org/t/p/w500"): MediaSummary =
         MediaSummary(

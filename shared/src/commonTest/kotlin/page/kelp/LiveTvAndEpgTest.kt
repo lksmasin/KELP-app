@@ -301,4 +301,28 @@ class LiveTvAndEpgTest {
             controller.dispose()
         }
     }
+
+    @Test
+    fun testXtreamShortEpgDatetimeFallbackAndExtendedNormalization() {
+        assertEquals("nova", XmlTvParser.normalizeChannelKey("CZ/SK: Nova (HD) [50fps] VIP"))
+        assertEquals("jojplus", XmlTvParser.normalizeChannelKey("SK - JOJ + [FHD] RAW"))
+
+        val shortJsonWithoutUnix = """
+            {
+              "epg_listings": [
+                {
+                  "title": "VGVzdCBwcm9ncmFt",
+                  "description": "UG9waXM=",
+                  "start": "2026-05-01 20:00:00",
+                  "end": "2026-05-01 21:30:00"
+                }
+              ]
+            }
+        """.trimIndent()
+        val progs = XtreamCodesParser.parseShortEpgJson(shortJsonWithoutUnix, "nova")
+        assertEquals(1, progs.size)
+        assertEquals("Test program", progs.first().title)
+        assertEquals("Popis", progs.first().description)
+        assertEquals(5400L, progs.first().stopEpochSeconds - progs.first().startEpochSeconds)
+    }
 }

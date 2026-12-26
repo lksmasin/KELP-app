@@ -915,6 +915,11 @@ fun MobileLiveTvScreen(
                                     onClick = { xtreamFormatInput = "m3u8" }
                                 )
                             }
+                            MobileTextFieldBox(
+                                value = epgUrlInput,
+                                onValueChange = { epgUrlInput = it },
+                                placeholder = s.liveTvXtreamEpgOverrideTitle
+                            )
                         }
                         MobileTextFieldBox(
                             value = uaInput,
@@ -981,6 +986,7 @@ fun MobileLiveTvScreen(
                                                         username = userInput,
                                                         password = passInput,
                                                         xtreamOutputFormat = xtreamFormatInput,
+                                                        epgUrlOverride = epgUrlInput.takeIf { it.isNotBlank() },
                                                         epgShiftMinutes = shiftInput,
                                                         userAgent = uaInput.takeIf { it.isNotBlank() }
                                                     )
@@ -992,6 +998,7 @@ fun MobileLiveTvScreen(
                                                     username = userInput,
                                                     password = passInput,
                                                     outputFormat = xtreamFormatInput,
+                                                    epgUrlOverride = epgUrlInput.takeIf { it.isNotBlank() },
                                                     epgShiftMinutes = shiftInput,
                                                     userAgent = uaInput.takeIf { it.isNotBlank() }
                                                 )

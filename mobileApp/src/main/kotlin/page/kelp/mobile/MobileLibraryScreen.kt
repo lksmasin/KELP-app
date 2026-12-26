@@ -347,7 +347,7 @@ fun MobileLibraryScreen(
                                 title = up.title,
                                 type = mediaType,
                                 posterUrl = up.posterUrl,
-                                backdropUrl = up.backdropUrl ?: up.posterUrl
+                                backdropUrl = up.backdropUrl?.takeIf { it.isNotBlank() && it != up.posterUrl }
                             )
                             val epBadge = if (up.type == WatchedType.EPISODE && up.seasonNumber != null && up.episodeNumber != null) {
                                 "S${up.seasonNumber}:E${up.episodeNumber}"
@@ -425,7 +425,7 @@ fun MobileLibraryScreen(
                                 title = if (isEp) (w.showTitle ?: w.title) else w.title,
                                 type = if (isEp) MediaType.SERIES else MediaType.MOVIE,
                                 posterUrl = w.posterPath,
-                                backdropUrl = w.posterPath
+                                backdropUrl = w.backdropPath?.takeIf { it.isNotBlank() && it != w.posterPath }
                             )
                             w to summary
                         }

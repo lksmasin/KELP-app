@@ -348,6 +348,7 @@ fun TvLiveTvScreen(
                                     username = draftUsername,
                                     password = draftPassword,
                                     xtreamOutputFormat = draftXtreamFormat,
+                                    epgUrlOverride = draftEpgUrl.takeIf { it.isNotBlank() },
                                     epgShiftMinutes = draftShiftMinutes,
                                     userAgent = draftUserAgent.takeIf { it.isNotBlank() }
                                 )
@@ -359,6 +360,7 @@ fun TvLiveTvScreen(
                                 username = draftUsername,
                                 password = draftPassword,
                                 outputFormat = draftXtreamFormat,
+                                epgUrlOverride = draftEpgUrl.takeIf { it.isNotBlank() },
                                 epgShiftMinutes = draftShiftMinutes,
                                 userAgent = draftUserAgent.takeIf { it.isNotBlank() }
                             )
@@ -453,35 +455,26 @@ fun TvLiveTvScreen(
                 .padding(start = 52.dp, end = 52.dp, top = 6.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Bar: Group pills + Search + View Mode Toggle + Sources + Refresh
+            // Top Bar: View Mode Toggle + Search + Sources + Refresh FIRST (matching Mobile), then Group pills
             LazyRow(
                 state = topRowListState,
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(groups, key = { _, g -> "tv_grp_$g" }) { idx, group ->
-                    val label = when (group) {
-                        LiveTvViewState.FAVORITES_GROUP -> s.liveTvFavoritesGroup
-                        LiveTvViewState.RECENT_GROUP -> s.liveTvRecentGroup
-                        LiveTvViewState.ALL_CHANNELS_GROUP -> s.liveTvAllChannels
-                        else -> group
-                    }
-                    val icon = when (group) {
-                        LiveTvViewState.FAVORITES_GROUP -> KelpIconType.STAR
-                        LiveTvViewState.RECENT_GROUP -> KelpIconType.CLOCK
-                        else -> null
-                    }
+                // 0: Guide / 2D Timeline toggle (pinned at start so users don't scroll past dozens of groups)
+                item(key = "tv_action_view_toggle") {
+                    val idx = 0
                     TvLivePill(
-                        label = label,
-                        icon = icon,
-                        selected = selectedGroup == group,
+                        label = if (isTimelineMode) s.liveTvViewGuide else s.liveTvViewTimeline,
+                        icon = if (isTimelineMode) KelpIconType.TIMELINE_LIST else KelpIconType.EPG_GRID,
+                        selected = isTimelineMode,
                         onClick = {
-                            controller.selectLiveTvGroup(group)
-                            activeChannelIndex = 0
+                            if (!isTimelineMode) timelineAnchorSec = nowSec
+                            controller.toggleLiveTvTimelineMode()
                         },
                         modifier = Modifier
-                            .then(if (idx == 0) Modifier.focusRequester(contentEntryFocusRequester) else Modifier)
+                            .focusRequester(contentEntryFocusRequester)
                             .focusRequester(topRowRequesters[idx])
                             .focusProperties { up = topBarActiveTabFocusRequester }
                             .onPreviewKeyEvent { ev ->
@@ -495,7 +488,7 @@ fun TvLiveTvScreen(
                                             focusActiveViewEntry()
                                             true
                                         }
-                                        KeyEvent.KEYCODE_DPAD_LEFT -> idx == 0
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> true
                                         else -> false
                                     }
                                 } else false
@@ -503,9 +496,9 @@ fun TvLiveTvScreen(
                     )
                 }
 
-                // Search button
+                // 1: Search button
                 item(key = "tv_action_search") {
-                    val idx = groups.size
+                    val idx = 1
                     val searchLabel = if (searchQuery.isNotBlank()) "„$searchQuery“" else s.navSearch
                     TvLivePill(
                         label = searchLabel,
@@ -540,41 +533,9 @@ fun TvLiveTvScreen(
                     )
                 }
 
-                // Guide / 2D Timeline toggle
-                item(key = "tv_action_view_toggle") {
-                    val idx = groups.size + 1
-                    TvLivePill(
-                        label = if (isTimelineMode) s.liveTvViewGuide else s.liveTvViewTimeline,
-                        icon = if (isTimelineMode) KelpIconType.TIMELINE_LIST else KelpIconType.EPG_GRID,
-                        selected = isTimelineMode,
-                        onClick = {
-                            if (!isTimelineMode) timelineAnchorSec = nowSec
-                            controller.toggleLiveTvTimelineMode()
-                        },
-                        modifier = Modifier
-                            .focusRequester(topRowRequesters[idx])
-                            .focusProperties { up = topBarActiveTabFocusRequester }
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                                    when (ev.nativeKeyEvent.keyCode) {
-                                        KeyEvent.KEYCODE_DPAD_UP -> {
-                                            runCatching { topBarActiveTabFocusRequester.requestFocus() }
-                                            true
-                                        }
-                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                            focusActiveViewEntry()
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                } else false
-                            }
-                    )
-                }
-
-                // Sources button
+                // 2: Sources button
                 item(key = "tv_action_sources") {
-                    val idx = groups.size + 2
+                    val idx = 2
                     TvLivePill(
                         label = s.liveTvSourcesButton(sources.size),
                         icon = KelpIconType.SLIDERS,
@@ -601,9 +562,9 @@ fun TvLiveTvScreen(
                     )
                 }
 
-                // Refresh button
+                // 3: Refresh button
                 item(key = "tv_action_refresh") {
-                    val idx = groups.size + 3
+                    val idx = 3
                     TvLivePill(
                         label = if (isLoading) (liveTvState.loadingStatusText ?: s.commonLoadingEllipsis) else s.commonRefresh,
                         icon = KelpIconType.REFRESH,
@@ -623,7 +584,51 @@ fun TvLiveTvScreen(
                                             focusActiveViewEntry()
                                             true
                                         }
-                                        KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> groups.isEmpty()
+                                        else -> false
+                                    }
+                                } else false
+                            }
+                    )
+                }
+
+                // 4+: Playlist category / group pills
+                itemsIndexed(groups, key = { _, g -> "tv_grp_$g" }) { groupIdx, group ->
+                    val idx = 4 + groupIdx
+                    val label = when (group) {
+                        LiveTvViewState.FAVORITES_GROUP -> s.liveTvFavoritesGroup
+                        LiveTvViewState.RECENT_GROUP -> s.liveTvRecentGroup
+                        LiveTvViewState.ALL_CHANNELS_GROUP -> s.liveTvAllChannels
+                        else -> group
+                    }
+                    val icon = when (group) {
+                        LiveTvViewState.FAVORITES_GROUP -> KelpIconType.STAR
+                        LiveTvViewState.RECENT_GROUP -> KelpIconType.CLOCK
+                        else -> null
+                    }
+                    TvLivePill(
+                        label = label,
+                        icon = icon,
+                        selected = selectedGroup == group,
+                        onClick = {
+                            controller.selectLiveTvGroup(group)
+                            activeChannelIndex = 0
+                        },
+                        modifier = Modifier
+                            .focusRequester(topRowRequesters[idx])
+                            .focusProperties { up = topBarActiveTabFocusRequester }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            runCatching { topBarActiveTabFocusRequester.requestFocus() }
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            focusActiveViewEntry()
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> groupIdx == groups.lastIndex
                                         else -> false
                                     }
                                 } else false
@@ -2667,7 +2672,7 @@ private fun TvLiveSourcesManagerPane(
 ) {
     val formItemsCount = when (activeAddMode) {
         LiveTvSourceType.M3U -> 8
-        LiveTvSourceType.XTREAM -> 9
+        LiveTvSourceType.XTREAM -> 10
         LiveTvSourceType.EPG -> 6
         null -> 5 + (if (hiddenChannelsCount > 0) 1 else 0) + sources.size
     }
@@ -2901,6 +2906,20 @@ private fun TvLiveSourcesManagerPane(
                             icon = KelpIconType.SLIDERS,
                             onClick = onToggleXtreamFormat,
                             modifier = Modifier.tvLiveVerticalNav(fmtIdx, requesters, topBarActiveTabFocusRequester)
+                        )
+                    }
+                    val xtEpgIdx = idx++
+                    item(key = "form_xt_epg") {
+                        TvLiveFormRow(
+                            title = s.liveTvXtreamEpgOverrideTitle,
+                            subtitle = draftEpgUrl.ifBlank { s.liveTvXtreamEpgOverrideHint },
+                            icon = KelpIconType.TIMELINE_LIST,
+                            onClick = {
+                                onRequestTextInput(
+                                    TvLiveTextInputSpec(s.liveTvXtreamEpgOverrideTitle, s.liveTvEnterEpgUrlPrompt, draftEpgUrl, onConfirm = onUpdateDraftEpgUrl)
+                                )
+                            },
+                            modifier = Modifier.tvLiveVerticalNav(xtEpgIdx, requesters, topBarActiveTabFocusRequester)
                         )
                     }
                 }

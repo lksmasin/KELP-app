@@ -75,7 +75,12 @@ data class RawStreamCandidate(
     val positiveVotes: Int = 0,
     val negativeVotes: Int = 0,
     val isProtected: Boolean = false,
-    val trustedById: Boolean = false
+    val trustedById: Boolean = false,
+    val isP2pTorrent: Boolean = false,
+    val infoHash: String? = null,
+    val fileIdx: Int? = null,
+    val trackers: List<String> = emptyList(),
+    val seeders: Int = 0
 )
 
 @Serializable
@@ -97,7 +102,12 @@ data class ResolvedStream(
     val bingeGroup: String? = null,
     val score: Int = 0,
     val parsedTags: MediaTags? = null,
-    val estimatedBitrateMbps: Double? = null
+    val estimatedBitrateMbps: Double? = null,
+    val isP2pTorrent: Boolean = false,
+    val infoHash: String? = null,
+    val fileIdx: Int? = null,
+    val trackers: List<String> = emptyList(),
+    val seeders: Int = 0
 ) {
     fun resolvedTags(): MediaTags = parsedTags ?: MediaTagParser.parse(
         filenameOrTitle = title,

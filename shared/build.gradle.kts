@@ -77,6 +77,9 @@ kotlin {
             implementation(libs.jna)
             implementation(libs.jna.platform)
             implementation(libs.zxing.core)
+            implementation(libs.libtorrent4j.core)
+            implementation(libs.libtorrent4j.linux)
+            implementation(libs.libtorrent4j.windows)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

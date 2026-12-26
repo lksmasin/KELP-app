@@ -78,7 +78,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.3}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -168,18 +168,28 @@ jobs:
           play_xml = open(play_manifest, encoding="utf-8").read()
           assert re.search(r'android:name="android\.software\.leanback"\s+android:required="true"', play_xml), \
               "TV playRelease manifest must require android.software.leanback"
+          assert 'android:label="KELP"' in play_xml, \
+              "TV playRelease manifest must declare literal android:label=\"KELP\""
 
           sideload_xml = open(sideload_manifest, encoding="utf-8").read()
           assert re.search(r'android:name="android\.software\.leanback"\s+android:required="false"', sideload_xml), \
               "TV sideloadRelease manifest must keep android.software.leanback optional"
+          assert 'android:label="KELP"' in sideload_xml, \
+              "TV sideloadRelease manifest must declare literal android:label=\"KELP\""
 
           with zipfile.ZipFile(aab_path) as zf:
-              all_bytes = b"".join(zf.read(n) for n in zf.namelist() if n.endswith((".dex", ".xml")))
+              base_manifest = zf.read("base/manifest/AndroidManifest.xml")
+              assert b"KELP" in base_manifest, f"Expected literal label 'KELP' missing from {aab_path} base manifest"
+              all_names = zf.namelist()
+              assert not any("libtorrent4j" in n.lower() for n in all_names), \
+                  f"Forbidden libtorrent4j native binary found inside {aab_path}"
+              all_bytes = b"".join(zf.read(n) for n in all_names if n.endswith((".dex", ".xml")))
               for forbidden in (
                   "REQUEST_INSTALL_PACKAGES",
                   "MANAGE_UNKNOWN_APP_SOURCES",
                   "application/vnd.android.package-archive",
                   "api.github.com/repos/lksmasin/KELP-app/releases",
+                  "org/libtorrent4j",
               ):
                   assert forbidden.encode("utf-8") not in all_bytes and forbidden.encode("utf-16le") not in all_bytes, \
                       f"Forbidden updater token '{forbidden}' found inside {aab_path}"
@@ -220,7 +230,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.3}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -302,18 +312,31 @@ jobs:
             echo "ERROR: Android Mobile sideloadRelease manifest MUST contain REQUEST_INSTALL_PACKAGES!"
             exit 1
           fi
-          python3 - "artifacts/android-mobile/KELP-${VER}-android-mobile-play.aab" "artifacts/android-mobile/KELP-${VER}-android-mobile.apk" <<'PY'
+          python3 - "artifacts/android-mobile/KELP-${VER}-android-mobile-play.aab" "artifacts/android-mobile/KELP-${VER}-android-mobile.apk" "$PLAY_MANIFEST" "$SIDELOAD_MANIFEST" <<'PY'
           import sys, zipfile
 
-          aab_path, apk_path = sys.argv[1:3]
+          aab_path, apk_path, play_manifest, sideload_manifest = sys.argv[1:5]
+
+          play_xml = open(play_manifest, encoding="utf-8").read()
+          assert 'android:label="KELP"' in play_xml, \
+              "Mobile playRelease manifest must declare literal android:label=\"KELP\""
+          sideload_xml = open(sideload_manifest, encoding="utf-8").read()
+          assert 'android:label="KELP"' in sideload_xml, \
+              "Mobile sideloadRelease manifest must declare literal android:label=\"KELP\""
 
           with zipfile.ZipFile(aab_path) as zf:
-              all_bytes = b"".join(zf.read(n) for n in zf.namelist() if n.endswith((".dex", ".xml")))
+              base_manifest = zf.read("base/manifest/AndroidManifest.xml")
+              assert b"KELP" in base_manifest, f"Expected literal label 'KELP' missing from {aab_path} base manifest"
+              all_names = zf.namelist()
+              assert not any("libtorrent4j" in n.lower() for n in all_names), \
+                  f"Forbidden libtorrent4j native binary found inside {aab_path}"
+              all_bytes = b"".join(zf.read(n) for n in all_names if n.endswith((".dex", ".xml")))
               for forbidden in (
                   "REQUEST_INSTALL_PACKAGES",
                   "MANAGE_UNKNOWN_APP_SOURCES",
                   "application/vnd.android.package-archive",
                   "api.github.com/repos/lksmasin/KELP-app/releases",
+                  "org/libtorrent4j",
               ):
                   assert forbidden.encode("utf-8") not in all_bytes and forbidden.encode("utf-16le") not in all_bytes, \
                       f"Forbidden updater token '{forbidden}' found inside {aab_path}"
@@ -341,7 +364,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    name: Build Linux Desktop (x64 DEB & Portable tar.gz)
+    name: Build Linux Desktop (x64 DEB, RPM & Portable tar.gz)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -351,7 +374,7 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep '^kelpVersionName=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
-          echo "version=${VERSION:-7.0.0-beta.2}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION:-7.0.0-beta.3}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -359,10 +382,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Linux packaging tools (fakeroot & binutils)
+      - name: Install Linux packaging tools (fakeroot, binutils & rpm)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fakeroot binutils
+          sudo apt-get install -y -qq fakeroot binutils rpm
 
       - name: Accept Android SDK licenses
         run: |
@@ -373,8 +396,8 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build Linux distributable and DEB package
-        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageDeb --no-daemon
+      - name: Build Linux distributable, DEB and RPM packages
+        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageDeb :desktopApp:packageRpm --no-daemon
 
       - name: Archive Linux build & checksums
         run: |
@@ -390,6 +413,10 @@ jobs:
           DEB_FILE=$(find desktopApp/build/compose/binaries/main/deb -maxdepth 1 -name '*.deb' | head -n 1)
           if [ -n "$DEB_FILE" ]; then
             cp "$DEB_FILE" "artifacts/linux/KELP-${VER}-linux-x64.deb"
+          fi
+          RPM_FILE=$(find desktopApp/build/compose/binaries/main/rpm -maxdepth 1 -name '*.rpm' | head -n 1)
+          if [ -n "$RPM_FILE" ]; then
+            cp "$RPM_FILE" "artifacts/linux/KELP-${VER}-linux-x64.rpm"
           fi
           (cd artifacts/linux && sha256sum KELP-* > SHA256SUMS.txt)
           ls -lh artifacts/linux/
@@ -415,7 +442,7 @@ jobs:
         shell: pwsh
         run: |
           $line = (Get-Content gradle.properties | Where-Object { $_ -match '^kelpVersionName=' } | Select-Object -First 1)
-          $ver = if ($line) { ($line -split '=', 2)[1].Trim() } else { '7.0.0-beta.2' }
+          $ver = if ($line) { ($line -split '=', 2)[1].Trim() } else { '7.0.0-beta.3' }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Set up JDK 21
@@ -582,18 +609,17 @@ jobs:
           ## KELP ${VER}
 
           ### Novinky a opravy
-          - **Oddělené distribuční varianty Android (\`sideload\` APK vs. \`play\` AAB):** Google Play balíčky (\`.aab\`) pro Android TV i Android Mobile již neobsahují oprávnění \`REQUEST_INSTALL_PACKAGES\` ani kód pro samoinstalaci APK; přímé \`.apk\` balíčky pro sideload si ponechávají plný in-app aktualizátor a přidávají lokalizovanou výzvu při nutnosti povolit neznámé zdroje.
-          - **Kontrola aktualizací v aplikaci** (Beta / Stable kanál) pro sideload Android TV, sideload Android Mobile a Desktop.
-          - **Rozšířená domovská obrazovka a záložky Filmy / Seriály** včetně interaktivních žánrových filtrů, offline řady a skutečných katalogů z nainstalovaných doplňků.
-          - **Otevření v externím přehrávači (VLC / MX Player / Nova / mpv)** jako záchrana přes dlouhé podržení / pravé tlačítko myši a z chybové obrazovky přehrávače.
-          - **Export diagnostických logů & Crash Reporter** s automatickou redakcí citlivých údajů (včetně rozlišení distribučního kanálu \`sideload\` / \`play\` / \`desktop\`).
-          - **Pamatování pozice/velikosti okna a nativní mediální klávesy na Desktopu** (Linux MPRIS2 D-Bus + Windows globální mediální klávesy, hlasitost kolečkem myši a klávesou M, blokování uspání při přehrávání).
+          - **Nativní GPU akcelerace pro Desktop \`libmpv\`:** Automatická detekce hardwaru (Intel VA-API / EGL, AMD & NVIDIA Vulkan / NVDEC, Windows D3D11VA), zero-copy \`vo=gpu\` / \`vo=gpu-next\`, 150 MB+ síťová cache s automatickým obnovením spojení, rychlé přetáčení (\`hr-seek=no\`), lehký HDR → SDR převod (\`hable\`) a nová pokročilá sekce GPU v Nastavení.
+          - **Přehledně překopané Nastavení na všech platformách:** Rozdělení do 4 tematických skupin a 12–13 jednoúčelových kategorií v čistém OLED kartovém designu + přepracované dialogy synchronizace a správy doplňků (vlastní pořadí \`↑/↓\`, instalace ze souboru \`.json\`).
+          - **Podpora P2P torrent streamů (sideload Android & Desktop)** přes vestavěný engine i TorrServer, správné kódování českých/slovenských titulků (\`UTF-8 / Windows-1250 / ISO-8859-2\`), oprava 16:9 pozadí a detekce dohlédnutých seriálů.
+          - **Optimalizace E2EE synchronizace a Cloudflare KV v3** (delta sync a dlouhý backoff), oprava QR skeneru na mobilu, streamované Xtream XMLTV EPG a oprava názvu aplikace v Google Play AAB.
+          - **Opravy stability a ergonomie:** Tlačítko *Ukončit aplikaci* v profilové nabídce (TV & Desktop), oprava spořiče obrazovky při pauze přehrávání a oprava zamrzání externího \`mpv\`.
 
           ### Soubory ke stažení
           - **Android TV:** \`KELP-${VER}-android-tv.apk\` (sideload s in-app aktualizátorem) / \`KELP-${VER}-android-tv-play.aab\` (Google Play bez \`REQUEST_INSTALL_PACKAGES\`)
           - **Android Mobile:** \`KELP-${VER}-android-mobile.apk\` (sideload s in-app aktualizátorem) / \`KELP-${VER}-android-mobile-play.aab\` (Google Play bez \`REQUEST_INSTALL_PACKAGES\`)
           - **Windows (x64):** \`KELP-${VER}-windows-x64.msi\` (instalátor s přibalenou \`libmpv-2.dll\`) / \`KELP-${VER}-windows-x64-portable.zip\`
-          - **Linux (x64):** \`KELP-${VER}-linux-x64.deb\` / \`KELP-${VER}-linux-x64.tar.gz\`
+          - **Linux (x64):** \`KELP-${VER}-linux-x64.deb\` / \`KELP-${VER}-linux-x64.rpm\` / \`KELP-${VER}-linux-x64.tar.gz\`
           - **Kontrolní součty:** \`SHA256SUMS.txt\`
           EOF
 

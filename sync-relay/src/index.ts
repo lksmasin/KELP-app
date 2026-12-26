@@ -1,15 +1,17 @@
 /**
- * KELP Zero-Knowledge Sync Relay (Cloudflare Worker + KV).
+ * KELP Zero-Knowledge Sync Relay (Cloudflare Worker + KV, v3 Quota-Optimized).
  *
  * Strictly zero-knowledge: stores ONLY client-encrypted AES-256-GCM blobs per device and
  * 5-minute ephemeral pairing drops. No accounts, no emails, no passwords, no plaintext user data.
  *
- * Concurrency & hardening:
- * - Auth hash is stored separately (`vault_auth:<vaultId>`) and each device's metadata lives in its
- *   own KV key (`vault_meta:<vaultId>:<deviceId>`) enumerated via `KV.list({ prefix })`, eliminating
- *   read-modify-write races when multiple devices sync concurrently.
- * - Supports `If-None-Match` (304 Not Modified) on device blob fetches.
- * - Rate-limits ephemeral pairing endpoints per client IP and validates JSON payloads.
+ * KV Quota Optimization (v3):
+ * - Single-key vault index (`vault_idx:<vaultId>`) holds `authHash`, `indexEtag`, and all device
+ *   summaries -> `GET /devices` takes 1 KV read and 0 `KV.list()` calls (saving Cloudflare Free
+ *   tier's strict 1,000 list/day and 1,000 put/day caps).
+ * - `GET /devices` supports `If-None-Match` against `indexEtag` -> returns 304 Not Modified.
+ * - `PUT /devices/:deviceId` skips all KV writes if the encrypted blob ETag matches the stored
+ *   entry; otherwise writes only `blobKey` + `indexKey` (2 writes instead of 3).
+ * - Transparently migrates legacy v2 (`vault_auth:*` + `vault_meta:*`) vaults on first access.
  */
 
 export interface Env {
@@ -26,14 +28,35 @@ const PAIR_RATE_WINDOW_MS = 60_000;
 const PAIR_RATE_LIMIT = 30;
 const pairIpBuckets = new Map<string, { windowStart: number; count: number }>();
 
+// Per-isolate serialization queue per vaultId so concurrent PUT/DELETE requests in the same
+// Worker isolate never lose updates on `vault_idx:<vaultId>`.
+const vaultLocks = new Map<string, Promise<unknown>>();
+
+function withVaultLock<T>(vaultId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = vaultLocks.get(vaultId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.then(
+    () => {
+      if (vaultLocks.get(vaultId) === cleanup) vaultLocks.delete(vaultId);
+    },
+    () => {
+      if (vaultLocks.get(vaultId) === cleanup) vaultLocks.delete(vaultId);
+    }
+  );
+  vaultLocks.set(vaultId, cleanup);
+  return next;
+}
+
 interface VaultIndexEntry {
   deviceId: string;
   etag: string;
   updatedAtEpochMs: number;
 }
 
-interface LegacyVaultIndex {
+interface VaultIndexV3 {
+  v?: number;
   authHash: string;
+  indexEtag?: string;
   devices: Record<string, VaultIndexEntry>;
 }
 
@@ -41,6 +64,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, X-Kelp-Auth, If-None-Match",
+  "Access-Control-Expose-Headers": "ETag",
 };
 
 function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
@@ -61,6 +85,14 @@ async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function computeIndexEtag(devices: Record<string, VaultIndexEntry>): Promise<string> {
+  const canonical = Object.keys(devices)
+    .sort()
+    .map((id) => `${id}:${devices[id].etag}:${devices[id].updatedAtEpochMs}`)
+    .join("|");
+  return (await sha256Hex(`idx:${canonical}`)).slice(0, 24);
 }
 
 async function readLimitedJsonText(request: Request, maxBytes: number): Promise<string | null> {
@@ -95,6 +127,64 @@ function checkPairRateLimit(request: Request): boolean {
   return true;
 }
 
+/**
+ * Loads `vault_idx:<vaultId>` in 1 single KV read (0 `KV.list()` calls).
+ * Only falls back to legacy v2 (`vault_auth:*` + `vault_meta:*`) if `vault_idx` doesn't exist yet,
+ * and migrates it immediately into `vault_idx` so future requests never call `KV.list()`.
+ */
+async function loadOrMigrateVaultIndex(
+  env: Env,
+  vaultId: string
+): Promise<{ index: VaultIndexV3 | null; migrated: boolean }> {
+  const indexKey = `vault_idx:${vaultId}`;
+  const rawIdx = await env.KELP_SYNC_KV.get(indexKey);
+  if (rawIdx) {
+    const parsed = JSON.parse(rawIdx) as VaultIndexV3;
+    if (!parsed.devices || typeof parsed.devices !== "object") {
+      parsed.devices = {};
+    }
+    if (!parsed.indexEtag) {
+      parsed.indexEtag = await computeIndexEtag(parsed.devices);
+    }
+    return { index: parsed, migrated: false };
+  }
+
+  // Legacy v2 fallback (only runs once per unmigrated vault)
+  const authKey = `vault_auth:${vaultId}`;
+  const legacyAuthHash = await env.KELP_SYNC_KV.get(authKey);
+  if (!legacyAuthHash) {
+    return { index: null, migrated: false };
+  }
+
+  const devices: Record<string, VaultIndexEntry> = {};
+  const metaPrefix = `vault_meta:${vaultId}:`;
+  if (typeof env.KELP_SYNC_KV.list === "function") {
+    const listed = await env.KELP_SYNC_KV.list({ prefix: metaPrefix });
+    const metas = await Promise.all(
+      listed.keys.map(async (k) => {
+        const raw = await env.KELP_SYNC_KV.get(k.name);
+        return raw ? (JSON.parse(raw) as VaultIndexEntry) : null;
+      })
+    );
+    for (const entry of metas) {
+      if (entry?.deviceId) {
+        devices[entry.deviceId] = entry;
+      }
+    }
+  }
+  const indexEtag = await computeIndexEtag(devices);
+  const migratedIndex: VaultIndexV3 = {
+    v: 3,
+    authHash: legacyAuthHash,
+    indexEtag,
+    devices,
+  };
+  await env.KELP_SYNC_KV.put(indexKey, JSON.stringify(migratedIndex), {
+    expirationTtl: VAULT_TTL_SECONDS,
+  });
+  return { index: migratedIndex, migrated: true };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -106,7 +196,7 @@ export default {
 
     // GET /v1/health
     if (parts.length === 2 && parts[0] === "v1" && parts[1] === "health") {
-      return jsonResponse({ ok: true, service: "kelp-zero-knowledge-sync-relay", version: 2 });
+      return jsonResponse({ ok: true, service: "kelp-zero-knowledge-sync-relay", version: 3 });
     }
 
     // Ephemeral one-time drops: /v1/pair/:slotId and /v1/relay/:sessionId
@@ -156,48 +246,28 @@ export default {
         return jsonResponse({ error: "missing_or_invalid_auth" }, 401);
       }
       const authHash = await sha256Hex(`vault-auth:${vaultId}:${authToken}`);
-      const authKey = `vault_auth:${vaultId}`;
-      const legacyIndexKey = `vault_idx:${vaultId}`;
+      const indexKey = `vault_idx:${vaultId}`;
 
-      let storedAuthHash = await env.KELP_SYNC_KV.get(authKey);
-      let legacyIndex: LegacyVaultIndex | null = null;
-      if (!storedAuthHash) {
-        const rawLegacy = await env.KELP_SYNC_KV.get(legacyIndexKey);
-        if (rawLegacy) {
-          legacyIndex = JSON.parse(rawLegacy) as LegacyVaultIndex;
-          storedAuthHash = legacyIndex.authHash;
-        }
-      }
-
-      if (storedAuthHash && storedAuthHash !== authHash) {
-        return jsonResponse({ error: "unauthorized" }, 403);
-      }
-
-      const metaPrefix = `vault_meta:${vaultId}:`;
-
-      // GET /v1/vault/:vaultId/devices
+      // GET /v1/vault/:vaultId/devices (1 KV read, 0 KV.list, supports If-None-Match 304)
       if (parts.length === 4 && request.method === "GET") {
-        const deviceMap = new Map<string, VaultIndexEntry>();
-        if (legacyIndex) {
-          for (const entry of Object.values(legacyIndex.devices)) {
-            deviceMap.set(entry.deviceId, entry);
-          }
+        const { index } = await loadOrMigrateVaultIndex(env, vaultId);
+        if (index && index.authHash !== authHash) {
+          return jsonResponse({ error: "unauthorized" }, 403);
         }
-        if (typeof env.KELP_SYNC_KV.list === "function") {
-          const listed = await env.KELP_SYNC_KV.list({ prefix: metaPrefix });
-          const metas = await Promise.all(
-            listed.keys.map(async (k) => {
-              const raw = await env.KELP_SYNC_KV.get(k.name);
-              return raw ? (JSON.parse(raw) as VaultIndexEntry) : null;
-            })
-          );
-          for (const entry of metas) {
-            if (entry?.deviceId) {
-              deviceMap.set(entry.deviceId, entry);
-            }
-          }
+        const devices = index ? Object.values(index.devices) : [];
+        const indexEtag = index?.indexEtag ?? (await computeIndexEtag({}));
+        const ifNoneMatch = request.headers.get("If-None-Match")?.trim().replace(/^"|"$/g, "");
+        if (ifNoneMatch && ifNoneMatch === indexEtag) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ETag: indexEtag,
+              "Cache-Control": "no-store",
+              ...CORS_HEADERS,
+            },
+          });
         }
-        return jsonResponse({ devices: Array.from(deviceMap.values()) }, 200);
+        return jsonResponse({ devices }, 200, { ETag: indexEtag });
       }
 
       // /v1/vault/:vaultId/devices/:deviceId
@@ -207,13 +277,13 @@ export default {
           return jsonResponse({ error: "invalid_device_id" }, 400);
         }
         const blobKey = `vault_blob:${vaultId}:${deviceId}`;
-        const metaKey = `${metaPrefix}${deviceId}`;
 
         if (request.method === "GET") {
-          const rawMeta = await env.KELP_SYNC_KV.get(metaKey);
-          const entry: VaultIndexEntry | null = rawMeta
-            ? (JSON.parse(rawMeta) as VaultIndexEntry)
-            : legacyIndex?.devices[deviceId] ?? null;
+          const { index } = await loadOrMigrateVaultIndex(env, vaultId);
+          if (index && index.authHash !== authHash) {
+            return jsonResponse({ error: "unauthorized" }, 403);
+          }
+          const entry = index?.devices[deviceId] ?? null;
           const ifNoneMatch = request.headers.get("If-None-Match")?.trim().replace(/^"|"$/g, "");
           if (entry?.etag && ifNoneMatch && ifNoneMatch === entry.etag) {
             return new Response(null, {
@@ -242,30 +312,71 @@ export default {
           const body = await readLimitedJsonText(request, MAX_BLOB_BYTES);
           if (!body) return jsonResponse({ error: "payload_too_large_or_invalid" }, 413);
           const etag = (await sha256Hex(body)).slice(0, 24);
-          const now = Date.now();
-          const entry: VaultIndexEntry = { deviceId, etag, updatedAtEpochMs: now };
 
-          await Promise.all([
-            env.KELP_SYNC_KV.put(authKey, authHash, { expirationTtl: VAULT_TTL_SECONDS }),
-            env.KELP_SYNC_KV.put(blobKey, body, { expirationTtl: VAULT_TTL_SECONDS }),
-            env.KELP_SYNC_KV.put(metaKey, JSON.stringify(entry), { expirationTtl: VAULT_TTL_SECONDS }),
-          ]);
+          return withVaultLock(vaultId, async () => {
+            const { index: existing } = await loadOrMigrateVaultIndex(env, vaultId);
+            if (existing && existing.authHash !== authHash) {
+              return jsonResponse({ error: "unauthorized" }, 403);
+            }
+            const currentEntry = existing?.devices[deviceId];
+            if (currentEntry && currentEntry.etag === etag) {
+              // Identical payload already stored — zero KV writes!
+              return jsonResponse(
+                { ok: true, etag, updatedAtEpochMs: currentEntry.updatedAtEpochMs, unchanged: true },
+                200,
+                { ETag: etag }
+              );
+            }
 
-          return jsonResponse({ ok: true, etag, updatedAtEpochMs: now }, 200, { ETag: etag });
+            const now = Date.now();
+            const nextDevices: Record<string, VaultIndexEntry> = {
+              ...(existing?.devices ?? {}),
+              [deviceId]: { deviceId, etag, updatedAtEpochMs: now },
+            };
+            const nextIndex: VaultIndexV3 = {
+              v: 3,
+              authHash: existing?.authHash ?? authHash,
+              indexEtag: await computeIndexEtag(nextDevices),
+              devices: nextDevices,
+            };
+
+            await Promise.all([
+              env.KELP_SYNC_KV.put(blobKey, body, { expirationTtl: VAULT_TTL_SECONDS }),
+              env.KELP_SYNC_KV.put(indexKey, JSON.stringify(nextIndex), { expirationTtl: VAULT_TTL_SECONDS }),
+            ]);
+
+            return jsonResponse({ ok: true, etag, updatedAtEpochMs: now }, 200, { ETag: etag });
+          });
         }
 
         if (request.method === "DELETE") {
-          await Promise.all([
-            env.KELP_SYNC_KV.delete(blobKey),
-            env.KELP_SYNC_KV.delete(metaKey),
-          ]);
-          if (legacyIndex && legacyIndex.devices[deviceId]) {
-            delete legacyIndex.devices[deviceId];
-            await env.KELP_SYNC_KV.put(legacyIndexKey, JSON.stringify(legacyIndex), {
-              expirationTtl: VAULT_TTL_SECONDS,
-            });
-          }
-          return jsonResponse({ ok: true }, 200);
+          return withVaultLock(vaultId, async () => {
+            const { index: existing } = await loadOrMigrateVaultIndex(env, vaultId);
+            if (existing && existing.authHash !== authHash) {
+              return jsonResponse({ error: "unauthorized" }, 403);
+            }
+            const ops: Promise<unknown>[] = [
+              env.KELP_SYNC_KV.delete(blobKey),
+              env.KELP_SYNC_KV.delete(`vault_meta:${vaultId}:${deviceId}`),
+            ];
+            if (existing && existing.devices[deviceId]) {
+              const nextDevices = { ...existing.devices };
+              delete nextDevices[deviceId];
+              const nextIndex: VaultIndexV3 = {
+                v: 3,
+                authHash: existing.authHash,
+                indexEtag: await computeIndexEtag(nextDevices),
+                devices: nextDevices,
+              };
+              ops.push(
+                env.KELP_SYNC_KV.put(indexKey, JSON.stringify(nextIndex), {
+                  expirationTtl: VAULT_TTL_SECONDS,
+                })
+              );
+            }
+            await Promise.all(ops);
+            return jsonResponse({ ok: true }, 200);
+          });
         }
       }
 

@@ -99,7 +99,15 @@ fun MobilePlayerScreen(
 ) {
     val s = LocalKelpStrings.current
     val context = LocalContext.current
-    val playerState by controller.playerBackend.state.collectAsState()
+    val rawPlayerState by controller.playerBackend.state.collectAsState()
+    val p2pState by controller.p2pSessionState.collectAsState()
+    val p2pError by controller.p2pStartupError.collectAsState()
+    val playerState = remember(rawPlayerState, p2pState, p2pError) {
+        rawPlayerState.copy(
+            errorMessage = p2pError ?: rawPlayerState.errorMessage,
+            isBuffering = rawPlayerState.isBuffering || p2pState.isConnecting
+        )
+    }
     val selectedMedia by controller.selectedMedia.collectAsState()
     val detailState by controller.detailState.collectAsState()
     val nextEpisode by controller.nextEpisodeTarget.collectAsState()
@@ -377,13 +385,38 @@ fun MobilePlayerScreen(
             }
         }
 
-        // 4. Buffering Indicator
+        // 4. Buffering Indicator (+ live P2P HUD when streaming a BitTorrent source)
         if (playerState.isBuffering && playerState.errorMessage == null) {
-            CircularProgressIndicator(
-                color = Color.White,
-                strokeWidth = 3.dp,
-                modifier = Modifier.align(Alignment.Center).size(42.dp)
-            )
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(42.dp)
+                )
+                if (p2pState.isActive) {
+                    val p2pPercent = (p2pState.bufferProgress * 100f).toInt().coerceIn(0, 100)
+                    val hudText = if (!p2pState.statusMessage.isNullOrBlank() && p2pState.peers == 0) {
+                        p2pState.statusMessage!!
+                    } else {
+                        s.p2pBufferingHud(p2pPercent, p2pState.peers, p2pState.formattedSpeed())
+                    }
+                    Text(
+                        text = hudText,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
 
         // 5. Gesture HUD Pill (Brightness / Volume / Seek / 2x Speed)
@@ -801,6 +834,32 @@ fun MobilePlayerScreen(
                                     controller.playerBackend.setSubtitleDelayMs(playerState.subtitleDelayMs + 250)
                                 }
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = s.settingsSubEncodingTitle,
+                                color = MobilePalette.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            listOf(
+                                "auto" to "Auto",
+                                "utf-8" to "UTF-8",
+                                "windows-1250" to "CP1250",
+                                "iso-8859-2" to "Latin-2"
+                            ).forEach { (code, shortLabel) ->
+                                MobilePill(
+                                    text = shortLabel,
+                                    selected = settings.subtitleEncoding.equals(code, ignoreCase = true),
+                                    onClick = {
+                                        controller.updateSettings { it.copy(subtitleEncoding = code) }
+                                    }
+                                )
+                            }
                         }
                         MobileSheetActionRow(
                             title = s.commonOff,

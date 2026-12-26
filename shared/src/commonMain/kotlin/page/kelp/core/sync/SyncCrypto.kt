@@ -92,6 +92,16 @@ object SyncCrypto {
         )
     }
 
+    /**
+     * Computes a deterministic content fingerprint of [document] ignoring its volatile
+     * `generatedAtEpochMs` timestamp so unchanged sync states never trigger redundant uploads.
+     */
+    fun computeDocumentContentHash(document: KelpSyncDocument): String {
+        val canonical = document.copy(generatedAtEpochMs = 0L)
+        val encoded = json.encodeToString(KelpSyncDocument.serializer(), canonical)
+        return sha256Hex("kelp-sync-doc-v1:$encoded")
+    }
+
     fun encryptDocument(
         document: KelpSyncDocument,
         material: SyncVaultMaterial
@@ -204,16 +214,23 @@ object SyncCrypto {
         val params = buildList {
             add("v=1")
             add("key=${info.syncKeyBase64Url.encodeURLParameter()}")
-            if (info.relayBaseUrl.isNotBlank()) {
-                add("relay=${info.relayBaseUrl.trimEnd('/').encodeURLParameter()}")
+            val normalizedRelay = info.relayBaseUrl.trimEnd('/')
+            if (normalizedRelay.isNotBlank() && normalizedRelay != SyncConfig.DEFAULT_RELAY_BASE_URL) {
+                add("relay=${normalizedRelay.encodeURLParameter()}")
             }
             if (!info.lanHost.isNullOrBlank() && info.lanPort > 0) {
                 add("host=${info.lanHost.encodeURLParameter()}")
                 add("port=${info.lanPort}")
             }
             if (!info.senderName.isNullOrBlank()) {
-                add("name=${info.senderName.take(32).encodeURLParameter()}")
+                add("name=${info.senderName.take(20).encodeURLParameter()}")
             }
+            val platCode = when (info.senderPlatform) {
+                SyncPlatformKind.ANDROID_TV -> "tv"
+                SyncPlatformKind.ANDROID_MOBILE -> "mob"
+                SyncPlatformKind.DESKTOP -> "pc"
+            }
+            add("p=$platCode")
         }
         return "kelp://pair?${params.joinToString("&")}"
     }
@@ -240,13 +257,19 @@ object SyncCrypto {
             val host = params["host"]?.trim()?.takeIf { it.isNotBlank() }
             val port = params["port"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
             val name = params["name"]?.trim()?.takeIf { it.isNotBlank() }
+            val platform = when (params["p"]?.trim()?.lowercase()) {
+                "tv", "android_tv" -> SyncPlatformKind.ANDROID_TV
+                "mob", "mobile", "android_mobile" -> SyncPlatformKind.ANDROID_MOBILE
+                else -> SyncPlatformKind.DESKTOP
+            }
             return ParsedPairingInput.DirectPairing(
                 SyncPairingInfo(
                     syncKeyBase64Url = key,
                     relayBaseUrl = relay.trimEnd('/'),
                     lanHost = host,
                     lanPort = port,
-                    senderName = name
+                    senderName = name,
+                    senderPlatform = platform
                 )
             )
         }

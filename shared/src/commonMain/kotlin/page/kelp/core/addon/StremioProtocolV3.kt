@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLQueryComponent
 import io.ktor.http.isSuccess
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -237,6 +238,7 @@ data class StremioStream(
     val ytId: String? = null,
     val infoHash: String? = null,
     val fileIdx: Int? = null,
+    val sources: List<String> = emptyList(),
     val externalUrl: String? = null,
     val name: String? = null,
     val title: String? = null,
@@ -244,13 +246,74 @@ data class StremioStream(
     val subtitles: List<StremioSubtitleDto> = emptyList(),
     val behaviorHints: StremioStreamBehaviorHints? = null
 ) {
+    fun extractedTrackers(): List<String> {
+        val out = LinkedHashSet<String>()
+        sources.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("tracker:", ignoreCase = true)) {
+                val trackerUrl = trimmed.substring("tracker:".length).trim()
+                if (trackerUrl.startsWith("udp://", ignoreCase = true) ||
+                    trackerUrl.startsWith("http://", ignoreCase = true) ||
+                    trackerUrl.startsWith("https://", ignoreCase = true) ||
+                    trackerUrl.startsWith("ws://", ignoreCase = true) ||
+                    trackerUrl.startsWith("wss://", ignoreCase = true)
+                ) {
+                    out.add(trackerUrl)
+                }
+            }
+        }
+        val magnetSource = url?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+            ?: externalUrl?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+        if (magnetSource != null) {
+            MAGNET_TRACKER_REGEX.findAll(magnetSource).forEach { m ->
+                val rawTr = m.groupValues[1].trim()
+                if (rawTr.isNotBlank()) {
+                    out.add(decodeMagnetParam(rawTr))
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    fun resolvedInfoHash(): String? {
+        val direct = infoHash?.trim()?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct.lowercase()
+        val magnetSource = url?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+            ?: externalUrl?.takeIf { it.startsWith("magnet:", ignoreCase = true) }
+            ?: return null
+        return MAGNET_BTIH_REGEX.find(magnetSource)?.groupValues?.getOrNull(1)?.trim()?.lowercase()
+    }
+
+    fun isP2pStream(): Boolean =
+        !infoHash.isNullOrBlank() ||
+            url?.startsWith("magnet:", ignoreCase = true) == true ||
+            externalUrl?.startsWith("magnet:", ignoreCase = true) == true
+
     fun resolvePlayableTarget(): String? = when {
         !url.isNullOrBlank() -> url
-        !externalUrl.isNullOrBlank() -> externalUrl
         !infoHash.isNullOrBlank() -> {
-            val idxSuffix = fileIdx?.let { "&so=$it" }.orEmpty()
-            "magnet:?xt=urn:btih:${infoHash.trim()}$idxSuffix"
+            val hash = infoHash.trim()
+            val trackers = extractedTrackers()
+            buildString {
+                append("magnet:?xt=urn:btih:")
+                append(hash)
+                val dn = (behaviorHints?.filename ?: title ?: name)
+                    ?.lines()?.firstOrNull()?.trim()?.take(120)
+                if (!dn.isNullOrBlank()) {
+                    append("&dn=")
+                    append(dn.encodeURLQueryComponent())
+                }
+                if (fileIdx != null) {
+                    append("&so=")
+                    append(fileIdx)
+                }
+                trackers.take(12).forEach { tr ->
+                    append("&tr=")
+                    append(tr.encodeURLQueryComponent())
+                }
+            }
         }
+        !externalUrl.isNullOrBlank() -> externalUrl
         !ytId.isNullOrBlank() -> "https://www.youtube.com/watch?v=$ytId"
         else -> null
     }
@@ -288,6 +351,10 @@ data class StremioStream(
                 format = if (ext in setOf("srt", "vtt", "ass", "ssa")) ext else "srt"
             )
         }
+        val p2p = isP2pStream()
+        val resolvedHash = if (p2p) resolvedInfoHash() else null
+        val resolvedTrackers = if (p2p) extractedTrackers() else emptyList()
+        val parsedSeeders = if (p2p) extractSeedersFromText(combinedText) else 0
 
         return RawStreamCandidate(
             name = displayTitle,
@@ -302,12 +369,52 @@ data class StremioStream(
             bingeGroup = behaviorHints?.bingeGroup,
             extraMetadata = listOfNotNull(name, title, description)
                 .joinToString(" ")
-                .replace('\n', ' ')
+                .replace('\n', ' '),
+            isP2pTorrent = p2p,
+            infoHash = resolvedHash,
+            fileIdx = fileIdx,
+            trackers = resolvedTrackers,
+            seeders = parsedSeeders
         )
     }
 
     companion object {
         private val SIZE_REGEX = Regex("""(\d+(?:[.,]\d+)?)\s*(GB|GiB|MB|MiB)""", RegexOption.IGNORE_CASE)
+        private val MAGNET_BTIH_REGEX = Regex("""xt=urn:btih:([A-Za-z0-9]{32,40})""", RegexOption.IGNORE_CASE)
+        private val MAGNET_TRACKER_REGEX = Regex("""(?:^|[?&])tr=([^&]+)""", RegexOption.IGNORE_CASE)
+        private val SEEDERS_TEXT_PATTERNS = listOf(
+            Regex("""(?:seeders?|seeds?)\s*[:=]\s*(\d{1,6})""", RegexOption.IGNORE_CASE),
+            Regex("""(\d{1,6})\s*(?:seeders?|seeds?)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bS\s*:\s*(\d{1,6})\b"""),
+            Regex("""\uD83D\uDC64\s*(\d{1,6})""")
+        )
+
+        private fun decodeMagnetParam(encoded: String): String {
+            val out = StringBuilder(encoded.length)
+            var i = 0
+            while (i < encoded.length) {
+                val c = encoded[i]
+                if (c == '%' && i + 2 < encoded.length) {
+                    val hex = encoded.substring(i + 1, i + 3).toIntOrNull(16)
+                    if (hex != null) {
+                        out.append(hex.toChar())
+                        i += 3
+                        continue
+                    }
+                }
+                out.append(if (c == '+') ' ' else c)
+                i++
+            }
+            return out.toString()
+        }
+
+        fun extractSeedersFromText(text: String): Int {
+            for (pattern in SEEDERS_TEXT_PATTERNS) {
+                val value = pattern.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (value != null && value >= 0) return value
+            }
+            return 0
+        }
 
         fun extractSizeBytesFromText(text: String): Long {
             val match = SIZE_REGEX.find(text) ?: return 0L

@@ -121,6 +121,10 @@ internal fun buildDesktopExternalPlayerCommand(
     when (player.id) {
         "mpv", "celluloid" -> {
             val prefix = if (player.id == "celluloid") "--mpv-" else "--"
+            if (player.id == "mpv") {
+                // Prevent mpv from writing continuous terminal status lines or touching TTY when spawned from KELP.
+                cmd.add("--terminal=no")
+            }
             if (request.title.isNotBlank()) {
                 cmd.add("${prefix}force-media-title=${request.title}")
             }
@@ -165,10 +169,43 @@ internal fun buildDesktopExternalPlayerCommand(
     return cmd
 }
 
+private fun nullDeviceFile(): File {
+    val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+    return File(if (isWindows) "NUL" else "/dev/null")
+}
+
+private fun startDetachedProcess(command: List<String>): Process {
+    val pb = ProcessBuilder(command)
+        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
+    val nullDev = nullDeviceFile()
+    if (nullDev.exists()) {
+        pb.redirectInput(ProcessBuilder.Redirect.from(nullDev))
+    }
+    return pb.start()
+}
+
 actual fun launchExternalPlayer(request: ExternalPlayerRequest): ExternalPlayerResult {
     val cleanUrl = request.url.trim()
     if (cleanUrl.isBlank()) {
         return ExternalPlayerResult(false, errorMessage = "Empty stream URL")
+    }
+    if (cleanUrl.startsWith("magnet:", ignoreCase = true) && request.targetAppId == null) {
+        return runCatching {
+            val os = System.getProperty("os.name").orEmpty().lowercase()
+            val cmd = when {
+                os.contains("win") -> listOf("cmd", "/c", "start", "", cleanUrl)
+                os.contains("mac") -> listOf("open", cleanUrl)
+                else -> listOf("xdg-open", cleanUrl)
+            }
+            startDetachedProcess(cmd)
+            KelpLogger.info("PLAYER", "Opened magnet URI via system handler")
+            ExternalPlayerResult(launched = true, playerName = "BitTorrent")
+        }.onFailure { err ->
+            KelpLogger.error("PLAYER", "Failed to open magnet URI via system handler", err)
+        }.getOrElse { err ->
+            ExternalPlayerResult(false, errorMessage = err.message ?: err::class.simpleName)
+        }
     }
     val installed = detectInstalledExternalPlayers()
     val chosen = request.targetAppId?.let { id -> installed.firstOrNull { it.id == id } }
@@ -177,9 +214,7 @@ actual fun launchExternalPlayer(request: ExternalPlayerRequest): ExternalPlayerR
 
     return runCatching {
         val command = buildDesktopExternalPlayerCommand(chosen, request.copy(url = cleanUrl))
-        ProcessBuilder(command)
-            .redirectErrorStream(true)
-            .start()
+        startDetachedProcess(command)
         KelpLogger.info("PLAYER", "Launched desktop external player=${chosen.displayName}")
         ExternalPlayerResult(launched = true, playerName = chosen.displayName)
     }.onFailure { err ->

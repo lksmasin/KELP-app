@@ -117,9 +117,12 @@ class KelpSyncTest {
             relayBaseUrl = "https://relay.kelp.page",
             lanHost = "192.168.1.42",
             lanPort = 48155,
-            senderName = "Obývák TV"
+            senderName = "Obývák TV",
+            senderPlatform = SyncPlatformKind.ANDROID_TV
         )
         val qrUri = SyncCrypto.buildPairingQrUri(info)
+        // Default relay URL is omitted to keep QR codes compact and easier to scan from TVs
+        assertFalse(qrUri.contains("relay="))
         val parsed = SyncCrypto.parsePairingInput(qrUri)
         val direct = assertIs<ParsedPairingInput.DirectPairing>(parsed)
         assertEquals(key, direct.info.syncKeyBase64Url)
@@ -127,6 +130,19 @@ class KelpSyncTest {
         assertEquals("192.168.1.42", direct.info.lanHost)
         assertEquals(48155, direct.info.lanPort)
         assertEquals("Obývák TV", direct.info.senderName)
+        assertEquals(SyncPlatformKind.ANDROID_TV, direct.info.senderPlatform)
+
+        // Canonical content hash ignores volatile generatedAtEpochMs timestamp
+        val docA = KelpSyncDocument(
+            sourceDeviceId = "dev_1",
+            sourceDeviceName = "TV",
+            sourcePlatform = SyncPlatformKind.ANDROID_TV,
+            generatedAtEpochMs = 1_000L
+        )
+        val docB = docA.copy(generatedAtEpochMs = 9_999_999L)
+        assertEquals(SyncCrypto.computeDocumentContentHash(docA), SyncCrypto.computeDocumentContentHash(docB))
+        val docC = docA.copy(sharedSettings = SyncSharedSettings(subtitleFontSizeSp = 30))
+        assertNotEquals(SyncCrypto.computeDocumentContentHash(docA), SyncCrypto.computeDocumentContentHash(docC))
 
         // Short 6-char code roundtrip
         val shortCode = SyncCrypto.generateShortPairCode()

@@ -94,8 +94,14 @@ actual fun scanLocalMediaDirectory(
 }
 
 actual fun readTextFileOrNull(path: String): String? = runCatching {
-    val file = File(path)
-    if (file.exists() && file.isFile) file.readText(Charsets.UTF_8) else null
+    val trimmed = path.trim()
+    val clean = if (trimmed.startsWith("file://", ignoreCase = true)) {
+        runCatching { File(URI(trimmed)).absolutePath }.getOrDefault(trimmed.removePrefix("file://"))
+    } else {
+        trimmed
+    }
+    val file = File(clean)
+    if (file.exists() && file.isFile) file.readText(Charsets.UTF_8).removePrefix("\uFEFF") else null
 }.getOrNull()
 
 actual fun writeTextFile(path: String, content: String): Boolean = runCatching {

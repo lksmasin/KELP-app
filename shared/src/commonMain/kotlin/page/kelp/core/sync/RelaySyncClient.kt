@@ -1,6 +1,7 @@
 package page.kelp.core.sync
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -9,6 +10,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.serialization.Serializable
@@ -27,6 +29,12 @@ data class RelayDevicesResponse(
     val devices: List<RelayDeviceSummary> = emptyList()
 )
 
+sealed class RelayListDevicesResult {
+    data class Success(val devices: List<RelayDeviceSummary>, val indexEtag: String?) : RelayListDevicesResult()
+    data object NotModified : RelayListDevicesResult()
+    data object Error : RelayListDevicesResult()
+}
+
 /**
  * HTTP client for the Zero-Knowledge KELP Sync Relay (Cloudflare Worker + KV).
  *
@@ -37,17 +45,36 @@ class RelaySyncClient(
     private val httpClient: HttpClient,
     private val json: Json = StremioAddonClient.DefaultStremioJson
 ) {
-    suspend fun listVaultDevices(
+    suspend fun listVaultDevicesConditional(
         relayBaseUrl: String,
-        material: SyncVaultMaterial
-    ): List<RelayDeviceSummary>? = runCatching {
+        material: SyncVaultMaterial,
+        ifNoneMatch: String? = null
+    ): RelayListDevicesResult = runCatching {
         val base = relayBaseUrl.trimEnd('/')
         val resp = httpClient.get("$base/v1/vault/${material.vaultId}/devices") {
             header(HEADER_AUTH, material.authToken)
+            if (!ifNoneMatch.isNullOrBlank()) {
+                header(HttpHeaders.IfNoneMatch, ifNoneMatch)
+            }
         }
-        if (!resp.status.isSuccess()) return@runCatching null
-        json.decodeFromString(RelayDevicesResponse.serializer(), resp.bodyAsText()).devices
-    }.getOrNull()
+        if (resp.status == HttpStatusCode.NotModified) {
+            return@runCatching RelayListDevicesResult.NotModified
+        }
+        if (!resp.status.isSuccess()) return@runCatching RelayListDevicesResult.Error
+        val parsed = json.decodeFromString(RelayDevicesResponse.serializer(), resp.bodyAsText())
+        RelayListDevicesResult.Success(
+            devices = parsed.devices,
+            indexEtag = resp.headers[HttpHeaders.ETag]
+        )
+    }.getOrDefault(RelayListDevicesResult.Error)
+
+    suspend fun listVaultDevices(
+        relayBaseUrl: String,
+        material: SyncVaultMaterial
+    ): List<RelayDeviceSummary>? = when (val res = listVaultDevicesConditional(relayBaseUrl, material, null)) {
+        is RelayListDevicesResult.Success -> res.devices
+        else -> null
+    }
 
     suspend fun downloadDeviceEnvelope(
         relayBaseUrl: String,
@@ -76,6 +103,18 @@ class RelaySyncClient(
             setBody(json.encodeToString(EncryptedSyncEnvelope.serializer(), envelope))
         }
         resp.status.isSuccess()
+    }.getOrDefault(false)
+
+    suspend fun deleteDeviceEnvelope(
+        relayBaseUrl: String,
+        material: SyncVaultMaterial,
+        deviceId: String
+    ): Boolean = runCatching {
+        val base = relayBaseUrl.trimEnd('/')
+        val resp = httpClient.delete("$base/v1/vault/${material.vaultId}/devices/$deviceId") {
+            header(HEADER_AUTH, material.authToken)
+        }
+        resp.status.isSuccess() || resp.status == HttpStatusCode.NotFound
     }.getOrDefault(false)
 
     suspend fun depositShortPairCode(

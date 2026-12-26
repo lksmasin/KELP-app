@@ -145,12 +145,11 @@ class ScreensaverEngineTest {
         assertTrue(shifts.all { it.dxDp in -10..10 && it.dyDp in -10..10 })
         assertEquals(shifts[0], ScreensaverEngine.computePixelShift(8, maxOffsetDp = 10))
 
-        // Escalation disabled when menu screensaver is off
+        // Menu screensaver never escalates from player pause regardless of menu timeout
         assertNull(ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 0, pauseShowcaseSeconds = 15))
-        // Escalation respects 5-minute floor for short menu timeouts and scales for longer ones
-        assertEquals(300, ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 1, pauseShowcaseSeconds = 15))
-        assertEquals(300, ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 3, pauseShowcaseSeconds = 15))
-        assertEquals(600, ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 10, pauseShowcaseSeconds = 15))
+        assertNull(ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 1, pauseShowcaseSeconds = 15))
+        assertNull(ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 3, pauseShowcaseSeconds = 15))
+        assertNull(ScreensaverEngine.computeLongPauseEscalationSeconds(menuScreensaverMinutes = 10, pauseShowcaseSeconds = 15))
 
         // Pointer movement jitter guard
         assertFalse(ScreensaverEngine.isPointerMovementWake(2f, 3f))

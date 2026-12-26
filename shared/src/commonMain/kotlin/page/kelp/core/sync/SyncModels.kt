@@ -52,7 +52,10 @@ data class SyncConfig(
     val syncSettings: Boolean = true,
     val allowRemoteOpen: Boolean = true,
     val lastSyncEpochMs: Long = 0L,
-    val lastSyncSummary: String = ""
+    val lastSyncSummary: String = "",
+    val lastUploadedContentHash: String = "",
+    val lastUploadedEpochMs: Long = 0L,
+    val lastIndexEtag: String = ""
 ) {
     val isConfigured: Boolean
         get() = enabled && syncKeyBase64Url.isNotBlank() && deviceId.isNotBlank()
@@ -119,6 +122,9 @@ data class SyncSharedSettings(
     val subtitleBgOpacity: Float = 0.65f,
     val subtitleFontWeight: String = "bold",
     val subtitleBottomOffsetDp: Int = 48,
+    val subtitleEncoding: String = "auto",
+    val p2pMode: String = "embedded",
+    val torrServerUrl: String = "",
     val skipIntroEnabled: Boolean = true,
     val upNextPopupEnabled: Boolean = true,
     val autoPlayNextEpisodeEnabled: Boolean = true
@@ -175,7 +181,8 @@ data class SyncPairingInfo(
     val relayBaseUrl: String = SyncConfig.DEFAULT_RELAY_BASE_URL,
     val lanHost: String? = null,
     val lanPort: Int = 0,
-    val senderName: String? = null
+    val senderName: String? = null,
+    val senderPlatform: SyncPlatformKind = SyncPlatformKind.DESKTOP
 )
 
 @Serializable

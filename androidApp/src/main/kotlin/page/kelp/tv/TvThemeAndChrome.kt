@@ -198,6 +198,7 @@ fun TvChromeScaffold(
     onOpenProfileSwitcher: () -> Unit = {},
     onOpenProfileManager: () -> Unit = {},
     onOpenSettings: () -> Unit = { onSelectTab(TvSectionTab.SETTINGS) },
+    onExitApp: (() -> Unit)? = null,
     installedAddonsCount: Int = 0,
     isForegroundActive: Boolean = true,
     isMediaCenterMode: Boolean = false,
@@ -221,7 +222,7 @@ fun TvChromeScaffold(
     val selectedIndex = visibleTabs.indexOf(activeTab).coerceAtLeast(0)
     val tabFocusRequesters = remember { List(visibleTabs.size) { FocusRequester() } }
     val contentEntryFocusRequester = remember { FocusRequester() }
-    val drawerItemCount = profiles.size + 4
+    val drawerItemCount = profiles.size + (if (onExitApp != null) 5 else 4)
     val drawerItemRequesters = remember(drawerItemCount) { List(drawerItemCount) { FocusRequester() } }
     var isTopTabRowFocused by remember { mutableStateOf(false) }
     var doesChromeHaveFocus by remember { mutableStateOf(false) }
@@ -501,6 +502,7 @@ fun TvChromeScaffold(
             val manageIdx = profiles.size + 1
             val settingsIdx = profiles.size + 2
             val aboutIdx = profiles.size + 3
+            val exitIdx = profiles.size + 4
 
             Box(
                 modifier = Modifier
@@ -796,6 +798,44 @@ fun TvChromeScaffold(
                                 focusedContentColor = Color.Black
                             )
                         )
+
+                        // 4. Exit App
+                        if (onExitApp != null) {
+                            var isExitFocused by remember { mutableStateOf(false) }
+                            ListItem(
+                                selected = false,
+                                onClick = {
+                                    closeSideMenu(returnFocusToTopBar = false)
+                                    onExitApp()
+                                },
+                                modifier = Modifier
+                                    .onFocusChanged { isExitFocused = it.isFocused }
+                                    .tvTrappedVerticalNavigation(
+                                        index = exitIdx,
+                                        requesters = drawerItemRequesters,
+                                        onRight = { closeSideMenu(returnFocusToTopBar = true) }
+                                    ),
+                                leadingContent = {
+                                    KelpIcon(
+                                        icon = KelpIconType.POWER,
+                                        color = if (isExitFocused) Color.Black else TvPalette.TextSecondary,
+                                        size = 20.dp
+                                    )
+                                },
+                                headlineContent = {
+                                    Text(
+                                        text = s.drawerExitApp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(
+                                    containerColor = Color.Transparent,
+                                    focusedContainerColor = Color.White,
+                                    contentColor = Color.White,
+                                    focusedContentColor = Color.Black
+                                )
+                            )
+                        }
                     }
 
                     // Subtle non-focusable brand footer at the bottom of the drawer

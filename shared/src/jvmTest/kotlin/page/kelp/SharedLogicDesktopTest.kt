@@ -5,9 +5,14 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import page.kelp.core.player.DesktopGpuVendor
+import page.kelp.core.player.DesktopHardwareProbe
+import page.kelp.core.player.DesktopHardwareProfile
+import page.kelp.core.player.DesktopOsKind
 import page.kelp.core.player.ExternalPlayerApp
 import page.kelp.core.player.ExternalPlayerRequest
 import page.kelp.core.player.LibMpvJnaBackend
+import page.kelp.core.player.PlayerEngineConfig
 import page.kelp.core.player.buildDesktopExternalPlayerCommand
 import page.kelp.ui.KelpBrandPaths
 import kotlin.test.Test
@@ -168,6 +173,7 @@ class SharedLogicDesktopTest {
             req
         )
         assertEquals("/usr/bin/mpv", mpvCmd.first())
+        assertTrue(mpvCmd.contains("--terminal=no"), "mpv command must disable terminal output to prevent pipe freeze: $mpvCmd")
         assertTrue(mpvCmd.contains("--force-media-title=Dune: Part Two"))
         assertTrue(mpvCmd.contains("--start=125"))
         assertTrue(mpvCmd.contains("--user-agent=KELP/7.0"))
@@ -219,5 +225,95 @@ class SharedLogicDesktopTest {
         assertTrue(!sharedAndroidUpdater.contains("ACTION_MANAGE_UNKNOWN_APP_SOURCES"))
         assertTrue(!sharedAndroidUpdater.contains("canRequestPackageInstalls"))
         assertTrue(!sharedAndroidUpdater.contains("application/vnd.android.package-archive"))
+    }
+
+    @Test
+    fun testDesktopHardwareProbeAutoAndManualMpvGpuPlans() {
+        val intelLinuxHw = DesktopHardwareProfile(
+            osKind = DesktopOsKind.LINUX,
+            primaryGpuVendor = DesktopGpuVendor.INTEL,
+            detectedVendors = setOf(DesktopGpuVendor.INTEL),
+            gpuSummary = "Intel GPU (VA-API • Vulkan • EGL)",
+            hasDrmRenderNode = true,
+            hasVaapiLib = true,
+            hasVulkanLib = true,
+            hasEglLib = true,
+            isHeadless = false,
+            supportsWindowTranslucency = true
+        )
+        val intelAuto = DesktopHardwareProbe.resolvePlan(PlayerEngineConfig(), intelLinuxHw, nativeHostEnabled = true)
+        assertTrue(intelAuto.useNativeGpuWindow)
+        assertEquals("gpu", intelAuto.vo)
+        assertEquals("opengl", intelAuto.gpuApi)
+        assertEquals("x11egl", intelAuto.gpuContext)
+        assertEquals("vaapi,auto-safe", intelAuto.hwdec)
+        assertEquals("fast", intelAuto.profile)
+        assertEquals("hable", intelAuto.toneMapping)
+        assertEquals(false, intelAuto.hdrComputePeak)
+        assertEquals("no", intelAuto.hrSeek)
+        assertEquals("150MiB", intelAuto.demuxerMaxBytes)
+        assertEquals("50MiB", intelAuto.demuxerMaxBackBytes)
+        assertTrue(intelAuto.audioNormalizeDownmix)
+
+        val vulkanOverride = DesktopHardwareProbe.resolvePlan(
+            PlayerEngineConfig(
+                desktopVideoOutput = "gpu-next",
+                desktopGpuApi = "vulkan",
+                desktopGpuProfile = "high-quality",
+                desktopHdrToneMapping = "spline",
+                desktopFastSeek = false,
+                decoderMode = "vulkan",
+                bufferProfile = "high"
+            ),
+            intelLinuxHw,
+            nativeHostEnabled = true
+        )
+        assertTrue(vulkanOverride.useNativeGpuWindow)
+        assertEquals("gpu-next,gpu", vulkanOverride.vo)
+        assertEquals("vulkan", vulkanOverride.gpuApi)
+        assertEquals("x11vk", vulkanOverride.gpuContext)
+        assertEquals("vulkan,vulkan-copy,auto-safe", vulkanOverride.hwdec)
+        assertEquals("high-quality", vulkanOverride.profile)
+        assertEquals("spline", vulkanOverride.toneMapping)
+        assertEquals(true, vulkanOverride.hdrComputePeak)
+        assertEquals("yes", vulkanOverride.hrSeek)
+        assertEquals("256MiB", vulkanOverride.demuxerMaxBytes)
+
+        val nvidiaLinuxHw = intelLinuxHw.copy(
+            primaryGpuVendor = DesktopGpuVendor.NVIDIA,
+            detectedVendors = setOf(DesktopGpuVendor.NVIDIA)
+        )
+        val nvidiaAuto = DesktopHardwareProbe.resolvePlan(PlayerEngineConfig(), nvidiaLinuxHw, nativeHostEnabled = true)
+        assertEquals("vulkan", nvidiaAuto.gpuApi)
+        assertEquals("x11vk", nvidiaAuto.gpuContext)
+        assertEquals("nvdec,auto-safe", nvidiaAuto.hwdec)
+        assertEquals("default", nvidiaAuto.profile)
+
+        val windowsHw = DesktopHardwareProfile(
+            osKind = DesktopOsKind.WINDOWS,
+            primaryGpuVendor = DesktopGpuVendor.UNKNOWN,
+            detectedVendors = emptySet(),
+            gpuSummary = "Windows GPU (D3D11 • Vulkan • OpenGL)",
+            hasDrmRenderNode = true,
+            hasVaapiLib = false,
+            hasVulkanLib = true,
+            hasEglLib = false,
+            isHeadless = false,
+            supportsWindowTranslucency = true
+        )
+        val winAuto = DesktopHardwareProbe.resolvePlan(PlayerEngineConfig(), windowsHw, nativeHostEnabled = true)
+        assertTrue(winAuto.useNativeGpuWindow)
+        assertEquals("d3d11", winAuto.gpuApi)
+        assertEquals("d3d11", winAuto.gpuContext)
+        assertEquals("d3d11va,auto-safe", winAuto.hwdec)
+
+        val swFallback = DesktopHardwareProbe.resolvePlan(
+            PlayerEngineConfig(desktopVideoOutput = "sw"),
+            intelLinuxHw,
+            nativeHostEnabled = true
+        )
+        assertEquals(false, swFallback.useNativeGpuWindow)
+        assertEquals("libmpv", swFallback.vo)
+        assertEquals("auto-copy", swFallback.hwdec)
     }
 }

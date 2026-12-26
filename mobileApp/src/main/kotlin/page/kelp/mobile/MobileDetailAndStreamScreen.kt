@@ -1098,7 +1098,12 @@ fun MobileStreamPickerSheet(
             .distinct()
     }
 
-    val filteredSorted = remember(rawStreams, activeFilter, activeAddonFilter, sortMode) {
+    val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
+    val addonPriorityById = remember(installedAddons) {
+        installedAddons.associate { it.manifest.id to it.priority }
+    }
+
+    val filteredSorted = remember(rawStreams, activeFilter, activeAddonFilter, sortMode, addonPriorityById) {
         val byAddon = if (activeAddonFilter != null) {
             rawStreams.filter { it.sourceAddonId == "kelp_offline" || it.sourceAddonName == activeAddonFilter }
         } else rawStreams
@@ -1106,7 +1111,7 @@ fun MobileStreamPickerSheet(
             val tags = stream.parsedTags ?: MediaTagParser.parse(stream.title)
             activeFilter.matches(tags, isOfflineCopy = stream.sourceAddonId == "kelp_offline")
         }
-        StreamProcessor.sortStreams(byQuick, sortMode)
+        StreamProcessor.sortStreams(byQuick, sortMode, addonPriorityById = addonPriorityById)
     }
 
     val headerSubtitle = when (val mode = detail.streamPickerMode) {
@@ -1314,6 +1319,10 @@ private fun MobileStreamCard(
     val badges: List<Pair<String, Boolean>> = remember(stream, tags, isRecommendedTop, isOffline, s) {
         buildList {
             if (isOffline) add(s.streamBadgeOnDevice to true)
+            if (stream.isP2pTorrent) {
+                val p2pTag = if (stream.seeders > 0) "P2P • ${stream.seeders}" else "P2P"
+                add(p2pTag to false)
+            }
             val langBadge = tags.localizedLanguageBadge(s)
             if (langBadge.isNotBlank()) {
                 val em = tags.hasCzOrSkAudio || tags.hasCzOrSkSubtitles

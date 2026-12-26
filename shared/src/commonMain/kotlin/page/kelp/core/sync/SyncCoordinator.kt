@@ -24,7 +24,9 @@ import page.kelp.core.storage.KelpStorageRepository
 /**
  * Orchestrates Hybrid Zero-Knowledge Synchronization across Android Mobile, Android TV, and Desktop:
  * 1. LAN P2P Sync (UDP discovery + embedded HTTP/1.1 ServerSocket + AES-256-GCM + Remote Open "Přehrát na TV")
- * 2. Zero-Knowledge Relay Sync (Cloudflare Worker + KV, per-device encrypted blobs, ETag caching, 6-char pairing codes)
+ * 2. Quota-Optimized Zero-Knowledge Relay Sync (Cloudflare Worker + KV v3 single-key index,
+ *    canonical content-hash dirty tracking so idle polls make 0 KV writes, `If-None-Match` 304 support,
+ *    and 6-char pairing codes).
  */
 class SyncCoordinator(
     private val scope: CoroutineScope,
@@ -35,6 +37,7 @@ class SyncCoordinator(
     private val onRemoteLiveTvSourcesApplied: (List<LiveTvSource>, Long) -> Unit,
     private val onRemoteSharedSettingsApplied: (SyncSharedSettings) -> Unit,
     private val onAddonsReloadRequested: () -> Unit,
+    private val isPlaybackActiveProvider: () -> Boolean = { false },
     private val lanTransport: LanSyncTransport = createPlatformLanSyncTransport(),
     private val json: Json = StremioAddonClient.DefaultStremioJson
 ) {
@@ -46,6 +49,10 @@ class SyncCoordinator(
 
     private val _peers = MutableStateFlow<List<SyncPeerInfo>>(storage.loadSyncPeers())
     val peers: StateFlow<List<SyncPeerInfo>> = _peers.asStateFlow()
+
+    // Ephemeral LAN peer discovered from a QR/short-code payload before the first handshake reveals its real deviceId.
+    // Kept strictly in memory so ghost `lan_*` entries are never persisted in SQLite.
+    private var pendingBootstrapPeer: SyncPeerInfo? = null
 
     private val _status = MutableStateFlow(
         SyncStatusUiState(
@@ -104,7 +111,7 @@ class SyncCoordinator(
         if (!cfg.isConfigured) return
         ensureLanServerRunning()
         startPeriodicSyncLoop()
-        scheduleAutoSync(delayMs = 1_500L)
+        scheduleAutoSync(delayMs = 2_500L)
     }
 
     fun shutdown() {
@@ -127,7 +134,8 @@ class SyncCoordinator(
             relayBaseUrl = cfg.relayBaseUrl,
             lanHost = lanIp,
             lanPort = serverHandle?.boundPort ?: 0,
-            senderName = cfg.deviceName
+            senderName = cfg.deviceName,
+            senderPlatform = SyncPlatformKind.fromWireName(currentPlatformKind())
         )
         return SyncCrypto.buildPairingQrUri(info)
     }
@@ -139,7 +147,9 @@ class SyncCoordinator(
             enabled = true,
             deviceId = current.deviceId.ifBlank { SyncCrypto.generateDeviceId() },
             deviceName = current.deviceName.ifBlank { defaultSyncDeviceName() },
-            syncKeyBase64Url = key
+            syncKeyBase64Url = key,
+            lastUploadedContentHash = "",
+            lastIndexEtag = ""
         )
         _config.value = updated
         persistConfig(updated)
@@ -151,7 +161,7 @@ class SyncCoordinator(
             lanIps = getLocalLanIpv4Addresses(),
             lastError = null
         )
-        scheduleAutoSync(delayMs = 800L)
+        scheduleAutoSync(delayMs = 1_200L)
         return updated
     }
 
@@ -183,6 +193,7 @@ class SyncCoordinator(
 
     fun disconnectSync(clearKey: Boolean = true) {
         stopTransport()
+        pendingBootstrapPeer = null
         if (clearKey) {
             storage.clearSyncPeersAndEtags()
             _peers.value = emptyList()
@@ -190,7 +201,9 @@ class SyncCoordinator(
         val updated = _config.value.copy(
             enabled = false,
             syncKeyBase64Url = if (clearKey) "" else _config.value.syncKeyBase64Url,
-            lastSyncSummary = ""
+            lastSyncSummary = "",
+            lastUploadedContentHash = if (clearKey) "" else _config.value.lastUploadedContentHash,
+            lastIndexEtag = if (clearKey) "" else _config.value.lastIndexEtag
         )
         _config.value = updated
         persistConfig(updated)
@@ -199,6 +212,32 @@ class SyncCoordinator(
             statusText = if (clearKey) KelpI18n.current.syncDisconnected else KelpI18n.current.syncPaused,
             lanIps = getLocalLanIpv4Addresses()
         )
+    }
+
+    fun removeSyncedDevice(deviceId: String, onDone: (Boolean) -> Unit = {}) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isBlank()) {
+            onDone(false)
+            return
+        }
+        scope.launch {
+            val cfg = _config.value
+            if (cfg.isConfigured && cfg.remoteRelayEnabled && cfg.relayBaseUrl.isNotBlank()) {
+                val material = runCatching { SyncCrypto.deriveVaultMaterial(cfg.syncKeyBase64Url) }.getOrNull()
+                if (material != null) {
+                    relayClient.deleteDeviceEnvelope(cfg.relayBaseUrl, material, cleanId)
+                }
+            }
+            storage.deleteSyncPeer(cleanId)
+            if (pendingBootstrapPeer?.deviceId == cleanId) {
+                pendingBootstrapPeer = null
+            }
+            _peers.value = _peers.value.filterNot { it.deviceId == cleanId }
+            val updatedCfg = _config.value.copy(lastIndexEtag = "")
+            _config.value = updatedCfg
+            persistConfig(updatedCfg)
+            onDone(true)
+        }
     }
 
     fun generateShortPairCode(onResult: (String?, String) -> Unit = { _, _ -> }) {
@@ -210,7 +249,8 @@ class SyncCoordinator(
                 relayBaseUrl = cfg.relayBaseUrl,
                 lanHost = lanIp,
                 lanPort = serverHandle?.boundPort ?: 0,
-                senderName = cfg.deviceName
+                senderName = cfg.deviceName,
+                senderPlatform = SyncPlatformKind.fromWireName(currentPlatformKind())
             )
             val code = relayClient.depositShortPairCode(cfg.relayBaseUrl, info)
             if (code != null) {
@@ -245,7 +285,7 @@ class SyncCoordinator(
                 is ParsedPairingInput.DirectPairing -> {
                     applyPairingInfo(parsed.info)
                     onComplete(true, KelpI18n.current.syncPairedStartingSync)
-                    syncNow()
+                    syncNow(manual = true)
                 }
 
                 is ParsedPairingInput.ShortRelayCode -> {
@@ -258,7 +298,7 @@ class SyncCoordinator(
                     if (claimed != null) {
                         applyPairingInfo(claimed)
                         onComplete(true, KelpI18n.current.syncCodeAcceptedStartingSync)
-                        syncNow()
+                        syncNow(manual = true)
                     } else {
                         val err = KelpI18n.current.syncCodeNotFoundOrExpired
                         _status.value = _status.value.copy(
@@ -279,49 +319,52 @@ class SyncCoordinator(
         if (keyChanged) {
             storage.clearSyncPeersAndEtags()
             _peers.value = emptyList()
+            pendingBootstrapPeer = null
         }
         val updated = current.copy(
             enabled = true,
             deviceId = current.deviceId.ifBlank { SyncCrypto.generateDeviceId() },
             deviceName = current.deviceName.ifBlank { defaultSyncDeviceName() },
             syncKeyBase64Url = info.syncKeyBase64Url,
-            relayBaseUrl = info.relayBaseUrl.ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL }
+            relayBaseUrl = info.relayBaseUrl.ifBlank { SyncConfig.DEFAULT_RELAY_BASE_URL },
+            lastUploadedContentHash = "",
+            lastIndexEtag = ""
         )
         _config.value = updated
         persistConfig(updated)
 
         if (!info.lanHost.isNullOrBlank() && info.lanPort > 0) {
-            val bootstrapPeer = SyncPeerInfo(
+            // Keep strictly in-memory for the initial LAN handshake; never persist synthetic `lan_*` peer to SQLite
+            pendingBootstrapPeer = SyncPeerInfo(
                 deviceId = "lan_${info.lanHost}_${info.lanPort}",
                 name = info.senderName?.takeIf { it.isNotBlank() } ?: KelpI18n.current.syncPairedDeviceFallback,
-                platform = SyncPlatformKind.ANDROID_TV,
+                platform = info.senderPlatform,
                 lastHost = info.lanHost,
                 lastPort = info.lanPort,
                 lastSeenEpochMs = currentTimeMillis(),
                 isOnlineOnLan = true
             )
-            upsertPeer(bootstrapPeer)
         }
 
         ensureLanServerRunning()
         startPeriodicSyncLoop()
     }
 
-    fun scheduleAutoSync(delayMs: Long = 3_000L) {
+    fun scheduleAutoSync(delayMs: Long = MUTATION_DEBOUNCE_MS) {
         if (!_config.value.isConfigured) return
         autoSyncJob?.cancel()
         autoSyncJob = scope.launch {
             delay(delayMs)
-            syncNow()
+            syncNow(manual = false)
         }
     }
 
-    fun syncNow() {
+    fun syncNow(manual: Boolean = true) {
         val cfg = _config.value
         if (!cfg.isConfigured) return
         scope.launch {
             syncMutex.withLock {
-                performFullSyncLocked()
+                performFullSyncLocked(manual = manual)
             }
         }
     }
@@ -368,10 +411,10 @@ class SyncCoordinator(
         periodicSyncJob?.cancel()
         periodicSyncJob = scope.launch {
             while (true) {
-                delay(5L * 60L * 1000L) // Every 5 minutes while app is active
-                if (_config.value.isConfigured) {
+                delay(PERIODIC_POLL_INTERVAL_MS)
+                if (_config.value.isConfigured && !isPlaybackActiveProvider()) {
                     syncMutex.withLock {
-                        performFullSyncLocked()
+                        performFullSyncLocked(manual = false)
                     }
                 }
             }
@@ -443,7 +486,7 @@ class SyncCoordinator(
         val isNewOrBackOnline = existing == null || !existing.isOnlineOnLan
         upsertPeer(updated)
         if (isNewOrBackOnline) {
-            scheduleAutoSync(delayMs = 1_200L)
+            scheduleAutoSync(delayMs = 2_000L)
         }
     }
 
@@ -498,7 +541,7 @@ class SyncCoordinator(
         return true
     }
 
-    private suspend fun performFullSyncLocked() {
+    private suspend fun performFullSyncLocked(manual: Boolean) {
         val cfg = _config.value
         if (!cfg.isConfigured) return
         val material = runCatching { SyncCrypto.deriveVaultMaterial(cfg.syncKeyBase64Url) }.getOrElse {
@@ -518,12 +561,17 @@ class SyncCoordinator(
 
         var lanSyncedCount = 0
         var relayPulledCount = 0
+        var relayReachable = false
         var relayPushed = false
-        var totalMergedChanges = 0
+        var nextIndexEtag = cfg.lastIndexEtag
+        var nextUploadedHash = cfg.lastUploadedContentHash
+        var nextUploadedAtMs = cfg.lastUploadedEpochMs
 
-        // 1. Direct LAN P2P exchange with known/online peers
+        // 1. Direct LAN P2P exchange with known/online peers (plus any in-memory pairing bootstrap peer)
         if (cfg.lanSyncEnabled) {
-            val candidates = _peers.value.filter { !it.lastHost.isNullOrBlank() && it.lastPort > 0 }
+            val candidates = (_peers.value + listOfNotNull(pendingBootstrapPeer))
+                .filter { !it.lastHost.isNullOrBlank() && it.lastPort > 0 }
+                .distinctBy { "${it.lastHost}:${it.lastPort}" }
             for (peer in candidates) {
                 val localDoc = buildLocalDocument(cfg)
                 val localEnv = SyncCrypto.encryptDocument(localDoc, material)
@@ -541,12 +589,10 @@ class SyncCoordinator(
                         )
                         if (outcome.hasAnyChanges) {
                             applyMergedDocument(outcome, cfg)
-                            totalMergedChanges += outcome.changedWatchedCount + outcome.changedCollectionCount + outcome.changedAddonCount
                         }
                         val now = currentTimeMillis()
-                        // Remove synthetic bootstrap peer id if real deviceId replaced it
-                        if (peer.deviceId.startsWith("lan_") && remoteDoc.sourceDeviceId != peer.deviceId) {
-                            _peers.value = _peers.value.filterNot { it.deviceId == peer.deviceId }
+                        if (peer.deviceId.startsWith("lan_")) {
+                            pendingBootstrapPeer = null
                         }
                         upsertPeer(
                             SyncPeerInfo(
@@ -562,85 +608,127 @@ class SyncCoordinator(
                         )
                         lanSyncedCount++
                     }
-                } else {
+                } else if (!peer.deviceId.startsWith("lan_")) {
                     upsertPeer(peer.copy(isOnlineOnLan = false))
                 }
             }
         }
 
-        // 2. Zero-Knowledge Relay Sync (remote across internet)
+        // 2. Quota-Optimized Zero-Knowledge Relay Sync (remote across internet)
         if (cfg.remoteRelayEnabled && cfg.relayBaseUrl.isNotBlank()) {
-            val remoteList = relayClient.listVaultDevices(cfg.relayBaseUrl, material)
-            if (remoteList != null) {
-                for (entry in remoteList) {
-                    if (entry.deviceId == cfg.deviceId) continue
-                    val cachedEtag = storage.getRemoteEtag(entry.deviceId)
-                    if (entry.etag.isNotBlank() && entry.etag == cachedEtag) continue
+            val conditionalEtag = if (manual) null else cfg.lastIndexEtag.takeIf { it.isNotBlank() }
+            val listResult = relayClient.listVaultDevicesConditional(
+                relayBaseUrl = cfg.relayBaseUrl,
+                material = material,
+                ifNoneMatch = conditionalEtag
+            )
 
-                    val downloaded = relayClient.downloadDeviceEnvelope(cfg.relayBaseUrl, material, entry.deviceId)
-                    if (downloaded != null) {
-                        val (envelope, etag) = downloaded
-                        val remoteDoc = runCatching { SyncCrypto.decryptDocument(envelope, material) }.getOrNull()
-                        if (remoteDoc != null) {
-                            val localDoc = buildLocalDocument(cfg)
-                            val outcome = SyncMergeEngine.merge(
-                                local = localDoc,
-                                remote = remoteDoc,
-                                includeAddons = cfg.syncAddons,
-                                includeLiveTv = cfg.syncLiveTv,
-                                includeSettings = cfg.syncSettings,
-                                nowEpochMs = currentTimeMillis()
-                            )
-                            if (outcome.hasAnyChanges) {
-                                applyMergedDocument(outcome, cfg)
-                                totalMergedChanges += outcome.changedWatchedCount + outcome.changedCollectionCount + outcome.changedAddonCount
-                            }
-                            if (!etag.isNullOrBlank()) {
-                                storage.saveRemoteEtag(entry.deviceId, etag)
-                            } else if (entry.etag.isNotBlank()) {
-                                storage.saveRemoteEtag(entry.deviceId, entry.etag)
-                            }
-                            val existingPeer = _peers.value.firstOrNull { it.deviceId == remoteDoc.sourceDeviceId }
-                            val now = currentTimeMillis()
-                            upsertPeer(
-                                SyncPeerInfo(
-                                    deviceId = remoteDoc.sourceDeviceId,
-                                    name = remoteDoc.sourceDeviceName.ifBlank { remoteDoc.sourcePlatform.displayLabel },
-                                    platform = remoteDoc.sourcePlatform,
-                                    lastHost = existingPeer?.lastHost,
-                                    lastPort = existingPeer?.lastPort ?: 0,
-                                    lastSeenEpochMs = maxOf(existingPeer?.lastSeenEpochMs ?: 0L, remoteDoc.generatedAtEpochMs),
-                                    lastSyncedEpochMs = now,
-                                    isOnlineOnLan = existingPeer?.isOnlineOnLan ?: false
+            var selfMissingOnRelay = false
+            when (listResult) {
+                RelayListDevicesResult.NotModified -> {
+                    relayReachable = true
+                }
+
+                is RelayListDevicesResult.Success -> {
+                    relayReachable = true
+                    if (!listResult.indexEtag.isNullOrBlank()) {
+                        nextIndexEtag = listResult.indexEtag
+                    }
+                    selfMissingOnRelay = listResult.devices.none { it.deviceId == cfg.deviceId }
+
+                    for (entry in listResult.devices) {
+                        if (entry.deviceId == cfg.deviceId) continue
+                        val cachedEtag = storage.getRemoteEtag(entry.deviceId)
+                        if (entry.etag.isNotBlank() && entry.etag == cachedEtag) continue
+
+                        val downloaded = relayClient.downloadDeviceEnvelope(cfg.relayBaseUrl, material, entry.deviceId)
+                        if (downloaded != null) {
+                            val (envelope, etag) = downloaded
+                            val remoteDoc = runCatching { SyncCrypto.decryptDocument(envelope, material) }.getOrNull()
+                            if (remoteDoc != null) {
+                                val localDoc = buildLocalDocument(cfg)
+                                val outcome = SyncMergeEngine.merge(
+                                    local = localDoc,
+                                    remote = remoteDoc,
+                                    includeAddons = cfg.syncAddons,
+                                    includeLiveTv = cfg.syncLiveTv,
+                                    includeSettings = cfg.syncSettings,
+                                    nowEpochMs = currentTimeMillis()
                                 )
-                            )
-                            relayPulledCount++
+                                if (outcome.hasAnyChanges) {
+                                    applyMergedDocument(outcome, cfg)
+                                }
+                                val effectiveEtag = etag?.takeIf { it.isNotBlank() } ?: entry.etag.takeIf { it.isNotBlank() }
+                                if (effectiveEtag != null) {
+                                    storage.saveRemoteEtag(entry.deviceId, effectiveEtag)
+                                }
+                                val existingPeer = _peers.value.firstOrNull { it.deviceId == remoteDoc.sourceDeviceId }
+                                val now = currentTimeMillis()
+                                upsertPeer(
+                                    SyncPeerInfo(
+                                        deviceId = remoteDoc.sourceDeviceId,
+                                        name = remoteDoc.sourceDeviceName.ifBlank { remoteDoc.sourcePlatform.displayLabel },
+                                        platform = remoteDoc.sourcePlatform,
+                                        lastHost = existingPeer?.lastHost,
+                                        lastPort = existingPeer?.lastPort ?: 0,
+                                        lastSeenEpochMs = maxOf(existingPeer?.lastSeenEpochMs ?: 0L, remoteDoc.generatedAtEpochMs),
+                                        lastSyncedEpochMs = now,
+                                        isOnlineOnLan = existingPeer?.isOnlineOnLan ?: false
+                                    )
+                                )
+                                relayPulledCount++
+                            }
                         }
                     }
                 }
 
-                // Upload our latest merged snapshot to the Zero-Knowledge Relay
+                RelayListDevicesResult.Error -> {
+                    relayReachable = false
+                }
+            }
+
+            // Upload our encrypted snapshot ONLY when local content hash actually changed
+            // (or this device is absent from relay, or >30 days TTL refresh) -> 0 KV writes on idle polls!
+            if (relayReachable) {
                 val finalLocalDoc = buildLocalDocument(cfg)
-                val finalEnvelope = SyncCrypto.encryptDocument(finalLocalDoc, material)
-                relayPushed = relayClient.uploadDeviceEnvelope(cfg.relayBaseUrl, material, finalEnvelope)
+                val contentHash = SyncCrypto.computeDocumentContentHash(finalLocalDoc)
+                val now = currentTimeMillis()
+                val ttlRefreshDue = cfg.lastUploadedEpochMs <= 0L || (now - cfg.lastUploadedEpochMs) >= RELAY_KEEPALIVE_REFRESH_MS
+                val needsUpload = selfMissingOnRelay || contentHash != cfg.lastUploadedContentHash || ttlRefreshDue
+
+                if (needsUpload) {
+                    val finalEnvelope = SyncCrypto.encryptDocument(finalLocalDoc, material)
+                    relayPushed = relayClient.uploadDeviceEnvelope(cfg.relayBaseUrl, material, finalEnvelope)
+                    if (relayPushed) {
+                        nextUploadedHash = contentHash
+                        nextUploadedAtMs = now
+                        // Invalidate cached index ETag because our own PUT updated the vault index
+                        nextIndexEtag = ""
+                    }
+                }
             }
         }
 
         val s = KelpI18n.current
         val summary = when {
-            lanSyncedCount > 0 && relayPushed ->
+            lanSyncedCount > 0 && (relayPushed || relayReachable) ->
                 s.syncSummaryLanAndRelay(lanSyncedCount)
             lanSyncedCount > 0 ->
                 s.syncSummaryLanOnly(lanSyncedCount)
-            relayPushed && relayPulledCount > 0 ->
+            relayPulledCount > 0 ->
                 s.syncSummaryRelayPulled(relayPulledCount)
-            relayPushed ->
+            relayPushed || relayReachable ->
                 s.syncSummaryRelayBackedUp
             else -> null
         }
 
         if (summary != null) {
-            markSyncSuccess(summary)
+            markSyncSuccess(
+                summary = summary,
+                uploadedHash = nextUploadedHash,
+                uploadedAtMs = nextUploadedAtMs,
+                indexEtag = nextIndexEtag
+            )
         } else {
             val err = if (cfg.remoteRelayEnabled) {
                 s.syncErrNoLanNoRelay
@@ -655,9 +743,20 @@ class SyncCoordinator(
         }
     }
 
-    private fun markSyncSuccess(summary: String) {
+    private fun markSyncSuccess(
+        summary: String,
+        uploadedHash: String = _config.value.lastUploadedContentHash,
+        uploadedAtMs: Long = _config.value.lastUploadedEpochMs,
+        indexEtag: String = _config.value.lastIndexEtag
+    ) {
         val now = currentTimeMillis()
-        val updatedCfg = _config.value.copy(lastSyncEpochMs = now, lastSyncSummary = summary)
+        val updatedCfg = _config.value.copy(
+            lastSyncEpochMs = now,
+            lastSyncSummary = summary,
+            lastUploadedContentHash = uploadedHash,
+            lastUploadedEpochMs = uploadedAtMs,
+            lastIndexEtag = indexEtag
+        )
         _config.value = updatedCfg
         persistConfig(updatedCfg)
         _status.value = _status.value.copy(
@@ -706,6 +805,7 @@ class SyncCoordinator(
     }
 
     private fun upsertPeer(peer: SyncPeerInfo) {
+        if (peer.deviceId.isBlank() || peer.deviceId.startsWith("lan_")) return
         storage.saveSyncPeer(peer)
         val current = _peers.value.toMutableList()
         val idx = current.indexOfFirst { it.deviceId == peer.deviceId }
@@ -719,5 +819,8 @@ class SyncCoordinator(
 
     companion object {
         private const val SYNC_CONFIG_CACHE_KEY = "kelp_sync_config_v1"
+        private const val MUTATION_DEBOUNCE_MS = 12_000L
+        private const val PERIODIC_POLL_INTERVAL_MS = 30L * 60L * 1000L
+        private const val RELAY_KEEPALIVE_REFRESH_MS = 30L * 24L * 3600L * 1000L
     }
 }

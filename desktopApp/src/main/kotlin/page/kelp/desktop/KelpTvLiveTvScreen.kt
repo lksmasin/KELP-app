@@ -241,7 +241,7 @@ fun TvLiveTvScreen(
                     activeAddMode = null
                     editingSource = null
                 },
-                onSaveXtream = { edit, name, url, user, pass, fmt, shift, ua ->
+                onSaveXtream = { edit, name, url, user, pass, fmt, epgUrl, shift, ua ->
                     if (edit != null) {
                         controller.updateLiveTvSource(
                             edit.copy(
@@ -250,6 +250,7 @@ fun TvLiveTvScreen(
                                 username = user,
                                 password = pass,
                                 xtreamOutputFormat = fmt,
+                                epgUrlOverride = epgUrl.takeIf { it.isNotBlank() },
                                 epgShiftMinutes = shift,
                                 userAgent = ua.takeIf { it.isNotBlank() }
                             )
@@ -261,6 +262,7 @@ fun TvLiveTvScreen(
                             username = user,
                             password = pass,
                             outputFormat = fmt,
+                            epgUrlOverride = epgUrl.takeIf { it.isNotBlank() },
                             epgShiftMinutes = shift,
                             userAgent = ua.takeIf { it.isNotBlank() }
                         )
@@ -1535,7 +1537,7 @@ private fun DesktopLiveSourcesManager(
     onToggleEnabled: (LiveTvSource) -> Unit,
     onRequestDelete: (LiveTvSource) -> Unit,
     onSaveM3u: (LiveTvSource?, String, String, String, Int, String) -> Unit,
-    onSaveXtream: (LiveTvSource?, String, String, String, String, String, Int, String) -> Unit,
+    onSaveXtream: (LiveTvSource?, String, String, String, String, String, String, Int, String) -> Unit,
     onSaveEpg: (LiveTvSource?, String, String, Int, String) -> Unit,
     onCancelForm: () -> Unit,
     onRefreshAll: () -> Unit,
@@ -1813,6 +1815,14 @@ private fun DesktopLiveSourcesManager(
                             onClick = { fmt = "m3u8" }
                         )
                     }
+                    DesktopFormTextField(
+                        label = s.liveTvXtreamEpgOverrideTitle,
+                        value = epgUrl,
+                        placeholder = s.liveTvXtreamEpgOverrideHint,
+                        onValueChange = { epgUrl = it },
+                        onPaste = { clipboard.getText()?.text?.trim()?.let { epgUrl = it } },
+                        pasteLabel = s.commonPaste
+                    )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1855,7 +1865,7 @@ private fun DesktopLiveSourcesManager(
                             when (activeAddMode) {
                                 LiveTvSourceType.M3U -> if (url.isNotBlank()) onSaveM3u(editingSource, name, url, epgUrl, shift, ua)
                                 LiveTvSourceType.XTREAM -> if (url.isNotBlank() && user.isNotBlank() && pass.isNotBlank()) {
-                                    onSaveXtream(editingSource, name, url, user, pass, fmt, shift, ua)
+                                    onSaveXtream(editingSource, name, url, user, pass, fmt, epgUrl, shift, ua)
                                 }
                                 LiveTvSourceType.EPG -> if (url.isNotBlank()) onSaveEpg(editingSource, name, url, shift, ua)
                             }

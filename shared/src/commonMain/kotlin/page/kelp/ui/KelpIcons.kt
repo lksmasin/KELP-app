@@ -98,7 +98,8 @@ enum class KelpIconType {
     EDIT,
     EYE_OFF,
     RADIO_LIVE,
-    EXTERNAL_OPEN
+    EXTERNAL_OPEN,
+    POWER
 }
 
 @Composable
@@ -1233,6 +1234,25 @@ fun KelpIcon(
                 }
                 drawPath(arrowHead, color = color, style = stroke)
                 drawLine(color, Offset(w * 0.46f, h * 0.54f), Offset(w * 0.80f, h * 0.20f), strokeWidth, StrokeCap.Round)
+            }
+
+            KelpIconType.POWER -> {
+                drawArc(
+                    color = color,
+                    startAngle = -55f,
+                    sweepAngle = 290f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.16f, h * 0.18f),
+                    size = Size(w * 0.68f, h * 0.68f),
+                    style = stroke
+                )
+                drawLine(
+                    color = color,
+                    start = Offset(w * 0.50f, h * 0.12f),
+                    end = Offset(w * 0.50f, h * 0.50f),
+                    strokeWidth = strokeWidth,
+                    cap = StrokeCap.Round
+                )
             }
         }
     }

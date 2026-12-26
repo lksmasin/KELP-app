@@ -165,7 +165,7 @@ fun TvHomeDiscoveryScreen(
                     title = up.title,
                     type = resolvedType,
                     posterUrl = up.posterUrl,
-                    backdropUrl = up.posterUrl,
+                    backdropUrl = up.backdropUrl?.takeIf { it.isNotBlank() && it != up.posterUrl },
                     overview = up.subtitle
                 )
             }.filter { filterType == null || it.type == filterType }
@@ -774,11 +774,13 @@ internal fun TvLeftPinnedPosterRow(
                         } ?: clearLogoUrl
 
                         Box(modifier = Modifier.fillMaxSize()) {
+                            val hasRealBackdrop = !currentItem.backdropUrl.isNullOrBlank() &&
+                                currentItem.backdropUrl != currentItem.posterUrl
                             TvAsyncPoster(
-                                url = currentItem.backdropUrl ?: currentItem.posterUrl,
+                                url = if (hasRealBackdrop) currentItem.backdropUrl else currentItem.posterUrl,
                                 contentDescription = currentItem.title,
                                 httpClient = httpClient,
-                                contentScale = ContentScale.Crop,
+                                contentScale = if (hasRealBackdrop) ContentScale.Crop else ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
 

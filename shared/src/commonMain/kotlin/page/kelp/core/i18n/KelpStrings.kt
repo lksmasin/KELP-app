@@ -1573,4 +1573,151 @@ interface KelpStrings {
     fun crashDialogBody(exceptionType: String): String
     val crashDialogExport: String
     val crashDialogDismiss: String
+
+    // =========================================================================
+    // 13. Subtitle Encoding, Xtream EPG, P2P Torrents, Addon Ordering, Sync & Exit
+    // =========================================================================
+    val settingsSubEncodingTitle: String
+    val settingsSubEncodingDesc: String
+    val settingsSubEncodingAuto: String
+    val settingsSubEncodingUtf8: String
+    val settingsSubEncodingCp1250: String
+    val settingsSubEncodingIso2: String
+    fun playerSubEncodingTitle(label: String): String
+    val playerSubEncodingDesc: String
+
+    val liveTvXtreamEpgOverrideTitle: String
+    val liveTvXtreamEpgOverrideHint: String
+
+    val settingsSectionP2p: String
+    val settingsP2pModeTitle: String
+    val settingsP2pModeDesc: String
+    val settingsP2pModeEmbedded: String
+    val settingsP2pModeTorrServer: String
+    val settingsP2pModeExternal: String
+    val settingsP2pModeOff: String
+    val settingsTorrServerUrlTitle: String
+    val settingsTorrServerUrlDesc: String
+    val settingsTorrServerUrlEmpty: String
+    val p2pConnectingStatus: String
+    val p2pFetchingMetadataStatus: String
+    fun p2pBufferingHud(percent: Int, peers: Int, speedLabel: String): String
+    val p2pDisabledError: String
+    val p2pTorrServerNotConfiguredError: String
+    val p2pEmbeddedUnavailableError: String
+    val streamSortAddonOrder: String
+
+    val addonMoveUp: String
+    val addonMoveDown: String
+    val addonInstallFromFileTitle: String
+    val addonInstallFromFileDesc: String
+    val addonInstallFromUrlDesc: String
+    val addonFilePickerTitle: String
+    val addonFilePickerEmpty: String
+    val addonFilePickerManualPath: String
+    val addonSectionStatusOrder: String
+    val addonSectionCredentials: String
+    val addonSectionManage: String
+    val addonUninstallConfirmTitle: String
+    fun addonUninstallConfirmBody(name: String): String
+    fun addonOrderRank(rank: Int, total: Int): String
+    val addonSaveCredentials: String
+    val addonCredentialsSavedToast: String
+
+    val settingsCatAppearanceScreensaver: String
+    val settingsAdvancedToggleShow: String
+    val settingsAdvancedToggleHide: String
+
+    val syncOnboardStartTitle: String
+    val syncOnboardStartDesc: String
+    val syncOnboardJoinTitle: String
+    val syncOnboardJoinDesc: String
+    val syncAddDeviceBtn: String
+    val syncAddDeviceModalTitle: String
+    val syncAddDeviceModalHint: String
+    val syncRemoveDeviceAction: String
+    val syncRemoveDeviceConfirmTitle: String
+    fun syncRemoveDeviceConfirmBody(name: String): String
+    val syncNoOtherDevicesHint: String
+    val syncQrInvalidCodeToast: String
+    val syncQrTapToFocusHint: String
+
+    val drawerExitApp: String
+
+    // =========================================================================
+    // 14. Restructured Settings Groups, Categories & Category Descriptions
+    // =========================================================================
+    val settingsGroupContent: String
+    val settingsGroupPlayback: String
+    val settingsGroupData: String
+    val settingsGroupSystem: String
+
+    val settingsCatLocalFolders: String
+    val settingsCatStreamsP2p: String
+    val settingsCatPlayback: String
+    val settingsCatAudioLang: String
+    val settingsCatDecoderNet: String
+    val settingsCatOffline: String
+    val settingsCatBackupsStorage: String
+    val settingsCatProfilesAppearance: String
+    val settingsCatScreensaver: String
+    val settingsCatSystemMaintenance: String
+
+    val settingsDescAddons: String
+    val settingsDescLocalFolders: String
+    val settingsDescStreamsP2p: String
+    val settingsDescPlayback: String
+    val settingsDescAudioLang: String
+    val settingsDescSubtitles: String
+    val settingsDescDecoderNet: String
+    val settingsDescSync: String
+    val settingsDescOffline: String
+    val settingsDescBackupsStorage: String
+    val settingsDescProfilesAppearance: String
+    val settingsDescScreensaver: String
+    val settingsDescSystemMaintenance: String
+    fun settingsSummaryLocalFolders(count: Int): String
+
+    // =========================================================================
+    // 15. Sync Modal Compact Actions & Desktop GPU / MPV Advanced Settings
+    // =========================================================================
+    val syncRegenerateCodeShort: String
+    val settingsDesktopHwDetectedLabel: String
+    val settingsDesktopActiveConfigLabel: String
+    val settingsDesktopAdvancedGpuShow: String
+    val settingsDesktopAdvancedGpuHide: String
+    val settingsDesktopAdvancedGpuDesc: String
+    val settingsDesktopVideoOutputTitle: String
+    val settingsDesktopVoAuto: String
+    val settingsDesktopVoGpu: String
+    val settingsDesktopVoGpuNext: String
+    val settingsDesktopVoSw: String
+    val settingsDesktopGpuApiTitle: String
+    val settingsDesktopGpuApiAuto: String
+    val settingsDesktopGpuApiVulkan: String
+    val settingsDesktopGpuApiOpenGl: String
+    val settingsDesktopGpuApiD3d11: String
+    val settingsDesktopHwdecAuto: String
+    val settingsDesktopHwdecVaapi: String
+    val settingsDesktopHwdecNvdec: String
+    val settingsDesktopHwdecD3d11va: String
+    val settingsDesktopHwdecVulkan: String
+    val settingsDesktopHwdecCopyback: String
+    val settingsDesktopHwdecCpuOnly: String
+    val settingsDesktopGpuProfileTitle: String
+    val settingsDesktopGpuProfileAuto: String
+    val settingsDesktopGpuProfileFast: String
+    val settingsDesktopGpuProfileDefault: String
+    val settingsDesktopGpuProfileHq: String
+    val settingsDesktopHdrToneTitle: String
+    val settingsDesktopHdrToneAuto: String
+    val settingsDesktopHdrToneHable: String
+    val settingsDesktopHdrToneBt2390: String
+    val settingsDesktopHdrToneSpline: String
+    val settingsDesktopHdrToneReinhard: String
+    val settingsDesktopHdrToneClip: String
+    val settingsDesktopFastSeekTitle: String
+    val settingsDesktopFastSeekDesc: String
+    val settingsDesktopSwRenderResTitle: String
+    val settingsDescDecoderNetDesktop: String
 }

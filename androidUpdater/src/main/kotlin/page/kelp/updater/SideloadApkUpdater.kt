@@ -25,6 +25,7 @@ object SideloadApkUpdater {
         PlatformRuntimeHints.androidUpdateHandler = PlatformUpdateHandler { filePath, fallbackUrl ->
             installOrOpenApkUpdate(filePath, fallbackUrl)
         }
+        AndroidSideloadP2pRegistrar.register()
     }
 
     private fun installOrOpenApkUpdate(filePath: String?, fallbackUrl: String): UpdateLaunchResult {

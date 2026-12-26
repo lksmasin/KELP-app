@@ -35,12 +35,15 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent as ComposeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import java.awt.Window
+import page.kelp.core.player.LibMpvJnaBackend
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,8 +83,11 @@ private data class DesktopRootPinGate(
 @Composable
 fun KelpTvRootApp(
     controller: KelpAppController,
+    hostWindow: Window? = null,
     isWindowMinimized: Boolean = false,
-    onToggleFullscreen: () -> Unit = {}
+    onPreviewGlobalKeyEvent: (ComposeKeyEvent) -> Boolean = { false },
+    onToggleFullscreen: () -> Unit = {},
+    onExitApp: (() -> Unit)? = null
 ) {
     val backDispatcher = remember { DesktopBackDispatcher() }
     val detailState by controller.detailState.collectAsState()
@@ -188,8 +194,8 @@ fun KelpTvRootApp(
     val isProfileScreenVisible = showProfilePickerOnStartup || profileOverlayMode != null
     val isMainChromeActive = activeStream == null && activeLiveSession == null && detailState == null && !isProfileScreenVisible && pendingPinGate == null && !isMenuScreensaverActive
 
-    LaunchedEffect(isWindowMinimized) {
-        if (isWindowMinimized) {
+    LaunchedEffect(isWindowMinimized, activeStream != null, activeLiveSession != null) {
+        if (isWindowMinimized || activeStream != null || activeLiveSession != null) {
             isMenuScreensaverActive = false
         } else {
             lastActivityTick++
@@ -409,6 +415,7 @@ fun KelpTvRootApp(
                                 activeTvTab = TvSectionTab.SETTINGS
                             }
                         },
+                        onExitApp = onExitApp,
                         installedAddonsCount = installedAddons.size,
                         isForegroundActive = isMainChromeActive
                     ) {
@@ -442,7 +449,7 @@ fun KelpTvRootApp(
                                                 title = up.title,
                                                 type = mediaType,
                                                 posterUrl = up.posterUrl,
-                                                backdropUrl = up.posterUrl
+                                                backdropUrl = up.backdropUrl?.takeIf { it.isNotBlank() && it != up.posterUrl }
                                             ),
                                             season = up.seasonNumber ?: 1,
                                             episode = up.episodeNumber ?: 1
@@ -480,21 +487,43 @@ fun KelpTvRootApp(
                 }
 
                     // 3. Full-screen Video Player Overlay (Dedicated Live TV Player vs. VOD Player)
-                    if (activeLiveSession != null) {
-                        TvLivePlayerScreen(
-                            controller = controller,
-                            session = activeLiveSession!!,
-                            isGlobalScreensaverActive = isMenuScreensaverActive,
-                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true }
-                        )
-                    } else if (activeStream != null) {
-                        TvPlayerScreen(
-                            controller = controller,
-                            stream = activeStream!!,
-                            isGlobalScreensaverActive = isMenuScreensaverActive,
-                            onEscalatePauseToScreensaver = { isMenuScreensaverActive = true },
-                            onToggleFullscreen = onToggleFullscreen
-                        )
+                    val mpvBackend = controller.playerBackend as? LibMpvJnaBackend
+                    val wantNativeGpuHost = if (mpvBackend != null) {
+                        val want by mpvBackend.wantNativeGpuHost.collectAsState()
+                        want
+                    } else {
+                        false
+                    }
+                    val isPlayerActive = activeLiveSession != null || activeStream != null
+                    if (isPlayerActive) {
+                        val playerUiContent: @Composable () -> Unit = {
+                            if (activeLiveSession != null) {
+                                TvLivePlayerScreen(
+                                    controller = controller,
+                                    session = activeLiveSession!!,
+                                    isGlobalScreensaverActive = false
+                                )
+                            } else if (activeStream != null) {
+                                TvPlayerScreen(
+                                    controller = controller,
+                                    stream = activeStream!!,
+                                    isGlobalScreensaverActive = false,
+                                    onToggleFullscreen = onToggleFullscreen
+                                )
+                            }
+                        }
+
+                        if (hostWindow != null && mpvBackend != null && wantNativeGpuHost) {
+                            DesktopGpuPlayerHost(
+                                hostWindow = hostWindow,
+                                mpvBackend = mpvBackend,
+                                isWindowMinimized = isWindowMinimized,
+                                onPreviewGlobalKeyEvent = onPreviewGlobalKeyEvent,
+                                overlayContent = playerUiContent
+                            )
+                        } else {
+                            playerUiContent()
+                        }
                     }
 
                     // 4. Full-screen "Kdo se dívá?" & Profile Manager overlay

@@ -261,7 +261,8 @@ fun TvLibraryScreen(
                     tmdbId = tmdbId,
                     title = item.title,
                     type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                    posterUrl = item.posterUrl
+                    posterUrl = item.posterUrl,
+                    backdropUrl = item.backdropUrl?.takeIf { it.isNotBlank() && it != item.posterUrl }
                 ),
                 typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                 statusBadge = statusText,
@@ -357,7 +358,8 @@ fun TvLibraryScreen(
                             tmdbId = tmdbId,
                             title = item.showTitle?.takeIf { it.isNotBlank() } ?: item.title,
                             type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                            posterUrl = item.posterPath
+                            posterUrl = item.posterPath,
+                            backdropUrl = item.backdropPath?.takeIf { it.isNotBlank() && it != item.posterPath }
                         ),
                         typeLabel = if (isSeries) s.mediaSeries else s.mediaMovie,
                         statusBadge = statusText,
@@ -1294,13 +1296,15 @@ private fun TvExtendedLibraryCard(
             glow = CardDefaults.glow(glow = Glow.None, focusedGlow = Glow.None)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
+                val hasRealBackdrop = !entry.media.backdropUrl.isNullOrBlank() &&
+                    entry.media.backdropUrl != entry.media.posterUrl
                 TvAsyncPoster(
-                    url = entry.media.backdropUrl ?: entry.media.posterUrl,
+                    url = if (hasRealBackdrop) entry.media.backdropUrl else entry.media.posterUrl,
                     contentDescription = entry.media.title,
                     titleFallback = entry.media.title,
                     httpClient = httpClient,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    contentScale = if (hasRealBackdrop) ContentScale.Crop else ContentScale.Fit
                 )
 
                 Box(

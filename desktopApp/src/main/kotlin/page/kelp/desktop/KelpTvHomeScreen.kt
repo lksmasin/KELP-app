@@ -167,7 +167,8 @@ fun TvHomeDiscoveryScreen(
             val upNextSummaries = feed.upNext.map { up ->
                 val resolvedType = if (up.type == WatchedType.EPISODE) MediaType.SERIES else MediaType.MOVIE
                 val tmdbKey = "tmdb:${up.showTmdbId ?: up.tmdbId}"
-                val resolvedBackdrop = backdropLookup[tmdbKey] ?: up.posterUrl
+                val resolvedBackdrop = up.backdropUrl?.takeIf { it.isNotBlank() && it != up.posterUrl }
+                    ?: backdropLookup[tmdbKey]?.takeIf { it.isNotBlank() && it != up.posterUrl }
                 MediaSummary(
                     id = tmdbKey,
                     tmdbId = up.showTmdbId ?: up.tmdbId,
@@ -825,12 +826,13 @@ internal fun DesktopHorizontalMediaCard(
                 .background(TvPalette.SurfaceCard, cardShape)
                 .border(borderStroke, cardShape)
         ) {
+            val hasRealBackdrop = !item.backdropUrl.isNullOrBlank() && item.backdropUrl != item.posterUrl
             TvAsyncPoster(
-                url = item.backdropUrl ?: item.posterUrl,
+                url = if (hasRealBackdrop) item.backdropUrl else item.posterUrl,
                 contentDescription = item.title,
                 titleFallback = item.title,
                 httpClient = httpClient,
-                contentScale = ContentScale.Crop,
+                contentScale = if (hasRealBackdrop) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
 

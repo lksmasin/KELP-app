@@ -76,6 +76,7 @@ compose.desktop {
             }
             modules(
                 "java.sql",
+                "java.xml",
                 "java.naming",
                 "java.management",
                 "java.logging",

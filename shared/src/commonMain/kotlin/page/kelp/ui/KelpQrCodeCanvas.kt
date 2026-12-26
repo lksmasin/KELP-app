@@ -45,9 +45,9 @@ expect fun encodeQrMatrix(content: String): QrMatrix?
 @Composable
 fun KelpQrCodeCanvas(
     content: String,
-    size: Dp = 188.dp,
+    size: Dp = 196.dp,
     modifier: Modifier = Modifier,
-    quietZonePadding: Dp = 12.dp,
+    quietZonePadding: Dp = 16.dp,
     cornerRadius: Dp = 12.dp
 ) {
     val matrix = remember(content) {

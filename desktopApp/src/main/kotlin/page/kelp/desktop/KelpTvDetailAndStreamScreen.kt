@@ -1705,11 +1705,21 @@ fun TvStreamPickerOverlay(
         }
     }
 
-    val displayedStreams = remember(addonFilteredStreams, activeFilter, sortMode, isDownloadMode) {
+    val installedAddons by controller.addonRegistry.installedAddons.collectAsState()
+    val addonPriorityById = remember(installedAddons) {
+        installedAddons.associate { it.manifest.id to it.priority }
+    }
+
+    val displayedStreams = remember(addonFilteredStreams, activeFilter, sortMode, isDownloadMode, addonPriorityById) {
         val filtered = addonFilteredStreams.filter { s ->
             activeFilter.matches(s.resolvedTags(), isOfflineCopy = s.sourceAddonId == "kelp_offline")
         }
-        StreamProcessor.sortStreams(filtered, sortMode, isDownloadMode = isDownloadMode)
+        StreamProcessor.sortStreams(
+            streams = filtered,
+            sortMode = sortMode,
+            isDownloadMode = isDownloadMode,
+            addonPriorityById = addonPriorityById
+        )
     }
 
     val topRecommendedStreamId = remember(displayedStreams, sortMode) {
@@ -2315,10 +2325,14 @@ private fun DesktopRichStreamCard(
         else -> ""
     }
 
-    val badges = remember(tags, isOfflinePinned, isTopRecommended, s) {
+    val badges = remember(tags, isOfflinePinned, isTopRecommended, stream.isP2pTorrent, stream.seeders, s) {
         buildList<Pair<String, Boolean>> {
             if (isOfflinePinned) {
                 add(s.streamBadgeOnDevice to true)
+            }
+            if (stream.isP2pTorrent) {
+                val p2pTag = if (stream.seeders > 0) "P2P • ${stream.seeders}" else "P2P"
+                add(p2pTag to false)
             }
             val langBadge = tags.localizedLanguageBadge(s)
             if (langBadge.isNotBlank()) {

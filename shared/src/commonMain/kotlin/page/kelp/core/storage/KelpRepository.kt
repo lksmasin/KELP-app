@@ -30,9 +30,11 @@ import page.kelp.core.model.LiveChannelPreference
 import page.kelp.core.model.MediaList
 import page.kelp.core.model.MediaListType
 import page.kelp.core.model.MediaSummary
+import page.kelp.core.model.MediaType
 import page.kelp.core.model.OfflineDownloadItem
 import page.kelp.core.model.PROFILE_ICON_MONOGRAM
 import page.kelp.core.model.ProfileStatsSummary
+import page.kelp.core.model.SeriesProgressInfo
 import page.kelp.core.model.SyncOperation
 import page.kelp.core.model.SyncQueueItem
 import page.kelp.core.model.TvEpisode
@@ -40,6 +42,7 @@ import page.kelp.core.model.UpNextItem
 import page.kelp.core.model.WatchedItem
 import page.kelp.core.model.WatchedStatus
 import page.kelp.core.model.WatchedType
+import page.kelp.core.model.epochMsToUtcIsoDate
 import page.kelp.core.platform.currentTimeMillis
 import page.kelp.core.sync.SyncCollectionItemRecord
 import page.kelp.core.sync.SyncEntityType
@@ -49,7 +52,7 @@ import page.kelp.core.sync.SyncProfileSnapshot
 import page.kelp.core.sync.SyncTombstone
 
 object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
-    override val version: Long = 5L
+    override val version: Long = 6L
 
     override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
         driver.execute(
@@ -91,6 +94,7 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
                 tmdb_id INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 poster_path TEXT,
+                backdrop_path TEXT,
                 created_at_ms INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 status TEXT NOT NULL,
@@ -403,6 +407,12 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
         }
     }
 
+    fun ensureWatchedItemsV6Columns(driver: SqlDriver) {
+        runCatching {
+            driver.execute(null, "ALTER TABLE watched_items ADD COLUMN backdrop_path TEXT;", 0)
+        }
+    }
+
     override fun migrate(
         driver: SqlDriver,
         oldVersion: Long,
@@ -412,6 +422,9 @@ object KelpDatabaseSchema : SqlSchema<QueryResult.Value<Unit>> {
         create(driver)
         if (oldVersion < 5L) {
             ensureUserProfilesV5Columns(driver)
+        }
+        if (oldVersion < 6L) {
+            ensureWatchedItemsV6Columns(driver)
         }
         return QueryResult.Unit
     }
@@ -477,10 +490,13 @@ class KelpStorageRepository(
     private val _hiddenLiveTvGroups = MutableStateFlow<Set<String>>(emptySet())
     val hiddenLiveTvGroups: StateFlow<Set<String>> = _hiddenLiveTvGroups.asStateFlow()
 
+    private val seriesProgressCatalog = mutableMapOf<Int, SeriesProgressInfo>()
+
     init {
         synchronized(dbLock) {
             KelpDatabaseSchema.create(driver)
             KelpDatabaseSchema.ensureUserProfilesV5Columns(driver)
+            KelpDatabaseSchema.ensureWatchedItemsV6Columns(driver)
             purgeExpiredMetadataCacheLocked()
             ensureDefaultProfileLocked()
             reloadProfileStateLocked()
@@ -855,6 +871,7 @@ class KelpStorageRepository(
         positionSeconds: Int,
         durationSeconds: Int,
         posterPath: String? = null,
+        backdropPath: String? = null,
         showTmdbId: Int? = null,
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
@@ -881,13 +898,17 @@ class KelpStorageRepository(
         } else {
             WatchedStatus.IN_PROGRESS
         }
+        val cleanPoster = posterPath?.takeIf { it.isNotBlank() } ?: existing?.posterPath
+        val cleanBackdrop = backdropPath?.takeIf { it.isNotBlank() && it != cleanPoster }
+            ?: existing?.backdropPath?.takeIf { it.isNotBlank() && it != cleanPoster }
 
         val item = WatchedItem(
             id = itemId,
             type = type,
             tmdbId = tmdbId,
             title = title,
-            posterPath = posterPath ?: existing?.posterPath,
+            posterPath = cleanPoster,
+            backdropPath = cleanBackdrop,
             createdAtEpochMs = existing?.createdAtEpochMs ?: now,
             updatedAtEpochMs = now,
             status = status,
@@ -992,9 +1013,149 @@ class KelpStorageRepository(
             val currentHidden = loadHiddenUpNextKeysLocked(profileId).toMutableSet()
             currentHidden.add(upNextHiddenKey(type, tmdbId))
             saveHiddenUpNextKeysLocked(profileId, currentHidden)
-            _upNextItems.value = UpNextCalculator.computeUpNext(_watchedItems.value, hiddenKeys = currentHidden)
+            _upNextItems.value = UpNextCalculator.computeUpNext(
+                watchedItems = _watchedItems.value,
+                hiddenKeys = currentHidden,
+                seriesCatalogByShowId = seriesProgressCatalog.toMap()
+            )
         }
         notifySyncMutation()
+    }
+
+    fun upsertSeriesProgressInfo(info: SeriesProgressInfo, persistToCache: Boolean = true) {
+        synchronized(dbLock) {
+            seriesProgressCatalog[info.tmdbId] = info
+            if (persistToCache) {
+                val encoded = runCatching {
+                    json.encodeToString(SeriesProgressInfo.serializer(), info)
+                }.getOrNull()
+                if (encoded != null) {
+                    putCachedMetadataLocked(
+                        key = "series_progress_${info.tmdbId}",
+                        payloadJson = encoded,
+                        ttlMillis = 12L * 60L * 60L * 1000L
+                    )
+                }
+            }
+            val profileId = _activeProfile.value.id
+            val hiddenKeys = loadHiddenUpNextKeysLocked(profileId)
+            _upNextItems.value = UpNextCalculator.computeUpNext(
+                watchedItems = _watchedItems.value,
+                hiddenKeys = hiddenKeys,
+                seriesCatalogByShowId = seriesProgressCatalog.toMap()
+            )
+        }
+    }
+
+    fun getCachedSeriesProgressInfo(showTmdbId: Int): SeriesProgressInfo? = synchronized(dbLock) {
+        seriesProgressCatalog[showTmdbId]?.let { return@synchronized it }
+        val raw = getCachedMetadataLocked("series_progress_$showTmdbId") ?: return@synchronized null
+        val decoded = runCatching {
+            json.decodeFromString(SeriesProgressInfo.serializer(), raw)
+        }.getOrNull() ?: return@synchronized null
+        seriesProgressCatalog[showTmdbId] = decoded
+        decoded
+    }
+
+    fun updateWatchedItemArtwork(
+        type: WatchedType,
+        tmdbId: Int,
+        posterPath: String?,
+        backdropPath: String?
+    ) {
+        val cleanBackdrop = backdropPath?.takeIf { it.isNotBlank() && it != posterPath }
+        val cleanPoster = posterPath?.takeIf { it.isNotBlank() }
+        if (cleanBackdrop == null && cleanPoster == null) return
+        synchronized(dbLock) {
+            val profileId = _activeProfile.value.id
+            val matching = _watchedItems.value.filter { item ->
+                if (type == WatchedType.MOVIE) {
+                    item.type == WatchedType.MOVIE && item.tmdbId == tmdbId
+                } else {
+                    item.type == WatchedType.EPISODE && (item.showTmdbId == tmdbId || item.tmdbId == tmdbId)
+                }
+            }
+            var changed = false
+            for (item in matching) {
+                val nextPoster = cleanPoster ?: item.posterPath
+                val nextBackdrop = cleanBackdrop?.takeIf { it != nextPoster } ?: item.backdropPath
+                if (nextPoster != item.posterPath || nextBackdrop != item.backdropPath) {
+                    upsertWatchedItemLocked(
+                        profileId,
+                        item.copy(posterPath = nextPoster, backdropPath = nextBackdrop)
+                    )
+                    changed = true
+                }
+            }
+            if (changed) {
+                reloadWatchedStateLocked(profileId)
+            }
+        }
+    }
+
+    fun updateCollectionItemArtwork(
+        tmdbId: Int,
+        type: MediaType,
+        posterUrl: String?,
+        backdropUrl: String?
+    ) {
+        val cleanBackdrop = backdropUrl?.takeIf { it.isNotBlank() && it != posterUrl }
+        val cleanPoster = posterUrl?.takeIf { it.isNotBlank() }
+        if (cleanBackdrop == null && cleanPoster == null) return
+        synchronized(dbLock) {
+            val profileId = _activeProfile.value.id
+            var changed = false
+            val updates = mutableListOf<Triple<String, String, String>>() // listId, mediaId, updatedSummaryJson
+            driver.executeQuery(
+                null,
+                """
+                SELECT list_id, media_id, summary_json
+                FROM media_list_items
+                WHERE profile_id = ? AND tmdb_id = ? AND media_type = ?;
+                """.trimIndent(),
+                mapper = { cursor ->
+                    while (cursor.next().value) {
+                        val listId = cursor.getString(0).orEmpty()
+                        val mediaId = cursor.getString(1).orEmpty()
+                        val raw = cursor.getString(2).orEmpty()
+                        val summary = runCatching {
+                            json.decodeFromString(MediaSummary.serializer(), raw)
+                        }.getOrNull() ?: continue
+                        val nextPoster = cleanPoster ?: summary.posterUrl
+                        val nextBackdrop = cleanBackdrop?.takeIf { it != nextPoster } ?: summary.backdropUrl
+                        if (nextPoster != summary.posterUrl || nextBackdrop != summary.backdropUrl) {
+                            val updatedJson = json.encodeToString(
+                                MediaSummary.serializer(),
+                                summary.copy(posterUrl = nextPoster, backdropUrl = nextBackdrop)
+                            )
+                            updates.add(Triple(listId, mediaId, updatedJson))
+                        }
+                    }
+                    QueryResult.Unit
+                },
+                parameters = 3
+            ) {
+                bindString(0, profileId)
+                bindLong(1, tmdbId.toLong())
+                bindString(2, type.name)
+            }
+            for ((listId, mediaId, updatedJson) in updates) {
+                driver.execute(
+                    null,
+                    "UPDATE media_list_items SET summary_json = ? WHERE profile_id = ? AND list_id = ? AND media_id = ?;",
+                    4
+                ) {
+                    bindString(0, updatedJson)
+                    bindString(1, profileId)
+                    bindString(2, listId)
+                    bindString(3, mediaId)
+                }
+                changed = true
+            }
+            if (changed) {
+                reloadCollectionsLocked(profileId)
+            }
+        }
     }
 
     fun markSeasonWatched(
@@ -1002,7 +1163,8 @@ class KelpStorageRepository(
         showTitle: String,
         posterPath: String?,
         seasonNumber: Int,
-        episodes: List<TvEpisode>
+        episodes: List<TvEpisode>,
+        backdropPath: String? = null
     ) {
         synchronized(dbLock) {
             val profileId = _activeProfile.value.id
@@ -1011,12 +1173,16 @@ class KelpStorageRepository(
                 val durSec = ((ep.runtime ?: 45) * 60).coerceAtLeast(600)
                 val epId = WatchedItem.episodeId(showTmdbId, seasonNumber, ep.episodeNumber)
                 val existing = getWatchedItem(epId)
+                val cleanPoster = posterPath?.takeIf { it.isNotBlank() } ?: existing?.posterPath
+                val cleanBackdrop = backdropPath?.takeIf { it.isNotBlank() && it != cleanPoster }
+                    ?: existing?.backdropPath?.takeIf { it.isNotBlank() && it != cleanPoster }
                 val item = WatchedItem(
                     id = epId,
                     type = WatchedType.EPISODE,
                     tmdbId = showTmdbId,
                     title = ep.name.ifBlank { showTitle },
-                    posterPath = posterPath ?: existing?.posterPath,
+                    posterPath = cleanPoster,
+                    backdropPath = cleanBackdrop,
                     createdAtEpochMs = existing?.createdAtEpochMs ?: (now + idx),
                     updatedAtEpochMs = now + idx,
                     status = WatchedStatus.WATCHED,
@@ -1412,13 +1578,13 @@ class KelpStorageRepository(
             null,
             """
             INSERT OR REPLACE INTO watched_items (
-                profile_id, id, type, tmdb_id, title, poster_path,
+                profile_id, id, type, tmdb_id, title, poster_path, backdrop_path,
                 created_at_ms, updated_at_ms, status, progress,
                 duration_sec, watched_duration_sec, synced_to_trakt,
                 trakt_ids_json, show_tmdb_id, season_number, episode_number, show_title
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """.trimIndent(),
-            18
+            19
         ) {
             bindString(0, profileId)
             bindString(1, item.id)
@@ -1426,18 +1592,19 @@ class KelpStorageRepository(
             bindLong(3, item.tmdbId.toLong())
             bindString(4, item.title)
             bindString(5, item.posterPath)
-            bindLong(6, item.createdAtEpochMs)
-            bindLong(7, item.updatedAtEpochMs)
-            bindString(8, item.status.name)
-            bindDouble(9, item.progress)
-            bindLong(10, item.durationSeconds?.toLong())
-            bindLong(11, item.watchedDurationSeconds?.toLong())
-            bindLong(12, if (item.syncedToTrakt) 1L else 0L)
-            bindString(13, item.traktIdsJson)
-            bindLong(14, item.showTmdbId?.toLong())
-            bindLong(15, item.seasonNumber?.toLong())
-            bindLong(16, item.episodeNumber?.toLong())
-            bindString(17, item.showTitle)
+            bindString(6, item.backdropPath)
+            bindLong(7, item.createdAtEpochMs)
+            bindLong(8, item.updatedAtEpochMs)
+            bindString(9, item.status.name)
+            bindDouble(10, item.progress)
+            bindLong(11, item.durationSeconds?.toLong())
+            bindLong(12, item.watchedDurationSeconds?.toLong())
+            bindLong(13, if (item.syncedToTrakt) 1L else 0L)
+            bindString(14, item.traktIdsJson)
+            bindLong(15, item.showTmdbId?.toLong())
+            bindLong(16, item.seasonNumber?.toLong())
+            bindLong(17, item.episodeNumber?.toLong())
+            bindString(18, item.showTitle)
         }
     }
 
@@ -1720,15 +1887,21 @@ class KelpStorageRepository(
     }
 
     fun loadSyncPeers(): List<SyncPeerInfo> = synchronized(dbLock) {
+        // Purge any legacy synthetic bootstrap peer rows (`lan_*`) that should never be persisted
+        runCatching {
+            driver.execute(null, "DELETE FROM sync_peers WHERE device_id LIKE 'lan_%';", 0)
+        }
         val list = mutableListOf<SyncPeerInfo>()
         driver.executeQuery(
             null,
             "SELECT device_id, name, platform, last_host, last_port, last_seen_ms, last_synced_ms FROM sync_peers ORDER BY last_seen_ms DESC;",
             mapper = { cursor ->
                 while (cursor.next().value) {
+                    val devId = cursor.getString(0).orEmpty()
+                    if (devId.isBlank() || devId.startsWith("lan_")) continue
                     list.add(
                         SyncPeerInfo(
-                            deviceId = cursor.getString(0).orEmpty(),
+                            deviceId = devId,
                             name = cursor.getString(1).orEmpty(),
                             platform = SyncPlatformKind.fromWireName(cursor.getString(2)),
                             lastHost = cursor.getString(3),
@@ -1747,6 +1920,7 @@ class KelpStorageRepository(
     }
 
     fun saveSyncPeer(peer: SyncPeerInfo) = synchronized(dbLock) {
+        if (peer.deviceId.isBlank() || peer.deviceId.startsWith("lan_")) return@synchronized
         driver.execute(
             null,
             """
@@ -1763,6 +1937,15 @@ class KelpStorageRepository(
             bindLong(4, peer.lastPort.toLong())
             bindLong(5, peer.lastSeenEpochMs)
             bindLong(6, peer.lastSyncedEpochMs)
+        }
+    }
+
+    fun deleteSyncPeer(deviceId: String) = synchronized(dbLock) {
+        driver.execute(null, "DELETE FROM sync_peers WHERE device_id = ?;", 1) {
+            bindString(0, deviceId)
+        }
+        driver.execute(null, "DELETE FROM sync_remote_etags WHERE device_id = ?;", 1) {
+            bindString(0, deviceId)
         }
     }
 
@@ -2144,7 +2327,7 @@ class KelpStorageRepository(
         driver.executeQuery(
             null,
             """
-            SELECT id, type, tmdb_id, title, poster_path, created_at_ms, updated_at_ms,
+            SELECT id, type, tmdb_id, title, poster_path, backdrop_path, created_at_ms, updated_at_ms,
                    status, progress, duration_sec, watched_duration_sec, synced_to_trakt,
                    trakt_ids_json, show_tmdb_id, season_number, episode_number, show_title
             FROM watched_items
@@ -2155,7 +2338,7 @@ class KelpStorageRepository(
                 while (cursor.next().value) {
                     val type = runCatching { WatchedType.valueOf(cursor.getString(1).orEmpty()) }
                         .getOrDefault(WatchedType.MOVIE)
-                    val status = runCatching { WatchedStatus.valueOf(cursor.getString(7).orEmpty()) }
+                    val status = runCatching { WatchedStatus.valueOf(cursor.getString(8).orEmpty()) }
                         .getOrDefault(WatchedStatus.IN_PROGRESS)
                     items.add(
                         WatchedItem(
@@ -2164,18 +2347,19 @@ class KelpStorageRepository(
                             tmdbId = (cursor.getLong(2) ?: 0L).toInt(),
                             title = cursor.getString(3).orEmpty(),
                             posterPath = cursor.getString(4),
-                            createdAtEpochMs = cursor.getLong(5) ?: 0L,
-                            updatedAtEpochMs = cursor.getLong(6) ?: 0L,
+                            backdropPath = cursor.getString(5),
+                            createdAtEpochMs = cursor.getLong(6) ?: 0L,
+                            updatedAtEpochMs = cursor.getLong(7) ?: 0L,
                             status = status,
-                            progress = cursor.getDouble(8) ?: 0.0,
-                            durationSeconds = cursor.getLong(9)?.toInt(),
-                            watchedDurationSeconds = cursor.getLong(10)?.toInt(),
-                            syncedToTrakt = (cursor.getLong(11) ?: 0L) != 0L,
-                            traktIdsJson = cursor.getString(12),
-                            showTmdbId = cursor.getLong(13)?.toInt(),
-                            seasonNumber = cursor.getLong(14)?.toInt(),
-                            episodeNumber = cursor.getLong(15)?.toInt(),
-                            showTitle = cursor.getString(16)
+                            progress = cursor.getDouble(9) ?: 0.0,
+                            durationSeconds = cursor.getLong(10)?.toInt(),
+                            watchedDurationSeconds = cursor.getLong(11)?.toInt(),
+                            syncedToTrakt = (cursor.getLong(12) ?: 0L) != 0L,
+                            traktIdsJson = cursor.getString(13),
+                            showTmdbId = cursor.getLong(14)?.toInt(),
+                            seasonNumber = cursor.getLong(15)?.toInt(),
+                            episodeNumber = cursor.getLong(16)?.toInt(),
+                            showTitle = cursor.getString(17)
                         )
                     )
                 }
@@ -2270,54 +2454,28 @@ class KelpStorageRepository(
     }
 
     private fun reloadWatchedStateLocked(profileId: String) {
-        val items = mutableListOf<WatchedItem>()
-        driver.executeQuery(
-            null,
-            """
-            SELECT id, type, tmdb_id, title, poster_path, created_at_ms, updated_at_ms,
-                   status, progress, duration_sec, watched_duration_sec, synced_to_trakt,
-                   trakt_ids_json, show_tmdb_id, season_number, episode_number, show_title
-            FROM watched_items
-            WHERE profile_id = ?
-            ORDER BY updated_at_ms DESC;
-            """.trimIndent(),
-            mapper = { cursor ->
-                while (cursor.next().value) {
-                    val type = runCatching { WatchedType.valueOf(cursor.getString(1).orEmpty()) }
-                        .getOrDefault(WatchedType.MOVIE)
-                    val status = runCatching { WatchedStatus.valueOf(cursor.getString(7).orEmpty()) }
-                        .getOrDefault(WatchedStatus.IN_PROGRESS)
-                    items.add(
-                        WatchedItem(
-                            id = cursor.getString(0).orEmpty(),
-                            type = type,
-                            tmdbId = (cursor.getLong(2) ?: 0L).toInt(),
-                            title = cursor.getString(3).orEmpty(),
-                            posterPath = cursor.getString(4),
-                            createdAtEpochMs = cursor.getLong(5) ?: 0L,
-                            updatedAtEpochMs = cursor.getLong(6) ?: 0L,
-                            status = status,
-                            progress = cursor.getDouble(8) ?: 0.0,
-                            durationSeconds = cursor.getLong(9)?.toInt(),
-                            watchedDurationSeconds = cursor.getLong(10)?.toInt(),
-                            syncedToTrakt = (cursor.getLong(11) ?: 0L) != 0L,
-                            traktIdsJson = cursor.getString(12),
-                            showTmdbId = cursor.getLong(13)?.toInt(),
-                            seasonNumber = cursor.getLong(14)?.toInt(),
-                            episodeNumber = cursor.getLong(15)?.toInt(),
-                            showTitle = cursor.getString(16)
-                        )
-                    )
+        val items = loadWatchedItemsForProfileLocked(profileId)
+        // Hydrate any cached SeriesProgressInfo from metadata_cache for shows in watch history
+        for (item in items) {
+            if (item.type == WatchedType.EPISODE) {
+                val sid = item.showTmdbId ?: item.tmdbId
+                if (sid !in seriesProgressCatalog) {
+                    val raw = getCachedMetadataLocked("series_progress_$sid")
+                    if (raw != null) {
+                        runCatching {
+                            json.decodeFromString(SeriesProgressInfo.serializer(), raw)
+                        }.getOrNull()?.let { seriesProgressCatalog[sid] = it }
+                    }
                 }
-                QueryResult.Unit
-            },
-            parameters = 1
-        ) {
-            bindString(0, profileId)
+            }
         }
         _watchedItems.value = items
         val hiddenKeys = loadHiddenUpNextKeysLocked(profileId)
-        _upNextItems.value = UpNextCalculator.computeUpNext(items, hiddenKeys = hiddenKeys)
+        _upNextItems.value = UpNextCalculator.computeUpNext(
+            watchedItems = items,
+            hiddenKeys = hiddenKeys,
+            seriesCatalogByShowId = seriesProgressCatalog.toMap()
+        )
     }
 
     private fun migrateLegacyWatchlistIfNeededLocked(profileId: String) {
@@ -2790,16 +2948,31 @@ class KelpStorageRepository(
  * Computes the "Rozkoukané tituly / Up Next" rail from watched history:
  * 1. In-progress movies with > 240s remaining.
  * 2. In-progress episodes (resume position).
- * 3. Next episode (`SxxE(yy+1)`) for shows whose latest episode was completed.
+ * 3. Next existing & aired episode (`SxxE(yy+1)` or `S(xx+1)E01`) for shows whose latest episode was completed;
+ *    omits ended/caught-up shows when [seriesCatalogByShowId] confirms no further aired episode exists.
  */
 object UpNextCalculator {
     fun computeUpNext(
         watchedItems: List<WatchedItem>,
         limit: Int = 30,
-        hiddenKeys: Set<String> = emptySet()
+        hiddenKeys: Set<String> = emptySet(),
+        seriesCatalogByShowId: Map<Int, SeriesProgressInfo> = emptyMap(),
+        todayIsoDate: String? = epochMsToUtcIsoDate(currentTimeMillis())
     ): List<UpNextItem> {
         val result = mutableListOf<UpNextItem>()
         val seenShows = mutableSetOf<Int>()
+
+        val watchedEpisodesByShow = mutableMapOf<Int, MutableSet<Pair<Int, Int>>>()
+        for (item in watchedItems) {
+            if (item.type == WatchedType.EPISODE &&
+                (item.status == WatchedStatus.WATCHED || item.progress >= 0.90)
+            ) {
+                val sid = item.showTmdbId ?: item.tmdbId
+                val sNum = item.seasonNumber ?: 1
+                val eNum = item.episodeNumber ?: 1
+                watchedEpisodesByShow.getOrPut(sid) { mutableSetOf() }.add(sNum to eNum)
+            }
+        }
 
         for (item in watchedItems.sortedByDescending { it.updatedAtEpochMs }) {
             if (result.size >= limit) break
@@ -2810,6 +2983,7 @@ object UpNextCalculator {
                 val pos = item.watchedDurationSeconds ?: 0
                 val remaining = duration - pos
                 if (item.status == WatchedStatus.IN_PROGRESS && pos > 0 && (duration == 0 || remaining > 240)) {
+                    val distinctBackdrop = item.backdropPath?.takeIf { it.isNotBlank() && it != item.posterPath }
                     result.add(
                         UpNextItem(
                             id = "upnext_${item.id}",
@@ -2818,6 +2992,7 @@ object UpNextCalculator {
                             title = item.title,
                             subtitle = page.kelp.core.i18n.KelpI18n.current.libraryResumeContinueSubtitle((item.progress * 100).toInt()),
                             posterUrl = item.posterPath,
+                            backdropUrl = distinctBackdrop,
                             resumePositionSeconds = pos,
                             progress = item.progress,
                             isNextEpisode = false
@@ -2832,6 +3007,10 @@ object UpNextCalculator {
                 val season = item.seasonNumber ?: 1
                 val episode = item.episodeNumber ?: 1
                 val showName = item.showTitle ?: item.title
+                val seriesInfo = seriesCatalogByShowId[showId]
+                val resolvedPoster = item.posterPath?.takeIf { it.isNotBlank() } ?: seriesInfo?.posterUrl
+                val resolvedBackdrop = item.backdropPath?.takeIf { it.isNotBlank() && it != resolvedPoster }
+                    ?: seriesInfo?.backdropUrl?.takeIf { it.isNotBlank() && it != resolvedPoster }
 
                 if (item.status == WatchedStatus.IN_PROGRESS && item.progress < 0.90) {
                     val sStr = season.toString().padStart(2, '0')
@@ -2844,7 +3023,8 @@ object UpNextCalculator {
                             showTmdbId = showId,
                             title = showName,
                             subtitle = "S${sStr}E$eStr • ${item.title}",
-                            posterUrl = item.posterPath,
+                            posterUrl = resolvedPoster,
+                            backdropUrl = resolvedBackdrop,
                             resumePositionSeconds = item.watchedDurationSeconds ?: 0,
                             progress = item.progress,
                             isNextEpisode = false,
@@ -2853,22 +3033,31 @@ object UpNextCalculator {
                         )
                     )
                 } else {
-                    val nextEp = episode + 1
-                    val sStr = season.toString().padStart(2, '0')
+                    val nextPair = resolveNextAiredEpisode(
+                        currentSeason = season,
+                        currentEpisode = episode,
+                        watchedEpisodes = watchedEpisodesByShow[showId].orEmpty(),
+                        seriesInfo = seriesInfo,
+                        todayIsoDate = todayIsoDate
+                    ) ?: continue
+
+                    val (nextSeason, nextEp) = nextPair
+                    val sStr = nextSeason.toString().padStart(2, '0')
                     val eStr = nextEp.toString().padStart(2, '0')
                     result.add(
                         UpNextItem(
-                            id = "upnext_show_${showId}_s${season}_e$nextEp",
+                            id = "upnext_show_${showId}_s${nextSeason}_e$nextEp",
                             type = WatchedType.EPISODE,
                             tmdbId = showId,
                             showTmdbId = showId,
                             title = showName,
                             subtitle = page.kelp.core.i18n.KelpI18n.current.libraryNextEpisodeSubtitle(sStr, eStr),
-                            posterUrl = item.posterPath,
+                            posterUrl = resolvedPoster,
+                            backdropUrl = resolvedBackdrop,
                             resumePositionSeconds = 0,
                             progress = 0.0,
                             isNextEpisode = true,
-                            seasonNumber = season,
+                            seasonNumber = nextSeason,
                             episodeNumber = nextEp
                         )
                     )
@@ -2876,5 +3065,86 @@ object UpNextCalculator {
             }
         }
         return result
+    }
+
+    internal fun resolveNextAiredEpisode(
+        currentSeason: Int,
+        currentEpisode: Int,
+        watchedEpisodes: Set<Pair<Int, Int>>,
+        seriesInfo: SeriesProgressInfo?,
+        todayIsoDate: String?
+    ): Pair<Int, Int>? {
+        if (seriesInfo == null) {
+            return currentSeason to (currentEpisode + 1)
+        }
+        val regularSeasons = seriesInfo.seasons
+            .filter { it.seasonNumber > 0 && it.episodeCount > 0 }
+            .sortedBy { it.seasonNumber }
+        if (regularSeasons.isEmpty()) {
+            return if (seriesInfo.status.equals("Ended", ignoreCase = true) ||
+                seriesInfo.status.equals("Canceled", ignoreCase = true)
+            ) {
+                null
+            } else {
+                currentSeason to (currentEpisode + 1)
+            }
+        }
+
+        fun isAiredDate(airDate: String?): Boolean {
+            val clean = airDate?.trim()?.take(10)
+            if (clean.isNullOrBlank() || todayIsoDate.isNullOrBlank()) return true
+            return clean <= todayIsoDate
+        }
+
+        val lastAired = seriesInfo.lastEpisodeToAir?.takeIf { it.seasonNumber > 0 && it.episodeNumber > 0 }
+        val nextToAir = seriesInfo.nextEpisodeToAir?.takeIf { it.seasonNumber > 0 && it.episodeNumber > 0 }
+
+        var candSeason = currentSeason
+        var candEp = currentEpisode + 1
+
+        // Safety bound against pathological inputs
+        repeat(500) {
+            val seasonObj = regularSeasons.firstOrNull { it.seasonNumber == candSeason }
+            if (seasonObj == null) {
+                val nextSeasonObj = regularSeasons.firstOrNull { it.seasonNumber > candSeason } ?: return null
+                candSeason = nextSeasonObj.seasonNumber
+                candEp = 1
+                return@repeat
+            }
+
+            if (candEp > seasonObj.episodeCount) {
+                val nextSeasonObj = regularSeasons.firstOrNull { it.seasonNumber > candSeason } ?: return null
+                candSeason = nextSeasonObj.seasonNumber
+                candEp = 1
+                return@repeat
+            }
+
+            if ((candSeason to candEp) in watchedEpisodes) {
+                candEp += 1
+                return@repeat
+            }
+
+            // Reject seasons whose premiere air date is strictly in the future
+            if (!seasonObj.airDate.isNullOrBlank() && !isAiredDate(seasonObj.airDate)) {
+                return null
+            }
+
+            // If TMDb reports last_episode_to_air, never propose episodes beyond what has aired
+            if (lastAired != null) {
+                val beyondLastAired = candSeason > lastAired.seasonNumber ||
+                    (candSeason == lastAired.seasonNumber && candEp > lastAired.episodeNumber)
+                if (beyondLastAired) {
+                    val matchesAiredNext = nextToAir != null &&
+                        nextToAir.seasonNumber == candSeason &&
+                        nextToAir.episodeNumber == candEp &&
+                        !nextToAir.airDate.isNullOrBlank() &&
+                        isAiredDate(nextToAir.airDate)
+                    return if (matchesAiredNext) (candSeason to candEp) else null
+                }
+            }
+
+            return candSeason to candEp
+        }
+        return null
     }
 }

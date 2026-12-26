@@ -171,19 +171,13 @@ object ScreensaverEngine {
     }
 
     /**
-     * Delay (in seconds from the moment the Pause Showcase opens) before a long-paused player
-     * escalates to the full-screen ambient menu slideshow for OLED burn-in protection.
-     * Returns `null` when the menu screensaver is disabled.
+     * Menu screensaver is strictly scoped to menus and never escalates from a paused player.
+     * Kept as an explicit contract returning `null` so player pause stays on the player screen.
      */
     fun computeLongPauseEscalationSeconds(
         menuScreensaverMinutes: Int,
         pauseShowcaseSeconds: Int
-    ): Int? {
-        if (menuScreensaverMinutes <= 0) return null
-        val menuSeconds = menuScreensaverMinutes * 60
-        val safePauseDelay = pauseShowcaseSeconds.coerceAtLeast(0)
-        return maxOf(menuSeconds, maxOf(LONG_PAUSE_ESCALATION_FLOOR_SECONDS, safePauseDelay + 60))
-    }
+    ): Int? = null
 
     /**
      * Returns `true` when pointer delta exceeds the micro-jitter threshold so optical mouse

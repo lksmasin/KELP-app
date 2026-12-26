@@ -56,7 +56,16 @@ class MainActivity : ComponentActivity() {
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
 
-            KelpTvRootApp(controller = controller)
+            KelpTvRootApp(
+                controller = controller,
+                onExitApp = {
+                    if (controller.activeStream.value != null && controller.activeLiveSession.value == null) {
+                        controller.saveCurrentPlaybackProgress(periodic = false)
+                    }
+                    controller.dispose()
+                    finishAffinity()
+                }
+            )
         }
     }
 

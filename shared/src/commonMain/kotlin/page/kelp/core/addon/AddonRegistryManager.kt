@@ -15,7 +15,10 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import page.kelp.core.platform.LocalMediaFileEntry
+import page.kelp.core.platform.getAppDataDirectoryPath
 import page.kelp.core.platform.readTextFileOrNull
+import page.kelp.core.platform.scanLocalMediaDirectory
 
 @Serializable
 data class InstalledAddonEntry(
@@ -60,7 +63,7 @@ class AddonRegistryManager(
         url: String,
         priority: Int = 95
     ): InstalledAddonEntry {
-        val trimmed = url.trim()
+        val trimmed = url.trim().removePrefix("\uFEFF").trim()
         // 1. Pasted raw KELP JSON definition
         if (trimmed.startsWith("{")) {
             return installDeclarativeJsonAddon(
@@ -68,12 +71,17 @@ class AddonRegistryManager(
                 priority = priority
             )
         }
-        // 2. Local JSON file path (supports POSIX paths, Windows paths, and percent-encoded file:// URIs)
-        val isLocalPath = trimmed.startsWith("file://", ignoreCase = true) ||
+        // 2. Local JSON file path or Android SAF content:// URI
+        val isLocalPath = trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true) ||
             trimmed.startsWith("/") ||
             (trimmed.length >= 3 && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/'))
         if (isLocalPath) {
-            val cleanPath = normalizeLocalFilePath(trimmed)
+            val cleanPath = if (trimmed.startsWith("content://", ignoreCase = true)) {
+                trimmed
+            } else {
+                normalizeLocalFilePath(trimmed)
+            }
             return installKelpJsonAddonFromFile(filePath = cleanPath, priority = priority)
         }
 
@@ -141,7 +149,7 @@ class AddonRegistryManager(
         priority: Int = 85,
         credentials: Map<String, String> = emptyMap()
     ): InstalledAddonEntry {
-        val rawDefinitionJson = readTextFileOrNull(filePath.trim())
+        val rawDefinitionJson = readTextFileOrNull(filePath.trim())?.removePrefix("\uFEFF")?.trim()
             ?: throw IllegalArgumentException(page.kelp.core.i18n.KelpI18n.current.errFileUnreadable(filePath))
         return installDeclarativeJsonAddon(
             rawDefinitionJson = rawDefinitionJson,
@@ -266,7 +274,8 @@ class AddonRegistryManager(
         credentials: Map<String, String> = emptyMap(),
         sourceUrl: String? = null
     ): InstalledAddonEntry {
-        val def = json.decodeFromString<DeclarativeAddonDefinition>(rawDefinitionJson)
+        val cleanJson = rawDefinitionJson.removePrefix("\uFEFF").trim()
+        val def = json.decodeFromString<DeclarativeAddonDefinition>(cleanJson)
         val validationErrors = DeclarativeJsonAddonResolver.validateDefinition(def)
         require(validationErrors.isEmpty()) {
             page.kelp.core.i18n.KelpI18n.current.errInvalidAddonDefinition(validationErrors.joinToString("; "))
@@ -285,7 +294,7 @@ class AddonRegistryManager(
         }
         return registerResolver(
             resolver = resolver,
-            rawConfigJson = rawDefinitionJson,
+            rawConfigJson = cleanJson,
             priority = priority,
             credentials = credentials,
             isAuthenticated = authed,
@@ -407,6 +416,65 @@ class AddonRegistryManager(
             }
         }.sortedByDescending { it.priority }
         updatedEntry?.let { onAddonSaved?.invoke(it) }
+    }
+
+    /**
+     * Moves an installed addon one position higher in priority order and persists the updated order.
+     */
+    suspend fun moveAddonUp(addonId: String): Boolean {
+        val current = _installedAddons.value
+        val idx = current.indexOfFirst { it.manifest.id == addonId }
+        if (idx <= 0) return false
+        val reorderedIds = current.map { it.manifest.id }.toMutableList()
+        val moved = reorderedIds.removeAt(idx)
+        reorderedIds.add(idx - 1, moved)
+        return reorderAddons(reorderedIds)
+    }
+
+    /**
+     * Moves an installed addon one position lower in priority order and persists the updated order.
+     */
+    suspend fun moveAddonDown(addonId: String): Boolean {
+        val current = _installedAddons.value
+        val idx = current.indexOfFirst { it.manifest.id == addonId }
+        if (idx < 0 || idx >= current.lastIndex) return false
+        val reorderedIds = current.map { it.manifest.id }.toMutableList()
+        val moved = reorderedIds.removeAt(idx)
+        reorderedIds.add(idx + 1, moved)
+        return reorderAddons(reorderedIds)
+    }
+
+    /**
+     * Reassigns deterministic descending priorities (`1000, 990, 980, ...`) matching [orderedIds]
+     * and persists every modified addon entry so ordering survives restarts and syncs across devices.
+     */
+    suspend fun reorderAddons(orderedIds: List<String>): Boolean = mutex.withLock {
+        val current = _installedAddons.value
+        if (current.size <= 1) return@withLock false
+        val byId = current.associateBy { it.manifest.id }
+        val finalOrder = buildList {
+            for (id in orderedIds) {
+                byId[id]?.let { add(it) }
+            }
+            for (entry in current) {
+                if (none { it.manifest.id == entry.manifest.id }) {
+                    add(entry)
+                }
+            }
+        }
+        val modified = mutableListOf<InstalledAddonEntry>()
+        val renumbered = finalOrder.mapIndexed { idx, entry ->
+            val targetPriority = (1000 - idx * 10).coerceAtLeast(10)
+            if (entry.priority != targetPriority) {
+                entry.copy(priority = targetPriority).also { modified += it }
+            } else {
+                entry
+            }
+        }
+        if (modified.isEmpty()) return@withLock false
+        _installedAddons.value = renumbered
+        modified.forEach { onAddonSaved?.invoke(it) }
+        true
     }
 
     suspend fun uninstallAddon(addonId: String) = mutex.withLock {
@@ -560,6 +628,49 @@ class AddonRegistryManager(
     fun getResolverById(addonId: String): MediaSourceResolver? = resolversById[addonId]
 
     companion object {
+        private val EXCLUDED_INTERNAL_JSON_NAMES = setOf(
+            "kelp_library_backup.json",
+            "kelp_full_backup.json",
+            "window_state.json",
+            "crash_report.json"
+        )
+
+        /**
+         * Scans common user-accessible directories for `.json` addon files (used as a 10-foot
+         * D-pad file browser fallback on Android TV boxes lacking a system document picker).
+         */
+        fun discoverLocalAddonJsonFiles(): List<LocalMediaFileEntry> {
+            val candidateDirs = listOf(
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/Downloads",
+                "/storage/emulated/0/Documents",
+                "/sdcard/Download",
+                "/sdcard/Documents",
+                "${getAppDataDirectoryPath().trimEnd('/', '\\')}/addons",
+                getAppDataDirectoryPath()
+            ).distinct()
+            val found = mutableListOf<LocalMediaFileEntry>()
+            val seenPaths = mutableSetOf<String>()
+            for (dir in candidateDirs) {
+                val entries = runCatching {
+                    scanLocalMediaDirectory(
+                        rootPath = dir,
+                        allowedExtensions = setOf("json"),
+                        maxDepth = 2
+                    )
+                }.getOrDefault(emptyList())
+                for (entry in entries) {
+                    val lowerName = entry.name.lowercase()
+                    if (lowerName in EXCLUDED_INTERNAL_JSON_NAMES) continue
+                    if (entry.sizeBytes <= 0L || entry.sizeBytes > 2L * 1024L * 1024L) continue
+                    if (seenPaths.add(entry.absolutePath)) {
+                        found += entry
+                    }
+                }
+            }
+            return found.sortedBy { it.name.lowercase() }
+        }
+
         internal fun normalizeLocalFilePath(rawInput: String): String {
             val trimmed = rawInput.trim()
             if (!trimmed.startsWith("file://", ignoreCase = true)) return trimmed

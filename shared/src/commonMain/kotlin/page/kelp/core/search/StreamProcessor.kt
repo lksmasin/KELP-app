@@ -203,7 +203,8 @@ object StreamProcessor {
         episodeNumber: Int = 0,
         preferences: StreamFilterPreferences? = null,
         trustedIdResolvedSources: Set<String> = emptySet(),
-        runtimeMinutes: Int? = null
+        runtimeMinutes: Int? = null,
+        addonPriorityById: Map<String, Int> = emptyMap()
     ): List<ResolvedStream> {
         val seenKeys = mutableSetOf<String>()
         val seenIdentifiers = mutableSetOf<String>()
@@ -265,6 +266,12 @@ object StreamProcessor {
             }
 
             val estimatedBitrate = MediaTagParser.estimateBitrateMbps(raw.sizeBytes, runtimeMinutes)
+            val addonPriorityTieBreaker = computeAddonPriorityTieBreaker(raw.sourceId, addonPriorityById)
+            val p2pSeederBonus = if (raw.isP2pTorrent && raw.seeders > 0) {
+                (ln(1.0 + raw.seeders.toDouble()) * 25.0).roundToInt().coerceIn(0, 120)
+            } else {
+                0
+            }
             val score = calculateScore(
                 sizeBytes = raw.sizeBytes,
                 tags = tags,
@@ -274,13 +281,15 @@ object StreamProcessor {
                 externalSubtitleCount = raw.externalSubtitles.size,
                 positiveVotes = raw.positiveVotes,
                 negativeVotes = raw.negativeVotes
-            )
+            ) + addonPriorityTieBreaker + p2pSeederBonus
             val sizeLabel = raw.sizeLabel.ifBlank { StremioStream.formatByteSize(raw.sizeBytes) }
+            val resolvedUrl = raw.directUrl ?: raw.identifierOrUrl
+            val isP2p = raw.isP2pTorrent || resolvedUrl.startsWith("magnet:", ignoreCase = true)
 
             results.add(
                 ResolvedStream(
                     id = buildStableStreamId(raw.sourceId, raw.identifierOrUrl),
-                    url = raw.directUrl ?: raw.identifierOrUrl,
+                    url = resolvedUrl,
                     title = raw.name,
                     sourceAddonId = raw.sourceId,
                     sourceAddonName = raw.sourceName,
@@ -296,7 +305,12 @@ object StreamProcessor {
                     bingeGroup = raw.bingeGroup,
                     score = score,
                     parsedTags = tags,
-                    estimatedBitrateMbps = estimatedBitrate
+                    estimatedBitrateMbps = estimatedBitrate,
+                    isP2pTorrent = isP2p,
+                    infoHash = raw.infoHash,
+                    fileIdx = raw.fileIdx,
+                    trackers = raw.trackers,
+                    seeders = raw.seeders
                 )
             )
         }
@@ -377,10 +391,12 @@ object StreamProcessor {
             ) + (overlapRatio * 800.0).roundToInt()
 
             val sizeLabel = raw.sizeLabel.ifBlank { StremioStream.formatByteSize(raw.sizeBytes) }
+            val resolvedUrl = raw.directUrl ?: raw.identifierOrUrl
+            val isP2p = raw.isP2pTorrent || resolvedUrl.startsWith("magnet:", ignoreCase = true)
             results.add(
                 ResolvedStream(
                     id = buildStableStreamId(raw.sourceId, raw.identifierOrUrl),
-                    url = raw.directUrl ?: raw.identifierOrUrl,
+                    url = resolvedUrl,
                     title = raw.name,
                     sourceAddonId = raw.sourceId,
                     sourceAddonName = raw.sourceName,
@@ -395,7 +411,12 @@ object StreamProcessor {
                     externalSubtitles = raw.externalSubtitles,
                     bingeGroup = raw.bingeGroup,
                     score = score,
-                    parsedTags = tags
+                    parsedTags = tags,
+                    isP2pTorrent = isP2p,
+                    infoHash = raw.infoHash,
+                    fileIdx = raw.fileIdx,
+                    trackers = raw.trackers,
+                    seeders = raw.seeders
                 )
             )
         }
@@ -1120,7 +1141,8 @@ object StreamProcessor {
     fun sortStreams(
         streams: List<ResolvedStream>,
         sortMode: StreamSortMode,
-        isDownloadMode: Boolean = false
+        isDownloadMode: Boolean = false,
+        addonPriorityById: Map<String, Int> = emptyMap()
     ): List<ResolvedStream> {
         if (streams.size <= 1) return streams
         val (offlinePinned, onlineStreams) = streams.partition { it.sourceAddonId == "kelp_offline" }
@@ -1142,6 +1164,10 @@ object StreamProcessor {
                     }
                 }
             }
+            StreamSortMode.ADDON_ORDER -> onlineStreams.sortedWith(
+                compareByDescending<ResolvedStream> { addonPriorityById[it.sourceAddonId] ?: Int.MIN_VALUE }
+                    .thenByDescending { it.score }
+            )
             StreamSortMode.RESOLUTION -> onlineStreams.sortedWith(
                 compareByDescending<ResolvedStream> { it.resolvedTags().resolutionRank }
                     .thenByDescending { it.resolvedTags().sourceTier.rank }
@@ -1174,5 +1200,22 @@ object StreamProcessor {
         tags.isMultiLanguage -> 2
         "EN" in tags.audioLanguages -> 1
         else -> 0
+    }
+
+    /**
+     * Gentle tie-breaker bonus (0..220 pts) honoring the user's custom addon ordering without
+     * overriding major resolution, language, or CAM quality differences.
+     */
+    private fun computeAddonPriorityTieBreaker(
+        sourceId: String,
+        addonPriorityById: Map<String, Int>
+    ): Int {
+        if (addonPriorityById.size <= 1) return 0
+        val prio = addonPriorityById[sourceId] ?: return 0
+        val sortedUnique = addonPriorityById.values.distinct().sortedDescending()
+        if (sortedUnique.size <= 1) return 0
+        val rankIdx = sortedUnique.indexOf(prio).takeIf { it >= 0 } ?: return 0
+        val fraction = 1.0 - (rankIdx.toDouble() / (sortedUnique.size - 1).toDouble())
+        return (fraction * 220.0).roundToInt()
     }
 }

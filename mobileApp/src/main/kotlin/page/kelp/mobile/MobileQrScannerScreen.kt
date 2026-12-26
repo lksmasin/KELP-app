@@ -2,13 +2,18 @@ package page.kelp.mobile
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.util.Size
+import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -52,18 +57,30 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
+import com.google.zxing.LuminanceSource
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.delay
 import page.kelp.core.i18n.LocalKelpStrings
+import page.kelp.core.sync.ParsedPairingInput
+import page.kelp.core.sync.SyncCrypto
 import page.kelp.ui.KelpIcon
 import page.kelp.ui.KelpIconType
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 100% Open-Source QR Code Scanner powered by AndroidX CameraX + ZXing-Core
  * (zero Google Play Services dependency — works on GrapheneOS, LineageOS, and standard Android).
+ *
+ * Optimized for TV & Desktop screens:
+ * - High-resolution 1280x720 analysis stream via [ResolutionSelector]
+ * - Continuous auto-focus + tap-to-focus metering
+ * - Multi-pass ZXing decoding (center ROI + full frame, HybridBinarizer + GlobalHistogramBinarizer + inverted)
+ * - Validates KELP pairing payloads before locking so stray non-KELP QR codes never freeze the scanner.
  */
 @Composable
 fun MobileQrScannerScreen(
@@ -83,6 +100,14 @@ fun MobileQrScannerScreen(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var manualCode by remember { mutableStateOf("") }
     var showManualFallback by remember { mutableStateOf(false) }
+    var invalidQrFeedback by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(invalidQrFeedback) {
+        if (invalidQrFeedback != null) {
+            delay(2_200L)
+            invalidQrFeedback = null
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -114,7 +139,23 @@ fun MobileQrScannerScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    val previewView = PreviewView(ctx)
+                    val previewView = PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        setOnTouchListener { v, event ->
+                            if (event.action == MotionEvent.ACTION_UP) {
+                                val cam = boundCamera
+                                if (cam != null) {
+                                    val point = meteringPointFactory.createPoint(event.x, event.y)
+                                    val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                        .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                        .build()
+                                    runCatching { cam.cameraControl.startFocusAndMetering(action) }
+                                }
+                                v.performClick()
+                            }
+                            true
+                        }
+                    }
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
                         runCatching {
@@ -126,28 +167,64 @@ fun MobileQrScannerScreen(
                                 setHints(
                                     mapOf(
                                         DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                                        DecodeHintType.TRY_HARDER to true
+                                        DecodeHintType.TRY_HARDER to true,
+                                        DecodeHintType.CHARACTER_SET to "UTF-8"
                                     )
                                 )
                             }
+                            val resolutionSelector = ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        Size(1280, 720),
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    )
+                                )
+                                .build()
                             val analysis = ImageAnalysis.Builder()
+                                .setResolutionSelector(resolutionSelector)
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
                             analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                                decodeQrFromImageProxy(imageProxy, reader)?.let { decoded ->
-                                    if (alreadyHandled.compareAndSet(false, true)) {
-                                        previewView.post { onQrDecoded(decoded) }
+                                try {
+                                    if (!alreadyHandled.get()) {
+                                        decodeQrFromImageProxy(imageProxy, reader)?.let { decoded ->
+                                            val parsed = SyncCrypto.parsePairingInput(decoded)
+                                            if (parsed !is ParsedPairingInput.Invalid) {
+                                                if (alreadyHandled.compareAndSet(false, true)) {
+                                                    previewView.post { onQrDecoded(decoded) }
+                                                }
+                                            } else {
+                                                previewView.post {
+                                                    invalidQrFeedback = s.syncQrInvalidCodeToast
+                                                }
+                                            }
+                                        }
                                     }
+                                } finally {
+                                    imageProxy.close()
                                 }
-                                imageProxy.close()
                             }
                             cameraProvider.unbindAll()
-                            boundCamera = cameraProvider.bindToLifecycle(
+                            val camera = cameraProvider.bindToLifecycle(
                                 lifecycleOwner,
                                 CameraSelector.DEFAULT_BACK_CAMERA,
                                 preview,
                                 analysis
                             )
+                            boundCamera = camera
+                            // Kick off initial center auto-focus for crisp TV/monitor QR lock
+                            previewView.post {
+                                if (previewView.width > 0 && previewView.height > 0) {
+                                    val centerPt = previewView.meteringPointFactory.createPoint(
+                                        previewView.width / 2f,
+                                        previewView.height / 2f
+                                    )
+                                    val afAction = FocusMeteringAction.Builder(centerPt, FocusMeteringAction.FLAG_AF)
+                                        .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                                        .build()
+                                    runCatching { camera.cameraControl.startFocusAndMetering(afAction) }
+                                }
+                            }
                         }
                     }, ContextCompat.getMainExecutor(ctx))
                     previewView
@@ -155,7 +232,7 @@ fun MobileQrScannerScreen(
             )
 
             // Monochrome viewfinder frame
-            Canvas(modifier = Modifier.align(Alignment.Center).size(248.dp)) {
+            Canvas(modifier = Modifier.align(Alignment.Center).size(256.dp)) {
                 val len = 32.dp.toPx()
                 val stroke = 3.5.dp.toPx()
                 val w = size.width
@@ -270,16 +347,29 @@ fun MobileQrScannerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (hasCameraPermission && !showManualFallback) {
+            if (invalidQrFeedback != null) {
                 Text(
-                    text = s.qrScannerPointCamera,
-                    color = Color.White,
+                    text = invalidQrFeedback!!,
+                    color = Color.Black,
                     fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            } else if (hasCameraPermission && !showManualFallback) {
+                Text(
+                    text = "${s.qrScannerPointCamera}\n${s.syncQrTapToFocusHint}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.72f))
+                        .background(Color.Black.copy(alpha = 0.74f))
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
@@ -315,8 +405,28 @@ private fun decodeQrFromImageProxy(imageProxy: ImageProxy, reader: MultiFormatRe
         compact
     }
 
-    val source = PlanarYUVLuminanceSource(yData, width, height, 0, 0, width, height, false)
-    val bitmap = BinaryBitmap(HybridBinarizer(source))
-    return runCatching { reader.decodeWithState(bitmap).text }.getOrNull()
-        .also { reader.reset() }
+    fun tryDecode(source: LuminanceSource, useGlobalHistogram: Boolean): String? {
+        val binarizer = if (useGlobalHistogram) GlobalHistogramBinarizer(source) else HybridBinarizer(source)
+        return runCatching { reader.decodeWithState(BinaryBitmap(binarizer)).text }
+            .getOrNull()
+            .also { reader.reset() }
+    }
+
+    // 1. Center 72% square ROI (fastest lock on TV/monitor QR codes inside the viewfinder)
+    val roiSize = (minOf(width, height) * 0.72f).toInt().coerceAtLeast(160).coerceAtMost(minOf(width, height))
+    val roiLeft = ((width - roiSize) / 2).coerceAtLeast(0)
+    val roiTop = ((height - roiSize) / 2).coerceAtLeast(0)
+    val roiSource = PlanarYUVLuminanceSource(yData, width, height, roiLeft, roiTop, roiSize, roiSize, false)
+
+    tryDecode(roiSource, useGlobalHistogram = false)?.let { return it }
+    tryDecode(roiSource, useGlobalHistogram = true)?.let { return it }
+
+    // 2. Full frame fallback (handles off-center or large close-up QR codes)
+    val fullSource = PlanarYUVLuminanceSource(yData, width, height, 0, 0, width, height, false)
+    tryDecode(fullSource, useGlobalHistogram = false)?.let { return it }
+    tryDecode(fullSource, useGlobalHistogram = true)?.let { return it }
+
+    // 3. Inverted luminance fallback (handles high-contrast OLED glare / inverted captures)
+    tryDecode(roiSource.invert(), useGlobalHistogram = false)?.let { return it }
+    return null
 }

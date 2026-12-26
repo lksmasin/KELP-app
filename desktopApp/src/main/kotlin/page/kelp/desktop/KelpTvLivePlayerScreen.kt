@@ -215,16 +215,7 @@ fun TvLivePlayerScreen(
         }
     }
 
-    val longPauseEscalationSec = ScreensaverEngine.computeLongPauseEscalationSeconds(
-        menuScreensaverMinutes = settings.menuScreensaverMinutes,
-        pauseShowcaseSeconds = settings.playerPauseScreensaverSeconds
-    )
-    LaunchedEffect(isPauseShowcaseActive, longPauseEscalationSec, isGlobalScreensaverActive) {
-        if (isPauseShowcaseActive && longPauseEscalationSec != null && !isGlobalScreensaverActive) {
-            delay(longPauseEscalationSec * 1_000L)
-            onEscalatePauseToScreensaver()
-        }
-    }
+    // Menu screensaver runs exclusively in menus and never escalates from playback pause.
 
     LaunchedEffect(isGlobalScreensaverActive) {
         if (wasGlobalScreensaverActive && !isGlobalScreensaverActive) {
@@ -368,10 +359,11 @@ fun TvLivePlayerScreen(
         }
     }
 
+    val isGpuOverlay = LocalDesktopGpuOverlayActive.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(if (isGpuOverlay) Color.Transparent else Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Move) { pointerEvent ->

@@ -28,6 +28,7 @@ import page.kelp.core.model.MediaType
 import page.kelp.core.model.Movie
 import page.kelp.core.model.TmdbAlternativeTitle
 import page.kelp.core.model.TvEpisode
+import page.kelp.core.model.TvEpisodeAirSummary
 import page.kelp.core.model.TvSeason
 import page.kelp.core.model.TvShow
 import page.kelp.core.model.VideoClip
@@ -583,6 +584,13 @@ class TmdbApiClient(
         val cast = ((obj["credits"] as? JsonObject)?.get("cast") as? JsonArray)?.take(15)?.mapNotNull {
             runCatching { json.decodeFromJsonElement(CastMember.serializer(), it) }.getOrNull()
         }.orEmpty()
+        val status = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val lastEpToAir = (obj["last_episode_to_air"] as? JsonObject)?.let {
+            runCatching { json.decodeFromJsonElement(TvEpisodeAirSummary.serializer(), it) }.getOrNull()
+        }
+        val nextEpToAir = (obj["next_episode_to_air"] as? JsonObject)?.let {
+            runCatching { json.decodeFromJsonElement(TvEpisodeAirSummary.serializer(), it) }.getOrNull()
+        }
 
         return TvShow(
             id = id,
@@ -600,7 +608,10 @@ class TmdbApiClient(
             seasons = seasons,
             externalIds = externalIds,
             videos = videos,
-            cast = cast
+            cast = cast,
+            status = status,
+            lastEpisodeToAir = lastEpToAir,
+            nextEpisodeToAir = nextEpToAir
         )
     }
 

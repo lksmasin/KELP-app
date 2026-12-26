@@ -42,7 +42,8 @@ actual fun launchExternalPlayer(request: ExternalPlayerRequest): ExternalPlayerR
         return ExternalPlayerResult(false, errorMessage = "Empty stream URL")
     }
 
-    val isLocalFile = rawUrl.startsWith("/") || rawUrl.startsWith("file://", ignoreCase = true)
+    val isMagnet = rawUrl.startsWith("magnet:", ignoreCase = true)
+    val isLocalFile = !isMagnet && (rawUrl.startsWith("/") || rawUrl.startsWith("file://", ignoreCase = true))
     val targetUri: Uri = if (isLocalFile) {
         val localPath = rawUrl.removePrefix("file://")
         val file = File(localPath)
@@ -55,12 +56,16 @@ actual fun launchExternalPlayer(request: ExternalPlayerRequest): ExternalPlayerR
         Uri.parse(rawUrl)
     }
 
-    val targetApp = request.targetAppId?.let { id ->
+    val targetApp = if (isMagnet) null else request.targetAppId?.let { id ->
         KNOWN_ANDROID_PLAYERS.firstOrNull { it.id == id }
     }
 
     val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(targetUri, "video/*")
+        if (isMagnet) {
+            data = targetUri
+        } else {
+            setDataAndType(targetUri, "video/*")
+        }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (isLocalFile) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

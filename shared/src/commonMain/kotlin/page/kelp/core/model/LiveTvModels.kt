@@ -548,11 +548,13 @@ object XtreamCodesParser {
             val listings = root["epg_listings"] as? JsonArray ?: return emptyList()
             for (el in listings) {
                 val obj = el as? JsonObject ?: continue
-                val startSec = obj["start_timestamp"]?.jsonPrimitive?.longOrNull
-                    ?: obj["start_timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                val startSec = obj["start_timestamp"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
+                    ?: obj["start_timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > 0L }
+                    ?: obj["start"]?.jsonPrimitive?.contentOrNull?.let { parseIsoOrSpaceDateTimeToEpoch(it) }
                     ?: continue
-                val stopSec = obj["stop_timestamp"]?.jsonPrimitive?.longOrNull
-                    ?: obj["stop_timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                val stopSec = obj["stop_timestamp"]?.jsonPrimitive?.longOrNull?.takeIf { it > startSec }
+                    ?: obj["stop_timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > startSec }
+                    ?: obj["end"]?.jsonPrimitive?.contentOrNull?.let { parseIsoOrSpaceDateTimeToEpoch(it) }?.takeIf { it > startSec }
                     ?: (startSec + 3600L)
                 val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val rawDesc = obj["description"]?.jsonPrimitive?.contentOrNull
@@ -584,6 +586,17 @@ object XtreamCodesParser {
             if (decoded.any { it.code in 0..8 || it.code == 0xFFFD }) trimmed else decoded
         }.getOrDefault(trimmed)
     }
+
+    private fun parseIsoOrSpaceDateTimeToEpoch(raw: String): Long? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val compact = trimmed
+            .replace("-", "")
+            .replace(":", "")
+            .replace("T", "")
+            .replace(" ", "")
+        return XmlTvParser.parseXmlTvTimestampToEpochSeconds(compact)
+    }
 }
 
 /**
@@ -595,10 +608,10 @@ object XmlTvParser {
     private val attrRegex = Regex("""([a-zA-Z0-9_:-]+)\s*=\s*"([^"]*)"""")
     private val singleQuoteAttrRegex = Regex("""([a-zA-Z0-9_:-]+)\s*=\s*'([^']*)'""")
     private val numericEntityRegex = Regex("""&#(x[0-9a-fA-F]+|\d+);""")
-    private val bracketTagRegex = Regex("""^(\s*(\[[^\]]*]|\([^)]*\)|\|[^|]*\|)\s*)+""")
-    private val prefixRegionRegex = Regex("""^(cz|sk|en|de|pl|hu|at|uk|us|eu)\s*[:|\-]\s*""", RegexOption.IGNORE_CASE)
+    private val bracketTagRegex = Regex("""(\[[^\]]*]|\([^)]*\)|\|[^|]*\|)""")
+    private val prefixRegionRegex = Regex("""^(cz\s*/\s*sk|sk\s*/\s*cz|czsk|skcz|cz|sk|en|de|pl|hu|at|uk|us|eu)\s*[:|\-]\s*""", RegexOption.IGNORE_CASE)
     private val trailingQualityTokenRegex = Regex(
-        """(?:\s+|[-_./|])(uhd|4k|fhd|hd|sd|hevc|h265|h\.265|h264|h\.264|50fps|60fps|25fps|raw|vip|backup|bak|cz|sk|tv|czsk)$""",
+        """(?:\s+|[-_./|])(uhd|4k|fhd|fullhd|1080p|720p|hd|sd|hevc|h265|h\.265|h264|h\.264|50fps|60fps|25fps|raw|vip|backup|bak|cz|sk|tv|czsk|skcz)$""",
         RegexOption.IGNORE_CASE
     )
     private val nonAlphaNumRegex = Regex("""[^a-z0-9]""")
@@ -653,18 +666,184 @@ object XmlTvParser {
     fun normalizeChannelKey(raw: String): String {
         if (raw.isBlank()) return ""
         var s = stripDiacritics(raw.trim()).lowercase()
-        s = bracketTagRegex.replace(s, "")
-        s = prefixRegionRegex.replace(s, "")
+        s = bracketTagRegex.replace(s, " ").trim()
+        s = prefixRegionRegex.replace(s, "").trim()
         s = s.replace("&", "and").replace("+", "plus")
-        // Strip repeated trailing quality / country tokens (e.g. "ČT1 HD CZ" -> "ct1")
+        // Strip repeated trailing quality / country tokens (e.g. "ČT1 HD CZ 50fps" -> "ct1")
         var guard = 0
-        while (guard < 4) {
+        while (guard < 6) {
             val next = trailingQualityTokenRegex.replace(s.trim(), "").trim()
             if (next == s || next.isEmpty()) break
             s = next
             guard++
         }
         return nonAlphaNumRegex.replace(s, "")
+    }
+
+    internal fun formatEpisodeNumValue(system: String, value: String): String? {
+        val clean = value.trim()
+        if (clean.isEmpty()) return null
+        return when (system.trim().lowercase()) {
+            "xmltv_ns" -> {
+                val parts = clean.split('.')
+                val season = parts.getOrNull(0)?.substringBefore('/')?.trim()?.toIntOrNull()?.plus(1)
+                val episode = parts.getOrNull(1)?.substringBefore('/')?.trim()?.toIntOrNull()?.plus(1)
+                when {
+                    season != null && episode != null -> "S${season.toString().padStart(2, '0')}E${episode.toString().padStart(2, '0')}"
+                    episode != null -> "E${episode.toString().padStart(2, '0')}"
+                    else -> null
+                }
+            }
+            "onscreen" -> clean
+            else -> clean
+        }
+    }
+
+    /**
+     * Streaming accumulator used by platform pull parsers (Android XmlPullParser / JVM StAX)
+     * so 50-300 MB XMLTV feeds are parsed in constant memory without loading the document as a String.
+     */
+    class XmlTvStreamAccumulator(
+        preferredLang: String = "cs",
+        private val allowedNormalizedKeys: Set<String>? = null,
+        private val minStopEpochSec: Long? = null,
+        private val maxStartEpochSec: Long? = null
+    ) {
+        val langShort: String = preferredLang.trim().lowercase().substringBefore('-').ifBlank { "cs" }
+        private val aliasMap = mutableMapOf<String, String>()
+        private val normalizedMap = mutableMapOf<String, String>()
+        private val iconsMap = mutableMapOf<String, String>()
+        private val channelsMetaList = mutableListOf<LiveChannelEpgChannelMeta>()
+        private val allowedChannelIds = if (allowedNormalizedKeys != null) mutableSetOf<String>() else null
+        private val rawProgramsByChannel = mutableMapOf<String, MutableList<RawProgrammeEntry>>()
+        var acceptedProgramCount: Int = 0
+            private set
+
+        fun onChannel(chId: String, displayNames: List<String>, iconUrl: String?) {
+            val cleanId = chId.trim()
+            if (cleanId.isEmpty()) return
+            channelsMetaList += LiveChannelEpgChannelMeta(
+                id = cleanId,
+                displayNames = displayNames,
+                iconUrl = iconUrl
+            )
+            val chIdLower = cleanId.lowercase()
+            val chIdNorm = normalizeChannelKey(cleanId)
+            aliasMap[chIdLower] = cleanId
+            if (chIdNorm.isNotEmpty()) normalizedMap.putIfAbsent(chIdNorm, cleanId)
+            if (!iconUrl.isNullOrBlank()) {
+                iconsMap[cleanId] = iconUrl
+                iconsMap[chIdLower] = iconUrl
+                if (chIdNorm.isNotEmpty()) iconsMap.putIfAbsent(chIdNorm, iconUrl)
+            }
+            var matchesAllowed = allowedNormalizedKeys == null ||
+                chIdLower in allowedNormalizedKeys ||
+                (chIdNorm.isNotEmpty() && chIdNorm in allowedNormalizedKeys)
+
+            for (dn in displayNames) {
+                val dnLower = dn.lowercase()
+                val dnNorm = normalizeChannelKey(dn)
+                aliasMap.putIfAbsent(dnLower, cleanId)
+                if (dnNorm.isNotEmpty()) normalizedMap.putIfAbsent(dnNorm, cleanId)
+                if (!iconUrl.isNullOrBlank()) {
+                    iconsMap.putIfAbsent(dnLower, iconUrl)
+                    if (dnNorm.isNotEmpty()) iconsMap.putIfAbsent(dnNorm, iconUrl)
+                }
+                if (!matchesAllowed && allowedNormalizedKeys != null) {
+                    if (dnLower in allowedNormalizedKeys || (dnNorm.isNotEmpty() && dnNorm in allowedNormalizedKeys)) {
+                        matchesAllowed = true
+                    }
+                }
+            }
+            if (matchesAllowed && allowedChannelIds != null) {
+                allowedChannelIds += cleanId
+            }
+        }
+
+        fun shouldAcceptProgrammeChannel(channelId: String): Boolean {
+            if (allowedNormalizedKeys == null) return true
+            if (allowedChannelIds != null && channelId in allowedChannelIds) return true
+            val lower = channelId.lowercase()
+            if (lower in allowedNormalizedKeys) return true
+            val norm = normalizeChannelKey(channelId)
+            return norm.isNotEmpty() && norm in allowedNormalizedKeys
+        }
+
+        fun onProgramme(
+            channelId: String,
+            startRaw: String?,
+            stopRaw: String?,
+            title: String?,
+            subtitle: String?,
+            description: String?,
+            category: String?,
+            iconUrl: String?,
+            episodeNum: String?,
+            rating: String?
+        ) {
+            val cleanCh = channelId.trim()
+            val cleanTitle = title?.trim().orEmpty()
+            if (cleanCh.isEmpty() || cleanTitle.isEmpty() || startRaw.isNullOrBlank()) return
+            if (!shouldAcceptProgrammeChannel(cleanCh)) return
+            val startSec = parseXmlTvTimestampToEpochSeconds(startRaw) ?: return
+            val stopSec = stopRaw?.let { parseXmlTvTimestampToEpochSeconds(it) }
+            if (maxStartEpochSec != null && startSec > maxStartEpochSec) return
+            if (minStopEpochSec != null && stopSec != null && stopSec < minStopEpochSec) return
+            rawProgramsByChannel.getOrPut(cleanCh) { mutableListOf() }.add(
+                RawProgrammeEntry(
+                    channelId = cleanCh,
+                    title = cleanTitle,
+                    subtitle = subtitle?.trim()?.takeIf { it.isNotEmpty() },
+                    description = description?.trim()?.takeIf { it.isNotEmpty() },
+                    category = category?.trim()?.takeIf { it.isNotEmpty() },
+                    iconUrl = iconUrl?.trim()?.takeIf {
+                        it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                    },
+                    episodeNum = episodeNum?.trim()?.takeIf { it.isNotEmpty() },
+                    rating = rating?.trim()?.takeIf { it.isNotEmpty() },
+                    startEpochSeconds = startSec,
+                    stopEpochSeconds = stopSec
+                )
+            )
+            acceptedProgramCount++
+        }
+
+        fun build(): ParsedXmlTv {
+            val sortedMap = mutableMapOf<String, List<EpgProgram>>()
+            for ((chKey, rawList) in rawProgramsByChannel) {
+                rawList.sortBy { it.startEpochSeconds }
+                val resolved = ArrayList<EpgProgram>(rawList.size)
+                for (i in rawList.indices) {
+                    val entry = rawList[i]
+                    val inferredStop = entry.stopEpochSeconds
+                        ?: rawList.getOrNull(i + 1)?.startEpochSeconds?.takeIf { it > entry.startEpochSeconds }
+                        ?: (entry.startEpochSeconds + 3600L)
+                    if (minStopEpochSec != null && inferredStop < minStopEpochSec) continue
+                    resolved += EpgProgram(
+                        channelId = entry.channelId,
+                        title = entry.title,
+                        description = entry.description,
+                        startEpochSeconds = entry.startEpochSeconds,
+                        stopEpochSeconds = inferredStop.coerceAtLeast(entry.startEpochSeconds + 60L),
+                        subtitle = entry.subtitle,
+                        category = entry.category,
+                        iconUrl = entry.iconUrl,
+                        episodeNum = entry.episodeNum,
+                        rating = entry.rating
+                    )
+                }
+                if (resolved.isNotEmpty()) {
+                    sortedMap[chKey] = resolved
+                }
+            }
+            return ParsedXmlTv(
+                programsByChannelKey = sortedMap,
+                aliasToChannelId = aliasMap,
+                channelsMeta = channelsMetaList,
+                normalizedKeyToChannelId = normalizedMap,
+                channelIconsByKey = iconsMap
+            )
+        }
     }
 
     fun parse(

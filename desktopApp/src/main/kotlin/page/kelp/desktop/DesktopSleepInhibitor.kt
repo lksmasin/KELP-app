@@ -93,7 +93,8 @@ class DesktopSleepInhibitor {
 
     private fun runQuickProcess(cmd: List<String>): Boolean = runCatching {
         val proc = ProcessBuilder(cmd)
-            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
             .start()
         val finished = proc.waitFor(2, TimeUnit.SECONDS)
         if (!finished) {

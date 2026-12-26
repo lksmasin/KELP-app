@@ -1061,10 +1061,16 @@ data class PlayerEngineConfig(
     val audioExclusiveEnabled: Boolean = false,     // Desktop libmpv
     val audioLoudnessNormEnabled: Boolean = false,
     val deinterlaceMode: String = "auto",           // "auto", "yes", "no" (Desktop libmpv)
-    val desktopRenderResolution: String = "1080p",  // "720p", "1080p", "1440p", "2160p" (Desktop libmpv)
+    val desktopRenderResolution: String = "1080p",  // "720p", "1080p", "1440p", "2160p" (Desktop SW fallback)
+    val desktopVideoOutput: String = "auto",        // "auto", "gpu", "gpu-next", "sw"
+    val desktopGpuApi: String = "auto",             // "auto", "vulkan", "opengl", "d3d11"
+    val desktopGpuProfile: String = "auto",         // "auto", "fast", "default", "high-quality"
+    val desktopHdrToneMapping: String = "auto",     // "auto", "hable", "bt.2390", "spline", "reinhard", "clip"
+    val desktopFastSeek: Boolean = true,            // hr-seek=no for instant 4K seeking
     val defaultResizeMode: String = "fit",          // "fit", "zoom", "fill"
     val defaultPlaybackSpeed: Float = 1.0f,         // 0.75..2.0
     val subtitleDelayMs: Int = 0,                   // -5000..+5000 ms
+    val subtitleEncoding: String = "auto",          // "auto", "utf-8", "windows-1250", "iso-8859-2"
     val allowInsecureTls: Boolean = false           // Opt-in for self-signed WebDAV/LAN streams
 ) {
     fun resolvedAudioLanguageCodes(): List<String> =
